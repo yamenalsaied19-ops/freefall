@@ -1,0 +1,22 @@
+//! Freefall for Windows, the app: a chat window and a tray icon around the
+//! Windows client. The page (ui/index.html) is drawn by WebView2; tasks run
+//! through `freefall_windows::run_real` on their own thread, with the screen
+//! consent, the Drive yes and every confirmation asked in the window.
+//!
+//! Everything that decides something is OS-neutral and tested on any OS
+//! (`msg`, `settings`, `bridge`, `task`, `controller`). `app` and `keys` only
+//! call Windows and are compiled on Windows.
+
+pub mod bridge;
+pub mod controller;
+pub mod msg;
+pub mod settings;
+pub mod task;
+
+#[cfg(windows)]
+pub mod app;
+#[cfg(windows)]
+pub mod keys;
+
+/// The chat page.
+pub const INDEX_HTML: &str = include_str!("../ui/index.html");

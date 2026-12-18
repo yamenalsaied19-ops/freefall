@@ -1,0 +1,30 @@
+[package]
+name = "freefall-gui"
+description = "Freefall for Windows: tray icon and chat window around the Windows client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "freefall-gui"
+path = "src/main.rs"
+
+[dependencies]
+freefall-client-core.workspace = true
+freefall-windows = { path = "../windows" }
+serde.workspace = true
+serde_json.workspace = true
+
+# The window: tao (event loop and window), wry (the page, drawn by the
+# WebView2 runtime Windows 11 ships with), tray-icon (the notification-area
+# icon and its menu). Pinned exactly; Cargo.lock holds the checksums.
+[target.'cfg(windows)'.dependencies]
+tao = { version = "=0.38.0", default-features = false, features = ["rwh_06"] }
+wry = { version = "=0.58.2", default-features = false }
+tray-icon = { version = "=0.28.0", default-features = false }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "=0.62.2"
+features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_UI_WindowsAndMessaging"]

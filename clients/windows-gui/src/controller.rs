@@ -1,0 +1,363 @@
+//! What the app does with each message from the page. OS-neutral: the real
+//! task runner and key store are passed in, so every rule here is tested on
+//! any OS.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use freefall_client_core::confirm;
+use freefall_client_core::consent::{self, Gate};
+use freefall_client_core::protocol::Mode;
+use freefall_client_core::runner::Args;
+use freefall_windows::Ui;
+
+use crate::bridge::{self, Bridge};
+use crate::msg::{self, FromUi, ToUi};
+use crate::settings::{self, KeyStore, Settings};
+use crate::task;
+
+/// Runs one task: `freefall_windows::run_real` in the app.
+pub type RunFn = Arc<dyn Fn(&Args, Ui, &mut dyn FnMut(String)) -> Result<(), String> + Send + Sync>;
+/// Hands the brain its settings: `freefall_windows::brain::set_extra_env` in the app.
+pub type EnvFn = Arc<dyn Fn(Vec<(String, String)>) + Send + Sync>;
+
+/// What the window itself must do after a message.
+#[derive(Debug, PartialEq)]
+pub enum Effect {
+    None,
+    Hide,
+}
+
+pub struct Controller {
+    pub bridge: Arc<Bridge>,
+    keys: Arc<dyn KeyStore>,
+    settings_path: Option<PathBuf>,
+    consent_path: Option<PathBuf>,
+    busy: Arc<AtomicBool>,
+    run: RunFn,
+    set_env: EnvFn,
+}
+
+impl Controller {
+    pub fn new(
+        bridge: Arc<Bridge>,
+        keys: Arc<dyn KeyStore>,
+        settings_path: Option<PathBuf>,
+        consent_path: Option<PathBuf>,
+        run: RunFn,
+        set_env: EnvFn,
+    ) -> Self {
+        Controller {
+            bridge,
+            keys,
+            settings_path,
+            consent_path,
+            busy: Arc::new(AtomicBool::new(false)),
+            run,
+            set_env,
+        }
+    }
+
+    /// The real app's paths: settings in %APPDATA%, consent where the
+    /// terminal client keeps it (one yes covers both).
+    pub fn default_paths() -> (Option<PathBuf>, Option<PathBuf>) {
+        (settings::default_path(), consent::default_path())
+    }
+
+    pub fn busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
+
+    pub fn handle(&self, body: &str) -> Effect {
+        let m = match msg::parse(body) {
+            Ok(m) => m,
+            Err(e) => {
+                self.bridge.send(ToUi::Line {
+                    kind: "error".into(),
+                    text: e,
+                });
+                return Effect::None;
+            }
+        };
+        match m {
+            FromUi::Ready => self.bridge.send(self.settings_msg()),
+            FromUi::Run {
+                text,
+                mode,
+                app,
+                drive_ok,
+            } => self.run_task(&text, &mode, &app, drive_ok),
+            FromUi::Answer { id, text } => {
+                self.bridge.answer(id, text);
+            }
+            FromUi::SaveSettings { provider, model, key } => {
+                let r = self.save(&provider, &model, &key);
+                self.bridge.send(ToUi::Saved {
+                    ok: r.is_ok(),
+                    error: r.err(),
+                });
+                self.bridge.send(self.settings_msg());
+            }
+            FromUi::ForgetKey { provider } => {
+                let r = settings::provider(&provider)
+                    .ok_or_else(|| "unknown model service".to_string())
+                    .and_then(|p| self.keys.delete(p.key_env));
+                self.bridge.send(ToUi::Saved {
+                    ok: r.is_ok(),
+                    error: r.err(),
+                });
+                self.bridge.send(self.settings_msg());
+            }
+            FromUi::Hide => return Effect::Hide,
+        }
+        Effect::None
+    }
+
+    fn settings(&self) -> Settings {
+        settings::load(self.settings_path.as_deref())
+    }
+
+    fn settings_msg(&self) -> ToUi {
+        let s = self.settings();
+        ToUi::Settings {
+            provider: s.provider().id.into(),
+            model: s.model.clone(),
+            providers: Settings::providers(self.keys.as_ref()),
+            drive_notice: confirm::DRIVE_NOTICE.into(),
+        }
+    }
+
+    fn save(&self, provider: &str, model: &str, key: &str) -> Result<(), String> {
+        let (s, key) = settings::validate(provider, model, key)?;
+        if let Some(key) = key {
+            self.keys.set(s.provider().key_env, &key)?;
+        }
+        settings::save(self.settings_path.as_deref(), &s)
+    }
+
+    fn fail(&self, why: String) {
+        self.bridge.send(ToUi::Done {
+            ok: false,
+            error: Some(why),
+        });
+    }
+
+    fn run_task(&self, text: &str, mode: &str, app: &str, drive_ok: bool) {
+        let a = match task::args(text, mode, app) {
+            Ok(a) => a,
+            Err(e) => return self.fail(e),
+        };
+        let s = self.settings();
+        let p = s.provider();
+        if self.keys.get(p.key_env).is_none() && std::env::var_os(p.key_env).is_none() {
+            return self.fail(format!("Add your {} API key in Settings first.", p.label));
+        }
+        if a.mode == Mode::Drive && !drive_ok {
+            return self.fail("Drive mode runs only after you allow it in the Drive dialog.".into());
+        }
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return self.fail("A task is already running. Press Esc twice to stop it.".into());
+        }
+        (self.set_env)(s.brain_env(self.keys.as_ref()));
+        self.bridge.send(ToUi::Busy { busy: true });
+        let (b, run, busy, consent_path) = (
+            self.bridge.clone(),
+            self.run.clone(),
+            self.busy.clone(),
+            self.consent_path.clone(),
+        );
+        std::thread::spawn(move || {
+            let ui = Ui {
+                consent: Gate::new(consent_path, false, bridge::consent_ask(b.clone()))
+                    .sharing(freefall_windows::disclosure(&a)),
+                confirmer: Some(bridge::confirmer(b.clone())),
+                drive_consent: a.mode == Mode::Drive && drive_ok,
+            };
+            let lb = b.clone();
+            let mut out = move |line: String| {
+                let (kind, text) = task::line_kind(&line);
+                lb.send(ToUi::Line {
+                    kind: kind.into(),
+                    text,
+                });
+            };
+            let result = run(&a, ui, &mut out);
+            b.send(ToUi::Done {
+                ok: result.is_ok(),
+                error: result.err(),
+            });
+            busy.store(false, Ordering::SeqCst);
+            b.send(ToUi::Busy { busy: false });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::MemKeys;
+    use freefall_client_core::protocol::ConfirmRequest;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    struct H {
+        c: Controller,
+        sent: Arc<Mutex<Vec<ToUi>>>,
+        env: Arc<Mutex<Vec<(String, String)>>>,
+        keys: Arc<MemKeys>,
+        dir: PathBuf,
+    }
+
+    fn harness(name: &str, run: RunFn) -> H {
+        let dir = std::env::temp_dir().join(format!("freefall-gui-ctl-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let s = sent.clone();
+        let env = Arc::new(Mutex::new(Vec::new()));
+        let e = env.clone();
+        let keys = Arc::new(MemKeys::default());
+        let c = Controller::new(
+            Bridge::new(Arc::new(move |m| s.lock().unwrap().push(m))),
+            keys.clone(),
+            Some(dir.join("gui.json")),
+            Some(dir.join("consent.json")),
+            run,
+            Arc::new(move |v| *e.lock().unwrap() = v),
+        );
+        H {
+            c,
+            sent,
+            env,
+            keys,
+            dir,
+        }
+    }
+
+    fn wait_done(h: &H) -> ToUi {
+        for _ in 0..400 {
+            if let Some(d) = h
+                .sent
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|m| matches!(m, ToUi::Done { .. }))
+                .cloned()
+            {
+                for _ in 0..100 {
+                    if !h.c.busy() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                return d;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no Done");
+    }
+
+    fn never_runs() -> RunFn {
+        Arc::new(|_, _, _| panic!("must not run"))
+    }
+
+    #[test]
+    fn saving_a_key_stores_it_and_hands_it_only_to_the_brain() {
+        let h = harness("save", never_runs());
+        h.c.handle(r#"{"t":"save_settings","provider":"gemini","model":"","key":"FAKE_KEY_GEMINI"}"#);
+        assert_eq!(h.keys.get("GEMINI_API_KEY").as_deref(), Some("FAKE_KEY_GEMINI"));
+        let sent = h.sent.lock().unwrap();
+        assert!(matches!(sent[0], ToUi::Saved { ok: true, .. }));
+        let json = serde_json::to_string(&*sent).unwrap();
+        assert!(!json.contains("FAKE_KEY"), "the key never goes back to the page");
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn no_key_no_run_and_drive_needs_the_dialog() {
+        let h = harness("refuse", never_runs());
+        h.c.handle(r#"{"t":"run","text":"hi","mode":"plan"}"#);
+        assert!(matches!(wait_done(&h), ToUi::Done { ok: false, error: Some(e) } if e.contains("API key")));
+        h.keys.set("OPENROUTER_API_KEY", "FAKE_KEY_OPENROUTER").unwrap();
+        h.sent.lock().unwrap().clear();
+        h.c.handle(r#"{"t":"run","text":"hi","mode":"drive"}"#);
+        assert!(matches!(wait_done(&h), ToUi::Done { ok: false, error: Some(e) } if e.contains("Drive dialog")));
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn a_run_gets_the_settings_asks_in_the_window_and_reports() {
+        let run: RunFn = Arc::new(|a: &Args, mut ui: Ui, out: &mut dyn FnMut(String)| {
+            assert_eq!(a.mode, Mode::Drive);
+            assert!(ui.drive_consent);
+            let ask = ui.confirmer.as_mut().expect("the window confirms");
+            let yes = ask(&ConfirmRequest {
+                confirm_id: "k".into(),
+                cmd_id: None,
+                summary: "press return (button \"Send\")".into(),
+                countdown_s: 60.0,
+            });
+            out(format!("say: {}", if yes { "sent" } else { "not sent" }));
+            Ok(())
+        });
+        let h = harness("run", run);
+        h.keys.set("OPENROUTER_API_KEY", "FAKE_KEY_OPENROUTER").unwrap();
+        // The page answers the confirmation it is shown with Allow.
+        let (b, sent) = (h.c.bridge.clone(), h.sent.clone());
+        let answerer = std::thread::spawn(move || {
+            for _ in 0..400 {
+                let id = sent.lock().unwrap().iter().find_map(|m| match m {
+                    ToUi::Ask { id, kind, .. } if kind == "confirm" => Some(*id),
+                    _ => None,
+                });
+                if let Some(id) = id {
+                    b.answer(id, "y".into());
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        h.c.handle(r#"{"t":"run","text":"send it","mode":"drive","drive_ok":true}"#);
+        assert!(matches!(wait_done(&h), ToUi::Done { ok: true, .. }));
+        answerer.join().unwrap();
+        assert!(h.sent.lock().unwrap().contains(&ToUi::Line {
+            kind: "say".into(),
+            text: "sent".into()
+        }));
+        let env = h.env.lock().unwrap();
+        assert!(env.contains(&(
+            "FREEFALL_PROVIDER".into(),
+            "openrouter:anthropic/claude-haiku-5.5".into()
+        )));
+        assert!(env.contains(&("OPENROUTER_API_KEY".into(), "FAKE_KEY_OPENROUTER".into())));
+        assert!(!h.c.busy());
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn one_task_at_a_time() {
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock().unwrap();
+        let g = gate.clone();
+        let run: RunFn = Arc::new(move |_, _, _| {
+            let _wait = g.lock().unwrap();
+            Ok(())
+        });
+        let h = harness("busy", run);
+        h.keys.set("OPENROUTER_API_KEY", "FAKE_KEY_OPENROUTER").unwrap();
+        h.c.handle(r#"{"t":"run","text":"one","mode":"plan"}"#);
+        assert!(h.c.busy());
+        h.c.handle(r#"{"t":"run","text":"two","mode":"plan"}"#);
+        assert!(matches!(wait_done(&h), ToUi::Done { ok: false, error: Some(e) } if e.contains("already running")));
+        drop(held);
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn hide_and_bad_messages() {
+        let h = harness("hide", never_runs());
+        assert_eq!(h.c.handle(r#"{"t":"hide"}"#), Effect::Hide);
+        assert_eq!(h.c.handle("{"), Effect::None);
+        assert!(matches!(&h.sent.lock().unwrap()[0], ToUi::Line { kind, .. } if kind == "error"));
+    }
+}

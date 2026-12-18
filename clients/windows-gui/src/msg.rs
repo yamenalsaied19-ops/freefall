@@ -1,0 +1,138 @@
+//! Messages between the chat page and the app. The page posts JSON with
+//! `window.ipc.postMessage`; the app calls `window.ff(message)` in the page.
+
+use serde::{Deserialize, Serialize};
+
+/// From the page.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum FromUi {
+    /// The page loaded: send it the settings.
+    Ready,
+    /// Run one task. `mode` is plan, app or drive; `app` names the program
+    /// (required for app, optional for drive); `drive_ok` is the user's
+    /// answer to the Drive dialog for this run.
+    Run {
+        text: String,
+        mode: String,
+        #[serde(default)]
+        app: String,
+        #[serde(default)]
+        drive_ok: bool,
+    },
+    /// The user's answer to an open question.
+    Answer { id: u64, text: String },
+    /// Save the model settings. An empty `key` keeps the stored key.
+    SaveSettings {
+        provider: String,
+        model: String,
+        #[serde(default)]
+        key: String,
+    },
+    /// Remove the stored key of `provider`.
+    ForgetKey { provider: String },
+    /// Hide the window to the tray.
+    Hide,
+}
+
+/// One model service the page offers.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProviderInfo {
+    pub id: String,
+    pub label: String,
+    pub default_model: String,
+    pub has_key: bool,
+}
+
+/// To the page.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ToUi {
+    Settings {
+        provider: String,
+        model: String,
+        providers: Vec<ProviderInfo>,
+        drive_notice: String,
+    },
+    /// A line of the run. `kind`: say (the agent's reply), result, stop,
+    /// error or log.
+    Line {
+        kind: String,
+        text: String,
+    },
+    /// A question the run waits on. `kind`: confirm (a risky step) or
+    /// consent (sharing the screen). `seconds`: when it denies by itself.
+    Ask {
+        id: u64,
+        kind: String,
+        text: String,
+        seconds: u64,
+    },
+    /// The question is over (answered, timed out or the run ended).
+    AskClosed {
+        id: u64,
+    },
+    Busy {
+        busy: bool,
+    },
+    Done {
+        ok: bool,
+        error: Option<String>,
+    },
+    Saved {
+        ok: bool,
+        error: Option<String>,
+    },
+}
+
+/// The script that hands `m` to the page.
+pub fn script(m: &ToUi) -> String {
+    let json = serde_json::to_string(m).expect("UI messages serialize");
+    format!("window.ff && window.ff({json});")
+}
+
+/// The page's message, or an error for anything else.
+pub fn parse(body: &str) -> Result<FromUi, String> {
+    serde_json::from_str(body).map_err(|e| format!("bad message from the page: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_messages_parse() {
+        assert_eq!(parse(r#"{"t":"ready"}"#).unwrap(), FromUi::Ready);
+        assert_eq!(
+            parse(r#"{"t":"run","text":"افتح المفكرة","mode":"app","app":"notepad"}"#).unwrap(),
+            FromUi::Run {
+                text: "افتح المفكرة".into(),
+                mode: "app".into(),
+                app: "notepad".into(),
+                drive_ok: false
+            }
+        );
+        assert_eq!(
+            parse(r#"{"t":"answer","id":7,"text":"y"}"#).unwrap(),
+            FromUi::Answer {
+                id: 7,
+                text: "y".into()
+            }
+        );
+        assert!(parse(r#"{"t":"rm -rf"}"#).is_err());
+        assert!(parse("not json").is_err());
+    }
+
+    #[test]
+    fn scripts_carry_arabic_and_quotes_as_data() {
+        let s = script(&ToUi::Line {
+            kind: "say".into(),
+            text: "تم \"الحفظ\" </script> \u{2028}".into(),
+        });
+        assert!(s.starts_with("window.ff && window.ff({"));
+        assert!(s.contains(r#"\"الحفظ\""#), "{s}");
+        let json = s.trim_start_matches("window.ff && window.ff(").trim_end_matches(");");
+        let v: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(v["t"], "line");
+    }
+}

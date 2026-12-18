@@ -1042,3 +1042,78 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
 }
+
+fn confirm_request(brain: &mut Brain) {
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press ctrl+enter (button \"Send\")", "countdown_s": 60}),
+    );
+}
+
+#[test]
+fn ask_approves_only_what_the_user_said_yes_to() {
+    for (answer, approved) in [(true, true), (false, false)] {
+        let (mut c, mut brain, _) = drive_session();
+        c.cfg.confirm = ConfirmPolicy::Ask;
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let s = seen.clone();
+        c.set_confirmer(Box::new(move |r: &ConfirmRequest| {
+            s.borrow_mut().push((r.summary.clone(), r.countdown_s));
+            answer
+        }));
+        confirm_request(&mut brain);
+        c.pump(T).unwrap();
+        assert_eq!(
+            brain.expect("confirm.reply"),
+            json!({"confirm_id": "k1", "approved": approved})
+        );
+        assert_eq!(
+            seen.borrow().as_slice(),
+            [("press ctrl+enter (button \"Send\")".to_string(), 60.0)]
+        );
+    }
+}
+
+#[test]
+fn ask_without_a_confirmer_denies() {
+    let (mut c, mut brain, _) = drive_session();
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    confirm_request(&mut brain);
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(false));
+}
+
+#[test]
+fn esc_twice_while_the_question_is_open_denies_and_stops() {
+    let (mut c, mut brain, _) = drive_session();
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    c.set_user_monitor(monitor(vec![vec![esc(1.0), esc(1.3)]]));
+    // The user presses Esc twice instead of answering; even a yes after it is ignored.
+    c.set_confirmer(Box::new(|_: &ConfirmRequest| true));
+    confirm_request(&mut brain);
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(false));
+    assert!(c.stopped());
+}
+
+#[test]
+fn typing_the_answer_never_counts_as_a_takeover() {
+    let (mut c, mut brain, h) = drive_session();
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "hold control")]));
+    assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    let key = |t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: false },
+        tag: 0,
+        t,
+    };
+    // "y", Enter and a click on the dialog's Allow button.
+    c.set_user_monitor(monitor(vec![vec![key(2.0), key(2.1), CLICK]]));
+    c.set_confirmer(Box::new(|_: &ConfirmRequest| true));
+    confirm_request(&mut brain);
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(true));
+    assert!(!c.stopped());
+    assert_eq!(h.held.borrow().names(), ["control"], "nothing was let go: no takeover");
+}

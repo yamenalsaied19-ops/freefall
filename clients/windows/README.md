@@ -6,7 +6,7 @@ WebSocket like the macOS app does.
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-                 [--mode dry-run|background|guide] [--private APP] [--seconds N]
+                 [--mode dry-run|background|guide|drive] [--private APP] [--seconds N]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
 
@@ -67,11 +67,23 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+## Confirmations and Drive mode
+
+Every step the brain's safety gate holds back (send, delete, pay,
+Shift+Delete and the like) arrives as `confirm.request`. In a terminal the
+client shows the step and waits for `y` and Enter; in the app it shows Allow
+and Deny. Anything else denies: Deny, any other answer, no answer by the
+brain's countdown (60 s), end of input, and Esc twice while the question is
+open. Keys typed or clicks made to answer never count as a takeover. Without
+a terminal or the app, every confirmation is denied, as before.
+
+Drive mode (`--mode drive`, real mouse and keyboard through `SendInput`)
+needs both: a yes typed for this run (`--yes` does not cover it; the app has
+its own Drive dialog), and someone to answer confirmations. The brain grants
+Drive only to the client that started it (the owner token). The drive fixes
+above are tested with fakes on any OS and, on the Windows runner, by
+`tests/e2e_windows.rs`; try Drive on your own desktop with an app that holds
+nothing you would mind losing first.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
@@ -84,6 +96,38 @@ the primary monitor (display 1). At startup, `--private APP` picks the monitor
 showing the largest part of the app's topmost visible window. It stays on
 that monitor for the session. If you move the app to another monitor, start
 a new session there.
+
+## The app (`freefall-gui`)
+
+`freefall-gui.exe` is the Start menu's "Freefall": a chat window (the page
+in `../windows-gui/ui/index.html`, drawn by the WebView2 runtime that
+Windows 11 includes) and a tray icon. Closing the window hides it to the
+tray; Quit in the tray menu ends Freefall and any running task.
+
+- Modes: Plan only (dry-run), In one app (Background, `--private APP`) and
+  Drive (after its dialog, once per task).
+- Arabic and English: the page follows the system language and has a
+  switch; every message, the input box and the dialogs set their own text
+  direction, so mixed Arabic and English lines read correctly.
+- Settings: OpenRouter, Google Gemini or Anthropic, a model (empty: the
+  brain's own default for that service) and the API key. The key is kept in
+  Windows Credential Manager (`Freefall/OPENROUTER_API_KEY` and so on),
+  never in a file and never sent back to the page; the service and model
+  are in `%APPDATA%\Freefall\gui.json`. The app gives the brain it starts
+  `FREEFALL_PROVIDER` and the key, so no Windows environment variable needs
+  editing.
+- Questions: the screen-sharing consent (kept in the same
+  `~/.freefall/client-consent.json` as the terminal client), the Drive
+  dialog and every confirmation appear in the window, which comes to the
+  front for them. Enter on its own never allows anything.
+- Each task runs through the same `run_real` as the terminal client on its
+  own thread: the bundled brain, the owner token, the hooks and Esc twice
+  are the same.
+
+The decisions (messages, settings, questions, the task arguments) are in
+OS-neutral modules tested on any OS (`cargo test -p freefall-gui`); only
+`app.rs` (window and tray) and `keys.rs` (Credential Manager) are
+Windows-only.
 
 ## Tests
 
@@ -180,9 +224,10 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Freefall was installed and that it is in the
   Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
-  entry "Freefall" (all users) runs `freefall.cmd`. It first says that the
-  Windows preview plans each task and shows what it would do, and does not
-  click or type yet. It starts the brain in its own minimized window through
+  entry "Freefall" (all users) opens the app, `bin\freefall-gui.exe` (see
+  above). "Freefall (console)" runs `freefall.cmd`. It first says that the
+  console plans each task and shows what it would do, does not click or
+  type, and that the app is the way to let Freefall act. It starts the brain in its own minimized window through
   `freefall-brain.cmd`, unless a brain already answers. It waits up to a
   minute for the connection check to pass (`freefall-windows --fake` with no
   task: fake backends, so the check installs no input hooks and captures no

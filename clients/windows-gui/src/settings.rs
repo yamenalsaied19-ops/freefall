@@ -1,0 +1,251 @@
+//! The app's model settings: which service plans the task, which model, and
+//! its key. The service and model live in `%APPDATA%\Freefall\gui.json`;
+//! the key lives in Windows Credential Manager (never in the file, never
+//! sent back to the page). The brain gets them as environment variables
+//! when the app starts it, so no one edits Windows environment variables.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::msg::ProviderInfo;
+
+/// A model service the app offers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Provider {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// The variable the brain reads the key from (its DEFAULT_KEY_ENVS).
+    pub key_env: &'static str,
+    /// The brain's own starting model for the service (first_model.py).
+    pub default_model: &'static str,
+}
+
+pub const PROVIDERS: [Provider; 3] = [
+    Provider {
+        id: "openrouter",
+        label: "OpenRouter",
+        key_env: "OPENROUTER_API_KEY",
+        default_model: "anthropic/claude-haiku-5.5",
+    },
+    Provider {
+        id: "gemini",
+        label: "Google Gemini",
+        key_env: "GEMINI_API_KEY",
+        default_model: "gemini-3.1-flash-lite",
+    },
+    Provider {
+        id: "anthropic",
+        label: "Anthropic Claude",
+        key_env: "ANTHROPIC_API_KEY",
+        default_model: "claude-haiku-5-5",
+    },
+];
+
+pub fn provider(id: &str) -> Option<&'static Provider> {
+    PROVIDERS.iter().find(|p| p.id == id)
+}
+
+/// Where keys are kept: Credential Manager on Windows, memory in tests.
+pub trait KeyStore: Send + Sync {
+    fn get(&self, key_env: &str) -> Option<String>;
+    fn set(&self, key_env: &str, value: &str) -> Result<(), String>;
+    fn delete(&self, key_env: &str) -> Result<(), String>;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    pub provider: String,
+    #[serde(default)]
+    pub model: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            provider: PROVIDERS[0].id.into(),
+            model: String::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// The chosen service; OpenRouter when the file names an unknown one.
+    pub fn provider(&self) -> &'static Provider {
+        provider(&self.provider).unwrap_or(&PROVIDERS[0])
+    }
+
+    /// The model: the one chosen, else the service's default.
+    pub fn model(&self) -> &str {
+        let m = self.model.trim();
+        if m.is_empty() { self.provider().default_model } else { m }
+    }
+
+    /// `FREEFALL_PROVIDER` for the brain, e.g. `gemini:gemini-3.1-flash-lite`.
+    pub fn spec(&self) -> String {
+        format!("{}:{}", self.provider().id, self.model())
+    }
+
+    /// What the brain the app starts gets on top of its environment.
+    pub fn brain_env(&self, keys: &dyn KeyStore) -> Vec<(String, String)> {
+        let p = self.provider();
+        let mut env = vec![("FREEFALL_PROVIDER".to_string(), self.spec())];
+        if let Some(key) = keys.get(p.key_env) {
+            env.push((p.key_env.to_string(), key));
+        }
+        env
+    }
+
+    /// The services for the page, with whether each has a key (never the key).
+    pub fn providers(keys: &dyn KeyStore) -> Vec<ProviderInfo> {
+        PROVIDERS
+            .iter()
+            .map(|p| ProviderInfo {
+                id: p.id.into(),
+                label: p.label.into(),
+                default_model: p.default_model.into(),
+                has_key: keys.get(p.key_env).is_some(),
+            })
+            .collect()
+    }
+}
+
+/// Check what the page asks to save. Returns the settings and the key to
+/// store (None: keep the stored one).
+pub fn validate(provider_id: &str, model: &str, key: &str) -> Result<(Settings, Option<String>), String> {
+    let p = provider(provider_id).ok_or("unknown model service")?;
+    let model = model.trim();
+    if model.chars().count() > 120
+        || !model
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | ':' | '-' | '@'))
+    {
+        return Err("the model name may use letters, digits and . _ / : - @ only".into());
+    }
+    let key = key.trim();
+    let key = if key.is_empty() {
+        None
+    } else if key.len() < 10 || key.len() > 400 || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("that does not look like an API key (no spaces, 10 to 400 characters)".into());
+    } else {
+        Some(key.to_string())
+    };
+    Ok((
+        Settings {
+            provider: p.id.into(),
+            model: model.into(),
+        },
+        key,
+    ))
+}
+
+/// `%APPDATA%\Freefall\gui.json`; None without APPDATA (or HOME elsewhere).
+pub fn default_path() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)?;
+    Some(base.join("Freefall").join("gui.json"))
+}
+
+pub fn load(path: Option<&Path>) -> Settings {
+    path.and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn save(path: Option<&Path>, s: &Settings) -> Result<(), String> {
+    let path = path.ok_or("no folder for the settings (APPDATA is not set)")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    let text = serde_json::to_string_pretty(s).expect("settings serialize");
+    std::fs::write(path, text).map_err(|e| format!("cannot save {}: {e}", path.display()))
+}
+
+/// Keys in memory, for tests.
+#[derive(Default)]
+pub struct MemKeys(pub std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+impl KeyStore for MemKeys {
+    fn get(&self, key_env: &str) -> Option<String> {
+        self.0.lock().ok()?.get(key_env).cloned()
+    }
+    fn set(&self, key_env: &str, value: &str) -> Result<(), String> {
+        self.0.lock().map_err(|_| "lock")?.insert(key_env.into(), value.into());
+        Ok(())
+    }
+    fn delete(&self, key_env: &str) -> Result<(), String> {
+        self.0.lock().map_err(|_| "lock")?.remove(key_env);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_brain_gets_the_service_model_and_key() {
+        let keys = MemKeys::default();
+        let s = Settings {
+            provider: "gemini".into(),
+            model: String::new(),
+        };
+        assert_eq!(
+            s.brain_env(&keys),
+            [("FREEFALL_PROVIDER".into(), "gemini:gemini-3.1-flash-lite".into())]
+        );
+        keys.set("GEMINI_API_KEY", "FAKE_KEY_GEMINI").unwrap();
+        let env = s.brain_env(&keys);
+        assert!(env.contains(&("GEMINI_API_KEY".into(), "FAKE_KEY_GEMINI".into())));
+        let custom = Settings {
+            provider: "openrouter".into(),
+            model: "google/gemini-3-pro".into(),
+        };
+        assert_eq!(custom.spec(), "openrouter:google/gemini-3-pro");
+    }
+
+    #[test]
+    fn the_page_never_sees_a_key() {
+        let keys = MemKeys::default();
+        keys.set("ANTHROPIC_API_KEY", "FAKE_KEY_secret").unwrap();
+        let json = serde_json::to_string(&Settings::providers(&keys)).unwrap();
+        assert!(!json.contains("secret"), "{json}");
+        assert!(json.contains(
+            r#""id":"anthropic","label":"Anthropic Claude","default_model":"claude-haiku-5-5","has_key":true"#
+        ));
+    }
+
+    #[test]
+    fn saving_checks_service_model_and_key() {
+        assert!(validate("openai-evil", "", "").is_err());
+        assert!(validate("gemini", "model; rm -rf", "").is_err());
+        assert!(validate("gemini", "", "short").is_err());
+        assert!(validate("gemini", "", "has space inside-key").is_err());
+        let (s, key) = validate("openrouter", " anthropic/claude-haiku-5.5 ", "  FAKE_KEY_OPENROUTER  ").unwrap();
+        assert_eq!(s.model, "anthropic/claude-haiku-5.5");
+        assert_eq!(key.as_deref(), Some("FAKE_KEY_OPENROUTER"));
+        assert_eq!(
+            validate("gemini", "", "").unwrap().1,
+            None,
+            "an empty key keeps the stored one"
+        );
+    }
+
+    #[test]
+    fn settings_round_trip_and_fall_back() {
+        let dir = std::env::temp_dir().join(format!("freefall-gui-{}", std::process::id()));
+        let path = dir.join("gui.json");
+        assert_eq!(load(Some(&path)), Settings::default());
+        let s = Settings {
+            provider: "anthropic".into(),
+            model: "claude-haiku-5-5".into(),
+        };
+        save(Some(&path), &s).unwrap();
+        assert_eq!(load(Some(&path)), s);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("KEY"));
+        std::fs::write(&path, r#"{"provider":"nope"}"#).unwrap();
+        assert_eq!(load(Some(&path)).provider().id, "openrouter");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
