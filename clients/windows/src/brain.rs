@@ -55,7 +55,26 @@ pub fn command(python: &Path, addr: SocketAddr, token: &str) -> Command {
         // A brain given an owner token serves only the app holding it.
         // The brain reads it once and removes it from its environment.
         .env(owner::TOKEN_ENV, token);
+    for (name, value) in extra_env() {
+        cmd.env(name, value);
+    }
     cmd
+}
+
+/// Variables the brain this process starts gets on top of its environment:
+/// the Freefall app sets the planner (`FREEFALL_PROVIDER`) and its key from
+/// its own settings, so no one edits Windows environment variables.
+static EXTRA_ENV: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Replace the extra variables for brains started from now on.
+pub fn set_extra_env(vars: Vec<(String, String)>) {
+    if let Ok(mut env) = EXTRA_ENV.lock() {
+        *env = vars;
+    }
+}
+
+fn extra_env() -> Vec<(String, String)> {
+    EXTRA_ENV.lock().map(|env| env.clone()).unwrap_or_default()
 }
 
 /// Whether something accepts connections at `addr`.
@@ -265,6 +284,21 @@ pub const START_HINT: &str = "Start the brain first: run freefall-brain.cmd in a
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn the_apps_settings_reach_the_brain_command() {
+        set_extra_env(vec![(
+            "FREEFALL_PROVIDER".into(),
+            "gemini:gemini-3.1-flash-lite".into(),
+        )]);
+        let cmd = command(Path::new("python.exe"), "127.0.0.1:8765".parse().unwrap(), "t");
+        let envs: Vec<_> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned())))
+            .collect();
+        assert!(envs.iter().any(|(k, v)| k == "FREEFALL_PROVIDER" && v.as_deref() == Some("gemini:gemini-3.1-flash-lite".as_ref())));
+        set_extra_env(Vec::new());
+    }
 
     fn free_addr() -> SocketAddr {
         TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()

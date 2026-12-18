@@ -126,12 +126,19 @@ impl InputArbiter {
     }
 }
 
-/// What a client without UI answers to `confirm.request`.
+/// What the client answers to `confirm.request` (send, delete, pay and every
+/// other line the brain's safety gate holds back).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfirmPolicy {
+    /// No one can answer: every request is denied.
     #[default]
     Deny,
+    /// Tests only: every request is approved.
     Approve,
+    /// Ask the user (terminal prompt or the GUI's dialog) through the
+    /// session's confirmer. No confirmer, no answer, a timeout or Esc twice
+    /// while the question is open all deny.
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

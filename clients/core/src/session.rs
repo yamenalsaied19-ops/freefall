@@ -85,6 +85,11 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Asks the user about one `confirm.request` (send, delete, pay, ...) and
+/// returns true only for an explicit yes. It must give up (false) by the
+/// request's `countdown_s`, because the brain denies on its own after that.
+pub type Confirmer = Box<dyn FnMut(&ConfirmRequest) -> bool>;
+
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -144,6 +149,8 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// Answers confirmations under `ConfirmPolicy::Ask`.
+    confirmer: Option<Confirmer>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -175,6 +182,7 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            confirmer: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -427,7 +435,7 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = self.answer_confirm(r)?;
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -605,6 +613,48 @@ impl<T: Transport> Client<T> {
         }
     }
 
+    /// Who answers confirmations under `ConfirmPolicy::Ask`.
+    pub fn set_confirmer(&mut self, confirmer: Confirmer) {
+        self.confirmer = Some(confirmer);
+    }
+
+    /// The answer to one confirmation. Anything but an explicit yes denies:
+    /// Deny, no confirmer, no answer or a timeout (the confirmer's job), and
+    /// Esc twice before or while the question was open. Keys the user typed
+    /// to answer never count as a takeover, only Esc twice does.
+    fn answer_confirm(&mut self, r: &ConfirmRequest) -> Result<bool, String> {
+        if self.stopped {
+            return Ok(false);
+        }
+        let yes = match self.cfg.confirm {
+            ConfirmPolicy::Deny => false,
+            ConfirmPolicy::Approve => true,
+            ConfirmPolicy::Ask => match self.confirmer.as_mut() {
+                Some(ask) => ask(r),
+                None => false,
+            },
+        };
+        if self.cfg.confirm == ConfirmPolicy::Ask {
+            self.escape_only()?;
+        }
+        Ok(yes && !self.stopped)
+    }
+
+    /// Drain the user-input monitor, acting only on Esc twice. Used after a
+    /// question the user answered by typing or clicking.
+    fn escape_only(&mut self) -> Result<(), String> {
+        let events = match self.monitor.as_mut() {
+            Some(m) => m(),
+            None => return Ok(()),
+        };
+        for e in events {
+            if self.arbiter.observe(e, false) == Decision::KillAll {
+                self.apply_decision(Decision::KillAll)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The OS user-input monitor, polled between brain messages and before
     /// every command.
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
@@ -727,6 +777,12 @@ impl<T: Transport> Client<T> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
+        self.apply_decision(d)
+    }
+
+    /// Carry out a takeover or Esc twice: let go of held input, cancel the
+    /// queued commands and tell the brain.
+    fn apply_decision(&mut self, d: Decision) -> Result<Decision, String> {
         let scope = match d {
             Decision::Ignore => return Ok(d),
             Decision::Interrupt => NackScope::UserInput,

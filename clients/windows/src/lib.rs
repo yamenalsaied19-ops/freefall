@@ -31,9 +31,12 @@ pub mod winlist;
 #[cfg(windows)]
 pub mod win;
 
+use freefall_client_core::confirm;
 use freefall_client_core::consent::Gate;
 use freefall_client_core::fakes;
+use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use freefall_client_core::session::Confirmer;
 
 pub const CLIENT_NAME: &str = concat!(
     "freefall-windows/",
@@ -75,14 +78,41 @@ pub fn main() -> i32 {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print).map_err(explain)
     } else {
-        run_real(&a, print)
+        run_real(&a, Ui::terminal(&a), print)
     };
     runner::exit_code(result)
 }
 
+/// Who answers the user-facing questions of a real run: the consent to share
+/// the screen, the Drive-mode yes, and each confirmation (send, delete, pay).
+/// The terminal binary asks in the console; `freefall-gui` asks in its window.
+pub struct Ui {
+    pub consent: Gate,
+    pub confirmer: Option<Confirmer>,
+    pub drive_consent: bool,
+}
+
+impl Ui {
+    /// The console: questions on stderr, answers from stdin. Drive mode asks
+    /// for a typed yes before anything connects.
+    pub fn terminal(a: &Args) -> Self {
+        let confirmer = confirm::terminal();
+        let drive_consent = a.mode == Mode::Drive && confirmer.is_some() && confirm::drive_consent_terminal();
+        Ui {
+            consent: Gate::terminal(a.yes).sharing(disclosure(a)),
+            confirmer,
+            drive_consent,
+        }
+    }
+}
+
 /// A real run, with the bundled brain started first when none listens
 /// (public #1213), before anything is shared.
-fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
+pub fn run_real(a: &Args, ui: Ui, print: impl FnMut(String)) -> Result<(), String> {
+    // Refuse Drive before starting a brain or touching anything.
+    if a.mode == Mode::Drive && !(ui.drive_consent && ui.confirmer.is_some()) {
+        return Err(runner::DRIVE_REFUSED.into());
+    }
     let exe = std::env::current_exe().unwrap_or_default();
     let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
     let mut started = ensured.started;
@@ -108,7 +138,7 @@ fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
         };
         runner::run_with_output(CLIENT_NAME, a, backends, hooks, print)
     } else {
-        real(a, owner_token, print)
+        real(a, owner_token, ui, print)
     };
     match &mut started {
         // The brain this run started: if it died, its own output says why.
@@ -131,10 +161,10 @@ pub fn explain(error: String) -> String {
 }
 
 #[cfg(windows)]
-fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, owner_token: Option<String>, ui: Ui, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let backends = win::backends(target, a.mode == Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -142,19 +172,23 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
         // What is shared, printed once the user said yes.
-        consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
+        consent: Some(ui.consent),
         owner_token,
+        confirmer: ui.confirmer,
+        drive_consent: ui.drive_consent,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
 
 #[cfg(not(windows))]
-fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<(), String> {
+fn real(_: &Args, owner_token: Option<String>, ui: Ui, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
-        consent: Some(Gate::terminal(a.yes)),
+        consent: Some(ui.consent),
         owner_token,
+        confirmer: ui.confirmer,
+        drive_consent: ui.drive_consent,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -197,9 +231,18 @@ mod tests {
     fn real_backends_say_where_they_run() {
         #[cfg(not(windows))]
         assert!(
-            real(&runner::parse_args(&[]).unwrap(), None, |_| {})
-                .unwrap_err()
-                .contains("Windows only")
+            real(
+                &runner::parse_args(&[]).unwrap(),
+                None,
+                Ui {
+                    consent: Gate::terminal(false),
+                    confirmer: None,
+                    drive_consent: false
+                },
+                |_| {}
+            )
+            .unwrap_err()
+            .contains("Windows only")
         );
     }
 }

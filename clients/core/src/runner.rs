@@ -8,18 +8,22 @@
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
 //! captured or touched. Without `--fake` the OS backends are used once they
-//! exist. A headless client denies every confirmation.
+//! exist. Real runs in a terminal ask before every risky step (send, delete,
+//! pay, ...); without a terminal every confirmation is denied. Drive mode
+//! needs a typed yes for the run and someone to answer confirmations.
 
 use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
+use crate::confirm;
 use crate::consent;
 use crate::disclosure;
 use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
+use crate::safety::ConfirmPolicy;
+use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, Confirmer, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,17 +64,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
-    }
+    // Drive is allowed here; `run_with_output` refuses it unless the run has
+    // the user's Drive consent and a confirmer (a terminal or the GUI).
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
     if a.mode == Mode::Background && a.private.is_none() {
@@ -82,7 +77,11 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--yes]";
+
+/// Drive mode refused: no consent for this run, or no one to answer confirmations.
+pub const DRIVE_REFUSED: &str = "drive mode needs your yes for this run and someone to answer confirmations: \
+     run it in a terminal (or the Freefall app) and type yes when asked";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -145,6 +144,9 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
     let mut hooks = RunHooks::fake();
     if !a.fake {
         hooks.consent = Some(consent::Gate::terminal(a.yes));
+        hooks.confirmer = confirm::terminal();
+        // Asked before connecting: the brain learns of Drive consent in session.create.
+        hooks.drive_consent = a.mode == Mode::Drive && hooks.confirmer.is_some() && confirm::drive_consent_terminal();
     }
     exit_code(run_with_output(client_name, &a, backends, hooks, |line| {
         println!("{line}")
@@ -167,6 +169,11 @@ pub struct RunHooks {
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
     pub owner_token: Option<String>,
+    /// Answers confirmations (send, delete, pay, ...). None: all denied.
+    pub confirmer: Option<Confirmer>,
+    /// The user allowed Drive mode for this run (typed yes, or the app's
+    /// Drive dialog). Drive also needs a confirmer.
+    pub drive_consent: bool,
 }
 
 impl RunHooks {
@@ -178,6 +185,8 @@ impl RunHooks {
             user_events: Box::new(Vec::new),
             consent: None,
             owner_token: None,
+            confirmer: None,
+            drive_consent: false,
         }
     }
 }
@@ -209,7 +218,14 @@ pub fn run_with_output(
     if a.text.is_some() && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
+    if a.mode == Mode::Drive && !(hooks.drive_consent && hooks.confirmer.is_some()) {
+        return Err(DRIVE_REFUSED.into());
+    }
     let mut cfg = ClientConfig::new(client_name);
+    cfg.drive_consent = a.mode == Mode::Drive && hooks.drive_consent;
+    if hooks.confirmer.is_some() {
+        cfg.confirm = ConfirmPolicy::Ask;
+    }
     // A brain this launch started proves its token before anything is sent
     // (Session::start fails otherwise); any other brain is named unverified.
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
@@ -236,6 +252,9 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(ask) = hooks.confirmer.take() {
+        c.set_confirmer(ask);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
@@ -751,14 +770,14 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_is_the_default_and_drive_is_refused() {
+    fn dry_run_is_the_default_and_drive_parses() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
         assert_eq!(
             (a.mode, a.fake, a.brain.as_str()),
             (Mode::DryRun, true, DEFAULT_BRAIN_URL)
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
-        assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        assert_eq!(parse_args(&s(&["--mode", "drive"])).unwrap().mode, Mode::Drive);
         assert!(
             parse_args(&s(&["--mode", "background"]))
                 .unwrap_err()
@@ -777,5 +796,38 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+    }
+
+    #[test]
+    fn drive_needs_both_the_users_yes_and_a_confirmer() {
+        // Refused before any connection: nothing listens at this address.
+        let a = parse_args(&s(&[
+            "--fake",
+            "--text",
+            "hi",
+            "--mode",
+            "drive",
+            "--brain",
+            "ws://127.0.0.1:9/v1/session",
+        ]))
+        .unwrap();
+        let yes: fn() -> crate::session::Confirmer = || Box::new(|_: &crate::protocol::ConfirmRequest| true);
+        for (consent, confirmer) in [(false, false), (true, false), (false, true)] {
+            let hooks = RunHooks {
+                drive_consent: consent,
+                confirmer: confirmer.then(yes),
+                ..RunHooks::fake()
+            };
+            let err = run_with("t/0.1", &a, fakes::backends(None).0, hooks).unwrap_err();
+            assert_eq!(err, DRIVE_REFUSED, "consent {consent}, confirmer {confirmer}");
+        }
+        // With both, the run gets as far as connecting.
+        let hooks = RunHooks {
+            drive_consent: true,
+            confirmer: Some(yes()),
+            ..RunHooks::fake()
+        };
+        let err = run_with("t/0.1", &a, fakes::backends(None).0, hooks).unwrap_err();
+        assert_ne!(err, DRIVE_REFUSED);
     }
 }

@@ -4,6 +4,11 @@
 
 [graph]
 all-features = false
+# Only the platforms these Rust clients ship for. The Windows app's window
+# libraries (tao, wry, tray-icon) also list Linux and macOS dependencies
+# (GTK, WebKitGTK, AppKit); the app is built for Windows only, so those never
+# reach a build and are left out of the checks.
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 
 [advisories]
 version = 2
@@ -33,6 +38,14 @@ allow = [
   "IJG",
 ]
 # r-efi is offered as MIT OR Apache-2.0 OR LGPL-2.1-or-later; we take MIT or Apache-2.0.
+# Two crates the policy cannot prune: they sit under tao/wry's Linux side
+# (GTK's build helpers, wry's Linux `dirs`), which the Windows-only app never
+# builds, but cargo-deny keeps them because Linux is a target of the other
+# client. Both are free licenses; the exception covers only these crates.
+exceptions = [
+  { allow = ["MPL-2.0"], crate = "option-ext" },
+  { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" },
+]
 
 [bans]
 multiple-versions = "allow"

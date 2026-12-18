@@ -9,8 +9,9 @@ title Freefall
 set "HERE=%~dp0"
 set "CLIENT=%HERE%bin\freefall-windows.exe"
 
-echo Windows preview: Freefall plans each task and shows what it would do.
-echo It does not click or type yet.
+echo Freefall console: plans each task and shows what it would do.
+echo It does not click or type yet. To let Freefall act, open "Freefall"
+echo from the Start menu: the app asks before every risky step.
 echo.
 
 rem Is a brain answering? --fake: fake backends, so the check installs no

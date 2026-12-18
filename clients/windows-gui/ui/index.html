@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Nothing loads from the network: no fonts, scripts or images from elsewhere. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Freefall</title>
+<style>
+  :root {
+    --bg: #f7f7f8; --panel: #ffffff; --text: #16181d; --muted: #6b7280; --line: #e5e7eb;
+    --accent: #2563eb; --accent-text: #ffffff; --me: #2563eb; --me-text: #ffffff; --bot: #eef0f3;
+    --warn: #b45309; --warn-bg: #fff7ed; --danger: #b91c1c; --danger-bg: #fef2f2; --ok: #047857;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111316; --panel: #1a1d22; --text: #e8eaed; --muted: #9aa0a6; --line: #2c3036;
+      --accent: #4f8cff; --me: #3b6fe0; --bot: #23272e; --warn: #fbbf24; --warn-bg: #2a2111;
+      --danger: #f87171; --danger-bg: #2b1515; --ok: #34d399;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", Tahoma, system-ui, sans-serif;
+    background: var(--bg); color: var(--text); display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+    background: var(--panel); border-bottom: 1px solid var(--line);
+  }
+  header .title { font-weight: 600; font-size: 15px; flex: 1; }
+  header .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); display: inline-block; margin-inline-end: 6px; }
+  header .dot.busy { background: var(--warn); animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  button {
+    font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+    border-radius: 8px; padding: 6px 12px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.icon { padding: 4px 9px; }
+  #chat { flex: 1; overflow-y: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { max-width: 86%; padding: 8px 12px; border-radius: 14px; white-space: pre-wrap; word-wrap: break-word; unicode-bidi: plaintext; }
+  .me { align-self: flex-end; background: var(--me); color: var(--me-text); border-end-end-radius: 4px; }
+  .bot { align-self: flex-start; background: var(--bot); border-end-start-radius: 4px; }
+  .log { align-self: stretch; color: var(--muted); font-size: 12px; white-space: pre-wrap; unicode-bidi: plaintext; padding: 0 4px; }
+  .log.err { color: var(--danger); }
+  .log.stop { color: var(--warn); font-weight: 600; }
+  .hint { color: var(--muted); text-align: center; font-size: 13px; margin: auto 20px; }
+  .hint b { color: var(--text); }
+  footer { background: var(--panel); border-top: 1px solid var(--line); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .modes { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .modes label { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; cursor: pointer; font-size: 13px; }
+  .modes input[type=radio] { display: none; }
+  .modes label:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .modes .app { flex: 1; min-width: 110px; }
+  input[type=text], input[type=password], select, textarea {
+    font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; width: 100%;
+  }
+  input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb, var(--accent) 50%, transparent); border-color: var(--accent); }
+  .compose { display: flex; gap: 8px; align-items: flex-end; }
+  textarea { resize: none; min-height: 40px; max-height: 140px; unicode-bidi: plaintext; }
+  .esc { font-size: 12px; color: var(--muted); }
+  .esc kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; font: 11px Consolas, monospace; }
+  /* Dialogs */
+  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
+  .overlay.show { display: flex; }
+  .dialog { background: var(--panel); border-radius: 14px; padding: 18px; width: 100%; max-width: 400px; box-shadow: 0 12px 40px rgba(0,0,0,.3); display: flex; flex-direction: column; gap: 12px; max-height: 100%; overflow-y: auto; }
+  .dialog h2 { margin: 0; font-size: 16px; }
+  .dialog .body { white-space: pre-wrap; unicode-bidi: plaintext; }
+  .dialog .what { background: var(--warn-bg); color: var(--text); border-inline-start: 3px solid var(--warn); padding: 8px 10px; border-radius: 6px; font-family: Consolas, "Segoe UI", monospace; font-size: 13px; white-space: pre-wrap; unicode-bidi: plaintext; word-break: break-word; }
+  .dialog.danger .what { background: var(--danger-bg); border-color: var(--danger); }
+  .dialog .row { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+  .dialog .count { color: var(--muted); font-size: 12px; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field small { color: var(--muted); }
+  .keystate { font-size: 12px; }
+  .keystate.yes { color: var(--ok); }
+  .keystate.no { color: var(--warn); }
+  .note { font-size: 12px; }
+  .note.err { color: var(--danger); }
+  .note.ok { color: var(--ok); }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <span class="title" data-t="title">Freefall</span>
+  <button class="icon" id="lang" title="English / العربية">ع</button>
+  <button class="icon" id="settingsBtn" data-t-title="settings" title="Settings">⚙</button>
+  <button class="icon" id="hideBtn" data-t-title="hide" title="Hide to tray">—</button>
+</header>
+
+<main id="chat">
+  <div class="hint" id="hint"></div>
+</main>
+
+<footer>
+  <div class="modes" role="radiogroup">
+    <label><input type="radio" name="mode" value="plan" checked><span data-t="mode_plan">Plan only</span></label>
+    <label><input type="radio" name="mode" value="app"><span data-t="mode_app">In one app</span></label>
+    <label><input type="radio" name="mode" value="drive"><span data-t="mode_drive">Drive</span></label>
+    <input class="app" type="text" id="app" dir="ltr" spellcheck="false" autocomplete="off" data-t-ph="app_ph" placeholder="App, e.g. notepad">
+  </div>
+  <div class="compose">
+    <textarea id="text" dir="auto" rows="1" data-t-ph="text_ph" placeholder="What should Freefall do?"></textarea>
+    <button class="primary" id="send" data-t="send">Send</button>
+  </div>
+  <div class="esc" data-t-html="esc"></div>
+</footer>
+
+<!-- Confirm a risky step / consent to share the screen -->
+<div class="overlay" id="askOv">
+  <div class="dialog" id="askDlg" role="alertdialog" aria-modal="true">
+    <h2 id="askTitle"></h2>
+    <div class="body" id="askBody"></div>
+    <div class="what" id="askWhat" dir="auto"></div>
+    <div class="count" id="askCount"></div>
+    <div class="row">
+      <button id="askNo"></button>
+      <button class="primary" id="askYes"></button>
+    </div>
+  </div>
+</div>
+
+<!-- Drive mode, once per run -->
+<div class="overlay" id="driveOv">
+  <div class="dialog danger" role="alertdialog" aria-modal="true">
+    <h2 data-t="drive_title">Allow Drive mode?</h2>
+    <div class="what" id="driveNotice" dir="ltr"></div>
+    <div class="body" data-t="drive_body"></div>
+    <div class="row">
+      <button id="driveNo" data-t="cancel">Cancel</button>
+      <button class="danger" id="driveYes" data-t="drive_yes">Allow for this task</button>
+    </div>
+  </div>
+</div>
+
+<!-- Settings -->
+<div class="overlay" id="setOv">
+  <div class="dialog" role="dialog" aria-modal="true">
+    <h2 data-t="settings">Settings</h2>
+    <div class="field">
+      <label for="prov" data-t="provider">Model service</label>
+      <select id="prov"></select>
+    </div>
+    <div class="field">
+      <label for="model" data-t="model">Model</label>
+      <input type="text" id="model" dir="ltr" spellcheck="false" autocomplete="off">
+      <small data-t="model_help">Leave empty for the recommended model.</small>
+    </div>
+    <div class="field">
+      <label for="key" data-t="key">API key</label>
+      <input type="password" id="key" dir="ltr" spellcheck="false" autocomplete="off">
+      <small><span class="keystate" id="keyState"></span> · <span data-t="key_help">Stored in Windows Credential Manager, never in a file.</span></small>
+    </div>
+    <div class="note" id="setNote"></div>
+    <div class="row">
+      <button id="forget" data-t="forget">Remove key</button>
+      <span style="flex:1"></span>
+      <button id="setClose" data-t="close">Close</button>
+      <button class="primary" id="setSave" data-t="save">Save</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const T = {
+  en: {
+    title: "Freefall", settings: "Settings", hide: "Hide to tray",
+    mode_plan: "Plan only", mode_app: "In one app", mode_drive: "Drive",
+    app_ph: "App, e.g. notepad", text_ph: "What should Freefall do?", send: "Send",
+    esc: "Press <kbd>Esc</kbd> <kbd>Esc</kbd> to stop at any time.",
+    hint: "<b>Plan only</b> shows what Freefall would do and touches nothing.<br><b>In one app</b> works inside the app you name, without moving your mouse.<br><b>Drive</b> uses your real mouse and keyboard.<br><br>Add your API key in ⚙ Settings first.",
+    drive_title: "Allow Drive mode?", drive_body: "This applies to this task only.",
+    drive_yes: "Allow for this task", cancel: "Cancel",
+    confirm_title: "Freefall wants to do this", confirm_body: "This step can send, delete, pay or change something. Check it before you allow it.",
+    allow: "Allow", deny: "Deny",
+    consent_title: "Share your screen with the model?", consent_yes: "Share", consent_no: "Don't share",
+    seconds: s => `Denied automatically in ${s} s.`,
+    provider: "Model service", model: "Model", model_help: "Leave empty for the recommended model.",
+    key: "API key", key_help: "Stored in Windows Credential Manager, never in a file.",
+    key_yes: "Key saved", key_no: "No key yet", key_keep: "Leave empty to keep the saved key",
+    forget: "Remove key", close: "Close", save: "Save", saved: "Saved.",
+    need_app: "Type the app's name, for example notepad.",
+    done_ok: "Done.", busy: "Working… press Esc twice to stop.",
+  },
+  ar: {
+    title: "Freefall", settings: "الإعدادات", hide: "إخفاء إلى شريط المهام",
+    mode_plan: "تخطيط فقط", mode_app: "داخل تطبيق واحد", mode_drive: "تحكم كامل",
+    app_ph: "التطبيق، مثل notepad", text_ph: "ماذا تريد أن يفعل Freefall؟", send: "إرسال",
+    esc: "اضغط <kbd>Esc</kbd> <kbd>Esc</kbd> للإيقاف في أي وقت.",
+    hint: "<b>تخطيط فقط</b> يعرض ما سيفعله دون لمس أي شيء.<br><b>داخل تطبيق واحد</b> يعمل داخل التطبيق الذي تسميه دون تحريك الماوس.<br><b>تحكم كامل</b> يستخدم الماوس ولوحة المفاتيح الحقيقية.<br><br>أضف مفتاح API من ⚙ الإعدادات أولاً.",
+    drive_notice: "يحرّك التحكم الكامل الماوس الحقيقي ويكتب بلوحة المفاتيح الحقيقية.\n- الضغط على Esc مرتين يوقف كل شيء فوراً.\n- لمس الماوس أو لوحة المفاتيح أثناء العمل يوقف الخطوة الحالية.\n- الإرسال والحذف والدفع وكل خطوة خطرة تطلب إذنك أولاً.",
+    drive_title: "السماح بالتحكم الكامل؟", drive_body: "ينطبق هذا على هذه المهمة فقط.",
+    drive_yes: "السماح لهذه المهمة", cancel: "إلغاء",
+    confirm_title: "يريد Freefall تنفيذ هذا", confirm_body: "قد ترسل هذه الخطوة أو تحذف أو تدفع أو تغيّر شيئاً. تحقّق منها قبل السماح.",
+    allow: "السماح", deny: "رفض",
+    consent_title: "مشاركة شاشتك مع النموذج؟", consent_yes: "مشاركة", consent_no: "عدم المشاركة",
+    seconds: s => `سيُرفض تلقائياً بعد ${s} ثانية.`,
+    provider: "خدمة النموذج", model: "النموذج", model_help: "اتركه فارغاً لاستخدام النموذج الموصى به.",
+    key: "مفتاح API", key_help: "يُحفظ في مدير بيانات اعتماد Windows، وليس في ملف.",
+    key_yes: "المفتاح محفوظ", key_no: "لا يوجد مفتاح بعد", key_keep: "اتركه فارغاً للإبقاء على المفتاح المحفوظ",
+    forget: "حذف المفتاح", close: "إغلاق", save: "حفظ", saved: "تم الحفظ.",
+    need_app: "اكتب اسم التطبيق، مثل notepad.",
+    done_ok: "تم.", busy: "جارٍ العمل… اضغط Esc مرتين للإيقاف.",
+  },
+};
+function saved() { try { return localStorage.getItem("ff_lang"); } catch (_) { return null; } }
+let lang = (saved() || navigator.language || "en").startsWith("ar") ? "ar" : "en";
+const t = k => T[lang][k];
+const $ = id => document.getElementById(id);
+const post = m => window.ipc.postMessage(JSON.stringify(m));
+
+let state = { providers: [], provider: "openrouter", model: "", driveNotice: "", busy: false };
+
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+  document.querySelectorAll("[data-t]").forEach(e => e.textContent = t(e.dataset.t));
+  document.querySelectorAll("[data-t-ph]").forEach(e => e.placeholder = t(e.dataset.tPh));
+  document.querySelectorAll("[data-t-title]").forEach(e => e.title = t(e.dataset.tTitle));
+  // Our own fixed strings only: never text from the run or the model.
+  document.querySelectorAll("[data-t-html]").forEach(e => e.innerHTML = t(e.dataset.tHtml));
+  const hint = $("hint"); if (hint) hint.innerHTML = t("hint");
+  $("lang").textContent = lang === "ar" ? "EN" : "ع";
+  renderKeyState();
+}
+
+function add(kind, text) {
+  const hint = $("hint"); if (hint) hint.remove();
+  const d = document.createElement("div");
+  d.className = kind === "me" ? "msg me" : kind === "say" ? "msg bot" :
+    "log" + (kind === "error" ? " err" : kind === "stop" ? " stop" : "");
+  d.dir = "auto";
+  d.textContent = text;
+  const chat = $("chat");
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function mode() { return document.querySelector("input[name=mode]:checked").value; }
+
+function setBusy(b) {
+  state.busy = b;
+  $("dot").classList.toggle("busy", b);
+  $("send").disabled = b;
+}
+
+function send(driveOk) {
+  const text = $("text").value.trim();
+  if (!text || state.busy) return;
+  const m = mode(), app = $("app").value.trim();
+  if (m === "app" && !app) { add("error", t("need_app")); $("app").focus(); return; }
+  if (m === "drive" && !driveOk) { openDrive(); return; }
+  add("me", text);
+  $("text").value = ""; grow();
+  post({ t: "run", text, mode: m, app, drive_ok: !!driveOk });
+}
+
+// ---- Drive dialog
+function openDrive() {
+  $("driveNotice").textContent = lang === "ar" ? t("drive_notice") : state.driveNotice;
+  $("driveNotice").dir = lang === "ar" ? "rtl" : "ltr";
+  $("driveOv").classList.add("show");
+  $("driveNo").focus();
+}
+$("driveNo").onclick = () => $("driveOv").classList.remove("show");
+$("driveYes").onclick = () => { $("driveOv").classList.remove("show"); send(true); };
+
+// ---- Questions from a run: one at a time, denied by default
+let ask = null, askTimer = null;
+function openAsk(m) {
+  closeAsk();
+  ask = { id: m.id, kind: m.kind, left: m.seconds };
+  const confirm = m.kind === "confirm";
+  $("askDlg").classList.toggle("danger", confirm);
+  $("askTitle").textContent = t(confirm ? "confirm_title" : "consent_title");
+  $("askBody").textContent = confirm ? t("confirm_body") : "";
+  $("askWhat").textContent = m.text;
+  $("askYes").textContent = t(confirm ? "allow" : "consent_yes");
+  $("askNo").textContent = t(confirm ? "deny" : "consent_no");
+  const tick = () => { $("askCount").textContent = t("seconds")(Math.max(0, ask ? ask.left : 0)); };
+  tick();
+  askTimer = setInterval(() => { if (!ask) return; ask.left--; tick(); if (ask.left <= 0) answer("n"); }, 1000);
+  $("askOv").classList.add("show");
+  $("askNo").focus(); // Enter on its own never allows
+}
+function closeAsk() {
+  if (askTimer) clearInterval(askTimer);
+  askTimer = null; ask = null;
+  $("askOv").classList.remove("show");
+}
+function answer(a) {
+  if (!ask) return;
+  post({ t: "answer", id: ask.id, text: a });
+  add("log", (a === "y" ? "✓ " : "✗ ") + $("askWhat").textContent);
+  closeAsk();
+}
+$("askYes").onclick = () => answer("y");
+$("askNo").onclick = () => answer("n");
+
+// ---- Settings
+function provInfo(id) { return state.providers.find(p => p.id === id) || state.providers[0]; }
+function renderKeyState() {
+  const p = provInfo($("prov").value); if (!p) return;
+  const k = $("keyState");
+  k.textContent = p.has_key ? t("key_yes") : t("key_no");
+  k.className = "keystate " + (p.has_key ? "yes" : "no");
+  $("key").placeholder = p.has_key ? t("key_keep") : "sk-…";
+  $("model").placeholder = p.default_model;
+}
+function fillSettings() {
+  const sel = $("prov");
+  sel.replaceChildren(...state.providers.map(p => { const o = document.createElement("option"); o.value = p.id; o.textContent = p.label; return o; }));
+  sel.value = state.provider;
+  $("model").value = state.model;
+  renderKeyState();
+}
+$("prov").onchange = () => { $("model").value = ""; renderKeyState(); };
+$("settingsBtn").onclick = () => { fillSettings(); $("setNote").textContent = ""; $("key").value = ""; $("setOv").classList.add("show"); $("key").focus(); };
+$("setClose").onclick = () => $("setOv").classList.remove("show");
+$("setSave").onclick = () => post({ t: "save_settings", provider: $("prov").value, model: $("model").value, key: $("key").value });
+$("forget").onclick = () => post({ t: "forget_key", provider: $("prov").value });
+
+// ---- Messages from the app
+window.ff = function (m) {
+  switch (m.t) {
+    case "settings":
+      state.providers = m.providers; state.provider = m.provider; state.model = m.model; state.driveNotice = m.drive_notice;
+      if ($("setOv").classList.contains("show")) { const v = $("prov").value; fillSettings(); $("prov").value = v; renderKeyState(); }
+      else fillSettings();
+      break;
+    case "saved": {
+      const n = $("setNote");
+      n.textContent = m.ok ? t("saved") : m.error; n.className = "note " + (m.ok ? "ok" : "err");
+      if (m.ok) $("key").value = "";
+      break;
+    }
+    case "line": add(m.kind, m.text); break;
+    case "ask": openAsk(m); break;
+    case "ask_closed": if (ask && ask.id === m.id) closeAsk(); break;
+    case "busy": setBusy(m.busy); if (m.busy) add("log", t("busy")); break;
+    case "done": if (m.ok) add("log", t("done_ok")); else if (m.error) add("error", m.error); break;
+  }
+};
+
+// ---- Input
+function grow() { const a = $("text"); a.style.height = "auto"; a.style.height = Math.min(a.scrollHeight, 140) + "px"; }
+$("text").addEventListener("input", grow);
+$("text").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(false); } });
+$("send").onclick = () => send(false);
+$("hideBtn").onclick = () => post({ t: "hide" });
+$("lang").onclick = () => { lang = lang === "ar" ? "en" : "ar"; try { localStorage.setItem("ff_lang", lang); } catch (_) {} applyLang(); };
+document.querySelectorAll("input[name=mode]").forEach(r => r.addEventListener("change", () => {
+  $("app").style.visibility = mode() === "plan" ? "hidden" : "visible";
+}));
+$("app").style.visibility = "hidden";
+
+applyLang();
+post({ t: "ready" });
+$("text").focus();
+</script>
+</body>
+</html>
