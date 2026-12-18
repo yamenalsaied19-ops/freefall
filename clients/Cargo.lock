@@ -909,6 +909,7 @@ dependencies = [
  "serde_json",
  "tao",
  "tray-icon",
+ "webview2-com",
  "windows",
  "wry",
 ]

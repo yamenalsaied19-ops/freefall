@@ -24,6 +24,9 @@ serde_json.workspace = true
 tao = { version = "=0.38.0", default-features = false, features = ["rwh_06"] }
 wry = { version = "=0.58.2", default-features = false }
 tray-icon = { version = "=0.28.0", default-features = false }
+# Only to ask whether the WebView2 runtime is installed (wry's own probe is
+# behind a feature that pulls in its Linux backend). The version wry uses.
+webview2-com = { version = "=0.39.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "=0.62.2"

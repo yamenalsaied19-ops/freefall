@@ -11,6 +11,7 @@ pub mod bridge;
 pub mod controller;
 pub mod msg;
 pub mod settings;
+pub mod startup;
 pub mod task;
 
 #[cfg(windows)]

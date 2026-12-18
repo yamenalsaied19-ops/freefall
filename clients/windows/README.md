@@ -116,6 +116,11 @@ tray; Quit in the tray menu ends Freefall and any running task.
   are in `%APPDATA%\Freefall\gui.json`. The app gives the brain it starts
   `FREEFALL_PROVIDER` and the key, so no Windows environment variable needs
   editing.
+- The window's browser data (WebView2's user data folder) is in
+  `%LOCALAPPDATA%\Freefall\WebView2`, created on first start: the default,
+  next to the executable in Program Files, is not writable by a normal user.
+  If the window cannot open, the message gives the real reason; only a
+  missing WebView2 runtime is reported as one.
 - Questions: the screen-sharing consent (kept in the same
   `~/.freefall/client-consent.json` as the terminal client), the Drive
   dialog and every confirmation appear in the window, which comes to the

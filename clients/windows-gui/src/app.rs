@@ -15,13 +15,14 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon as TrayImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::PCWSTR;
-use wry::WebViewBuilder;
+use wry::{WebContext, WebViewBuilder};
 
 use crate::INDEX_HTML;
 use crate::bridge::Bridge;
 use crate::controller::{Controller, Effect, EnvFn, RunFn};
 use crate::keys::CredKeys;
 use crate::msg::{self, ToUi};
+use crate::startup;
 
 enum Ev {
     Ui(ToUi),
@@ -62,6 +63,18 @@ fn fail(message: &str) -> ! {
         );
     }
     std::process::exit(1);
+}
+
+/// Whether the WebView2 runtime is installed: Windows answers with its
+/// version, or an error when there is none. Asked only after the window failed.
+fn webview2_runtime_installed() -> bool {
+    use webview2_com::Microsoft::Web::WebView2::Win32::GetAvailableCoreWebView2BrowserVersionString;
+    use windows::core::PWSTR;
+    let mut version = PWSTR::null();
+    // SAFETY: Windows writes a string it allocates into `version`; the app
+    // exits right after this check, so the few bytes are not freed.
+    let found = unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version) };
+    found.is_ok() && !version.is_null()
 }
 
 pub fn run() -> ! {
@@ -106,10 +119,19 @@ pub fn run() -> ! {
         set_env,
     ));
 
+    // WebView2's user data folder in the user's profile, not next to the
+    // executable in Program Files (not writable: "Access is denied").
+    let data_dir = startup::webview_data_dir(std::env::var_os("LOCALAPPDATA"));
+    if let Err(e) = std::fs::create_dir_all(&data_dir) {
+        fail(&startup::data_dir_failure(&e.to_string(), &data_dir));
+    }
+    // Lives as long as the window: moved into the event loop below.
+    let mut web_context = WebContext::new(Some(data_dir.clone()));
+
     let webview = {
         let controller = controller.clone();
         let send = send.clone();
-        WebViewBuilder::new()
+        WebViewBuilder::new_with_web_context(&mut web_context)
             .with_html(INDEX_HTML)
             .with_ipc_handler(move |req: wry::http::Request<String>| {
                 if controller.handle(req.body()) == Effect::Hide {
@@ -118,10 +140,8 @@ pub fn run() -> ! {
             })
             .build(&window)
             .unwrap_or_else(|e| {
-                fail(&format!(
-                    "Freefall needs the Microsoft Edge WebView2 Runtime, which Windows 11 includes. \
-                     Install it from Microsoft and start Freefall again.\n\n{e}"
-                ))
+                let runtime_installed = webview2_runtime_installed();
+                fail(&startup::webview_failure(runtime_installed, &e.to_string(), &data_dir))
             })
     };
 
@@ -140,6 +160,7 @@ pub fn run() -> ! {
     let mut tray: Option<TrayIcon> = None;
 
     event_loop.run(move |event, _, control_flow| {
+        let _ = &web_context;
         *control_flow = ControlFlow::Wait;
         match event {
             Event::NewEvents(StartCause::Init) => {
