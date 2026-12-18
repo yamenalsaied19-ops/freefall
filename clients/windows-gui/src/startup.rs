@@ -48,13 +48,8 @@ mod tests {
 
     #[test]
     fn the_data_folder_is_under_local_app_data_not_program_files() {
-        let d = webview_data_dir(Some(r"C:\Users\Yamen\AppData\Local".into()));
-        assert_eq!(
-            d,
-            PathBuf::from(r"C:\Users\Yamen\AppData\Local")
-                .join("Freefall")
-                .join("WebView2")
-        );
+        let d = webview_data_dir(Some(r"D:\LocalAppData".into()));
+        assert_eq!(d, PathBuf::from(r"D:\LocalAppData").join("Freefall").join("WebView2"));
         assert!(!d.to_string_lossy().contains("Program Files"));
     }
 
@@ -70,7 +65,7 @@ mod tests {
 
     #[test]
     fn only_a_missing_runtime_blames_the_installation() {
-        let dir = PathBuf::from(r"C:\Users\Y\AppData\Local\Freefall\WebView2");
+        let dir = PathBuf::from(r"D:\LocalAppData\Freefall\WebView2");
         let denied =
             r#"WebView2 error: WindowsError(Error { code: HRESULT(0x80070005), message: "Access is denied." })"#;
         let m = webview_failure(true, denied, &dir);
