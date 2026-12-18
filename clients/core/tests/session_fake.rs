@@ -1117,3 +1117,204 @@ fn typing_the_answer_never_counts_as_a_takeover() {
     assert!(!c.stopped());
     assert_eq!(h.held.borrow().names(), ["control"], "nothing was let go: no takeover");
 }
+
+// ---- The app's Stop and live activity (Windows app timeline) ----
+
+use freefall_client_core::activity::{Activity, Step, StopHandle, StopSource};
+
+fn record(c: &mut Client<MemTransport>) -> std::rc::Rc<std::cell::RefCell<Vec<Activity>>> {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let s = seen.clone();
+    c.set_activity(Box::new(move |a: &Activity| s.borrow_mut().push(a.clone())));
+    seen
+}
+
+#[test]
+fn the_apps_stop_acts_exactly_as_escape_twice() {
+    let (mut c, mut brain, h) = drive_session();
+    let stop = StopHandle::new();
+    c.set_stop_handle(stop.clone());
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([cmd("c1", "hold control"), cmd("c2", "hold mouse")]),
+    );
+    assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
+    // Pressed on the app's thread; seen at the session's next check.
+    let other = stop.clone();
+    std::thread::spawn(move || other.request_stop()).join().unwrap();
+    assert_eq!(c.poll_user().unwrap(), Decision::KillAll);
+    let nack = brain.expect("computer.input.nack");
+    assert_eq!(nack["scope"], json!("escape"), "the brain hears Esc twice");
+    assert_eq!(nack["released"], json!(["control", "mouse_left"]));
+    assert!(h.held.borrow().is_empty(), "nothing stays held");
+    assert!(c.stopped());
+    assert_eq!(c.stopped_by(), Some(StopSource::App));
+    // Every later batch is refused, and asking again changes nothing.
+    stop.request_stop();
+    assert_eq!(c.poll_user().unwrap(), Decision::Ignore);
+    let r = command(&mut brain, &mut c, json!([cmd("c3", "press a")]));
+    assert_eq!(r[0]["error"], json!("bad_command: stopped by the user"));
+}
+
+#[test]
+fn the_apps_stop_mid_batch_cancels_the_rest_before_it_runs() {
+    let (mut c, mut brain, h) = drive_session();
+    let stop = StopHandle::new();
+    c.set_stop_handle(stop.clone());
+    // The user presses Stop while the first step runs.
+    let mut polls = 0;
+    c.set_user_monitor(Box::new(move || {
+        polls += 1;
+        if polls == 1 {
+            stop.request_stop();
+        }
+        Vec::new()
+    }));
+    let posted_before = h.posted.borrow().len();
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [cmd("c1", "press a"), cmd("c2", "press b"), cmd("c3", "press c")]}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("computer.input.nack"),
+        json!({"scope": "escape", "cmd_ids": ["c2", "c3"], "released": []})
+    );
+    let results = brain.expect("computer.command.results")["results"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        results.iter().map(|r| r["ok"].as_bool().unwrap()).collect::<Vec<_>>(),
+        [true, false, false]
+    );
+    let typed: Vec<String> = h.posted.borrow()[posted_before..]
+        .iter()
+        .map(|(_, e)| e.to_string())
+        .collect();
+    assert_eq!(typed, ["key_down a", "key_up a"], "only c1 was typed");
+}
+
+#[test]
+fn the_apps_stop_while_a_question_is_open_denies_it() {
+    let (mut c, mut brain, _) = drive_session();
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    let stop = StopHandle::new();
+    c.set_stop_handle(stop.clone());
+    // The app denies its open question when Stop is pressed; even a yes
+    // that raced it is not taken.
+    c.set_confirmer(Box::new(move |_: &ConfirmRequest| {
+        stop.request_stop();
+        true
+    }));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(false));
+    assert_eq!(c.stopped_by(), Some(StopSource::App));
+}
+
+#[test]
+fn activity_follows_the_task_as_it_happens() {
+    let (mut c, mut brain, _) = drive_session();
+    let seen = record(&mut c);
+    brain.say("computer.label.updated", json!({"label": "Working"}));
+    c.pump(T).unwrap();
+    brain.say(
+        "computer.safety.finished",
+        json!({"cmd_id": "c1", "outcome": "allow", "risk": 0.02}),
+    );
+    c.pump(T).unwrap();
+    command(
+        &mut brain,
+        &mut c,
+        json!([cmd("c1", "type \"hi\""), cmd("c2", "press nonsense+")]),
+    );
+    brain.say("say", json!({"text": "Done."}));
+    c.pump(T).unwrap();
+    brain.say("task.updated", json!({"task_id": 1, "state": "done", "title": "hi"}));
+    c.pump(T).unwrap();
+    let seen = seen.borrow();
+    assert_eq!(
+        seen[0],
+        Activity::Label {
+            label: "Working".into()
+        }
+    );
+    assert!(matches!(&seen[1], Activity::Safety { cmd_id, reason: None, .. } if cmd_id == "c1"));
+    assert_eq!(
+        seen[2],
+        Activity::Batch {
+            steps: vec![
+                Step {
+                    cmd_id: "c1".into(),
+                    line: "type \"hi\"".into()
+                },
+                Step {
+                    cmd_id: "c2".into(),
+                    line: "press nonsense+".into()
+                },
+            ]
+        }
+    );
+    assert!(matches!(&seen[3], Activity::Result { cmd_id, ok: true, error: None } if cmd_id == "c1"));
+    assert!(matches!(&seen[4], Activity::Result { cmd_id, ok: false, error: Some(_) } if cmd_id == "c2"));
+    assert_eq!(seen[5], Activity::Say { text: "Done.".into() });
+    assert_eq!(
+        seen[6],
+        Activity::Task {
+            state: "done".into(),
+            title: "hi".into()
+        }
+    );
+}
+
+#[test]
+fn activity_reports_questions_takeovers_and_escape() {
+    let (mut c, mut brain, _) = drive_session();
+    let seen = record(&mut c);
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "summary": "press return (the focused element is unknown)", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(false));
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "hold control")]));
+    assert!(r[0]["ok"] == json!(true));
+    c.on_user_event(esc(1.0)).unwrap();
+    c.on_user_event(esc(1.3)).unwrap();
+    let seen = seen.borrow();
+    let summary = "press return (the focused element is unknown)".to_string();
+    assert_eq!(
+        seen[0],
+        Activity::Question {
+            summary: summary.clone()
+        }
+    );
+    assert_eq!(
+        seen[1],
+        Activity::Answered {
+            summary,
+            approved: false
+        },
+        "deny by default"
+    );
+    assert!(seen.contains(&Activity::Takeover), "{seen:?}");
+    assert_eq!(seen.last(), Some(&Activity::Stopped { by: StopSource::Escape }));
+}
+
+#[test]
+fn a_safety_verdict_it_cannot_read_is_ignored_not_fatal() {
+    let (mut c, mut brain, _) = drive_session();
+    let seen = record(&mut c);
+    brain.say(
+        "computer.safety.finished",
+        json!({"cmd_id": "c1", "outcome": "allow", "new_field": 1}),
+    );
+    assert!(c.pump(T).is_ok());
+    assert!(seen.borrow().is_empty());
+}

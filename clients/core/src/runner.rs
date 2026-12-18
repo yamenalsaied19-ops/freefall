@@ -14,6 +14,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::activity::{ActivitySink, StopHandle, StopSource};
 use crate::backend::Backends;
 use crate::confirm;
 use crate::consent;
@@ -174,6 +175,10 @@ pub struct RunHooks {
     /// The user allowed Drive mode for this run (typed yes, or the app's
     /// Drive dialog). Drive also needs a confirmer.
     pub drive_consent: bool,
+    /// Live activity for a UI (the app's timeline). None: lines at the end only.
+    pub activity: Option<ActivitySink>,
+    /// The app's Stop button; acts as Esc twice. None: Esc twice only.
+    pub stop: Option<StopHandle>,
 }
 
 impl RunHooks {
@@ -187,6 +192,8 @@ impl RunHooks {
             owner_token: None,
             confirmer: None,
             drive_consent: false,
+            activity: None,
+            stop: None,
         }
     }
 }
@@ -255,6 +262,12 @@ pub fn run_with_output(
     if let Some(ask) = hooks.confirmer.take() {
         c.set_confirmer(ask);
     }
+    if let Some(sink) = hooks.activity.take() {
+        c.set_activity(sink);
+    }
+    if let Some(stop) = hooks.stop.take() {
+        c.set_stop_handle(stop);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
@@ -305,7 +318,10 @@ pub fn run_with_output(
         output(format!("say: {s}"));
     }
     if c.stopped() {
-        output("stopped: Esc pressed twice".into());
+        output(match c.stopped_by() {
+            Some(StopSource::App) => "stopped: Stop pressed in the app".into(),
+            _ => "stopped: Esc pressed twice".into(),
+        });
     }
     if !released.is_empty() {
         output(format!("released: {}", released.join(", ")));

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::activity::{Activity, ActivitySink, Step, StopHandle, StopSource};
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
@@ -145,6 +146,12 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    /// Who stopped the task, once it is stopped.
+    stopped_by: Option<StopSource>,
+    /// The app's Stop: checked with the user's input, acted on as Esc twice.
+    stop: StopHandle,
+    /// Live activity for a UI (the Windows app's timeline); local only.
+    activity: Option<ActivitySink>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -181,6 +188,9 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            stopped_by: None,
+            stop: StopHandle::new(),
+            activity: None,
             monitor: None,
             confirmer: None,
             log: Vec::new(),
@@ -197,6 +207,48 @@ impl<T: Transport> Client<T> {
 
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Who stopped the task (Esc twice or the app), once it is stopped.
+    pub fn stopped_by(&self) -> Option<StopSource> {
+        self.stopped_by
+    }
+
+    /// Stop the task as Esc twice does. Thread-safe through `stop_handle`;
+    /// takes effect at the session's next check.
+    pub fn request_stop(&self) {
+        self.stop.request_stop();
+    }
+
+    /// A handle another thread (the app's Stop button) can stop this session with.
+    pub fn stop_handle(&self) -> StopHandle {
+        self.stop.clone()
+    }
+
+    /// Use `stop` as this session's Stop (the app makes it before the run).
+    pub fn set_stop_handle(&mut self, stop: StopHandle) {
+        self.stop = stop;
+    }
+
+    /// Where live activity goes; without a sink nothing is reported.
+    pub fn set_activity(&mut self, sink: ActivitySink) {
+        self.activity = Some(sink);
+    }
+
+    fn report(&mut self, a: Activity) {
+        if let Some(sink) = self.activity.as_mut() {
+            sink(&a);
+        }
+    }
+
+    /// The app asked to stop: act as Esc twice, once. True when it did.
+    fn app_stop(&mut self) -> Result<bool, String> {
+        if self.stopped || !self.stop.is_requested() {
+            return Ok(false);
+        }
+        self.stopped_by = Some(StopSource::App);
+        self.apply_decision(Decision::KillAll)?;
+        Ok(true)
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -427,15 +479,42 @@ impl<T: Transport> Client<T> {
                     self.release_input();
                 }
                 self.labels.push(l.label.clone());
+                self.report(Activity::Label { label: l.label.clone() });
             }
-            BrainEvent::Say(s) => self.said.push(s.text.clone()),
-            BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
+            BrainEvent::Say(s) => {
+                self.said.push(s.text.clone());
+                self.report(Activity::Say { text: s.text.clone() });
+            }
+            BrainEvent::Error(e) => {
+                self.log.push(format!("brain error {}: {}", e.code, e.message));
+                self.report(Activity::BrainError {
+                    code: e.code.clone(),
+                    message: e.message.clone(),
+                });
+            }
             BrainEvent::Commands(c) => {
+                self.report(Activity::Batch {
+                    steps: c
+                        .cmds
+                        .iter()
+                        .map(|c| Step {
+                            cmd_id: c.cmd_id.clone(),
+                            line: c.line.clone(),
+                        })
+                        .collect(),
+                });
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
+                self.report(Activity::Question {
+                    summary: r.summary.clone(),
+                });
                 let approved = self.answer_confirm(r)?;
+                self.report(Activity::Answered {
+                    summary: r.summary.clone(),
+                    approved,
+                });
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -468,7 +547,16 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(t) => self.report(Activity::Task {
+                state: t.state.clone(),
+                title: t.title.clone(),
+            }),
+            BrainEvent::SafetyFinished(v) => self.report(Activity::Safety {
+                cmd_id: v.cmd_id.clone(),
+                outcome: v.outcome,
+                reason: v.reason.clone(),
+            }),
+            BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -503,6 +591,13 @@ impl<T: Transport> Client<T> {
             return Ok(());
         }
         let results = std::mem::take(&mut self.finished);
+        for r in &results {
+            self.report(Activity::Result {
+                cmd_id: r.cmd_id.clone(),
+                ok: r.ok,
+                error: r.error.clone(),
+            });
+        }
         self.results.extend(results.iter().cloned());
         self.send(ev::COMMAND_RESULTS, &CommandResults { results })
     }
@@ -643,6 +738,9 @@ impl<T: Transport> Client<T> {
     /// Drain the user-input monitor, acting only on Esc twice. Used after a
     /// question the user answered by typing or clicking.
     fn escape_only(&mut self) -> Result<(), String> {
+        if self.app_stop()? {
+            return Ok(());
+        }
         let events = match self.monitor.as_mut() {
             Some(m) => m(),
             None => return Ok(()),
@@ -664,6 +762,9 @@ impl<T: Transport> Client<T> {
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
+        if self.app_stop()? {
+            return Ok(Decision::KillAll);
+        }
         let events = match self.monitor.as_mut() {
             Some(m) => m(),
             None => return Ok(Decision::Ignore),
@@ -788,6 +889,7 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                self.stopped_by.get_or_insert(StopSource::Escape);
                 NackScope::Escape
             }
         };
@@ -809,6 +911,12 @@ impl<T: Transport> Client<T> {
         };
         self.send(ev::INPUT_NACK, &nack)?;
         self.send_results()?;
+        match d {
+            Decision::KillAll => self.report(Activity::Stopped {
+                by: self.stopped_by.unwrap_or(StopSource::Escape),
+            }),
+            _ => self.report(Activity::Takeover),
+        }
         Ok(d)
     }
 

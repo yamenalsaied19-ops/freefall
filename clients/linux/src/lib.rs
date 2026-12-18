@@ -160,6 +160,8 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // Risky steps ask in the terminal; Drive stays off on Linux.
         confirmer: freefall_client_core::confirm::terminal(),
         drive_consent: false,
+        activity: None,
+        stop: None,
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }
