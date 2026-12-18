@@ -22,19 +22,21 @@ fn target(key_env: &str) -> Vec<u16> {
 impl KeyStore for CredKeys {
     fn get(&self, key_env: &str) -> Option<String> {
         let name = target(key_env);
-        let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
-        // SAFETY: CredReadW fills `cred` on success; it is read once and freed with CredFree.
+        let mut out = std::mem::MaybeUninit::<*mut CREDENTIALW>::uninit();
+        // SAFETY: CredReadW writes `out` when it succeeds (and only then is it
+        // read). The credential is read through `as_ref` (None for null) and
+        // freed once with CredFree; the blob is read only when Windows gave
+        // both a pointer and a length.
         unsafe {
-            CredReadW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None, &mut cred).ok()?;
-            if cred.is_null() {
-                return None;
-            }
-            let c = &*cred;
-            let value = if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
-                None
-            } else {
-                let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
-                String::from_utf8(bytes.to_vec()).ok()
+            CredReadW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None, out.as_mut_ptr()).ok()?;
+            let cred = out.assume_init();
+            let c = cred.as_ref()?;
+            let value = match (c.CredentialBlob.is_null(), c.CredentialBlobSize) {
+                (false, n) if n > 0 => {
+                    let bytes = std::slice::from_raw_parts(c.CredentialBlob, n as usize);
+                    String::from_utf8(bytes.to_vec()).ok()
+                }
+                _ => None,
             };
             CredFree(cred as *const core::ffi::c_void);
             value.filter(|v| !v.is_empty())
