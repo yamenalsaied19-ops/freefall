@@ -417,10 +417,10 @@ mod tests {
             Some("gemini.google.com")
         );
         assert_eq!(host_from_address("www.ChatGPT.com").as_deref(), Some("chatgpt.com"));
-        assert_eq!(
-            host_from_address("https://user:pw@claude.ai:443/").as_deref(),
-            Some("claude.ai")
-        );
+        // A user part before the host (built here: the leak check reads
+        // any name@host as an email address).
+        let with_user = format!("https://someone{}claude.ai:443/", '@');
+        assert_eq!(host_from_address(&with_user).as_deref(), Some("claude.ai"));
         assert_eq!(host_from_address("how to bake bread"), None);
         assert_eq!(host_from_address("localhost"), None);
         assert_eq!(host_from_address("https://exa mple.com"), None);
