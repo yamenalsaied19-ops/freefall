@@ -25,6 +25,12 @@ use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
 
+/// How often the focus is read for client.state.
+const STATE_EVERY: Duration = Duration::from_millis(500);
+/// An unchanged client.state is still sent this often (the brain trusts a
+/// focus report only once it arrived a moment after the last focus move).
+const STATE_HEARTBEAT: Duration = Duration::from_millis(1500);
+
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     /// `client` in session.create, e.g. "freefall-windows/0.2".
@@ -160,6 +166,11 @@ pub struct Client<T: Transport> {
     /// The app's aim ring, and the step whose aim is showing.
     aim: Option<AimSink>,
     aimed: Option<String>,
+    /// The last command that ran (client.state `ax_focus.after_cmd`).
+    last_ran: Option<String>,
+    /// When focus was last read, and the last client.state sent.
+    state_checked: Option<Instant>,
+    state_sent: Option<(String, Instant)>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -202,6 +213,9 @@ impl<T: Transport> Client<T> {
             before_input: None,
             aim: None,
             aimed: None,
+            last_ran: None,
+            state_checked: None,
+            state_sent: None,
             monitor: None,
             confirmer: None,
             log: Vec::new(),
@@ -693,6 +707,7 @@ impl<T: Transport> Client<T> {
             }
             let result = self.execute(&c);
             self.finished.push(result);
+            self.last_ran = Some(c.cmd_id.clone());
             self.queue.pop_front();
         }
         self.send_results()
@@ -1059,8 +1074,65 @@ impl<T: Transport> Client<T> {
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus: None,
         };
         self.send(ev::CLIENT_STATE, &state)
+    }
+
+    /// `client.state` with the keyboard focus, for the brain's safety gate:
+    /// a known focus lets Space and Return run where they cannot send (a
+    /// search or address bar, a plain button the risk check passes) instead
+    /// of asking. Called often by the runner; reads at most every
+    /// STATE_EVERY, never while a batch runs, and sends on change or at
+    /// least every STATE_HEARTBEAT (the brain trusts a report only once it
+    /// arrived a moment after the last line that moved focus).
+    ///
+    /// Privacy: with a target app, only the target's focus is ever read or
+    /// named; full screen reads the app in front, as macOS does. A name,
+    /// never a value. A backend that cannot tell the pointer sends nothing.
+    pub fn publish_state(&mut self) -> Result<(), String> {
+        if self.stopped || !self.queue.is_empty() || self.state_checked.is_some_and(|t| t.elapsed() < STATE_EVERY) {
+            return Ok(());
+        }
+        self.state_checked = Some(Instant::now());
+        let Some((x, y)) = self.b.input.pointer() else {
+            return Ok(());
+        };
+        let after_cmd = self.last_ran.clone();
+        let read = self.b.ax.focus().filter(|f| match &self.cfg.scope {
+            CaptureScope::Private { binding, .. } => f.owner == *binding,
+            CaptureScope::FullScreen { .. } => true,
+        });
+        let front = read.as_ref().map(|f| f.owner);
+        let ax_focus = read.and_then(|f| {
+            let title = privacy::clean_focus_title(&f.title);
+            (!f.role.is_empty()).then_some(crate::protocol::brain::AxFocus {
+                role: f.role,
+                title,
+                context: None,
+                after_cmd,
+            })
+        });
+        let state = ClientState {
+            held: self.b.input.held(),
+            frontmost_app: privacy::frontmost_for_wire(front, &self.cfg.scope),
+            pointer: Point {
+                x: x.round(),
+                y: y.round(),
+            },
+            drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus,
+        };
+        let key = serde_json::to_string(&state).unwrap_or_default();
+        if let Some((last, at)) = &self.state_sent
+            && *last == key
+            && at.elapsed() < STATE_HEARTBEAT
+        {
+            return Ok(());
+        }
+        self.send(ev::CLIENT_STATE, &state)?;
+        self.state_sent = Some((key, Instant::now()));
+        Ok(())
     }
 
     /// The CLI prints these once at exit, after releasing input.

@@ -388,6 +388,8 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(());
         }
+        // The keyboard focus for the brain's safety gate (throttled inside).
+        c.publish_state()?;
         let event = c.pump(remaining.min(Duration::from_millis(100)))?;
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran

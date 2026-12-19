@@ -45,6 +45,11 @@ impl Bridge {
 
     /// Show a question and wait up to `wait` for the answer.
     pub fn ask(&self, kind: &str, text: &str, wait: Duration) -> Option<String> {
+        self.ask_offering_task(kind, text, wait, false)
+    }
+
+    /// `ask`, with "Allow for this task" offered when `task` (answered `task`).
+    pub fn ask_offering_task(&self, kind: &str, text: &str, wait: Duration, task: bool) -> Option<String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = channel();
         self.waiting.lock().ok()?.insert(id, tx);
@@ -53,6 +58,7 @@ impl Bridge {
             kind: kind.into(),
             text: text.into(),
             seconds: wait.as_secs().max(1),
+            task,
         });
         let answer = rx.recv_timeout(wait).ok();
         if let Ok(mut w) = self.waiting.lock() {

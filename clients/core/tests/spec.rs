@@ -156,6 +156,7 @@ fn client_payloads_fit_the_spec() {
         &s,
         "ClientState",
         &ClientState {
+            ax_focus: None,
             held: vec![],
             frontmost_app: None,
             pointer: Point { x: 1.0, y: 2.0 },

@@ -40,7 +40,22 @@ pub enum AxAction {
     Insert(String),
 }
 
+/// The focused element as the OS reports it, for `client.state.ax_focus`:
+/// a role and a name, never a value, and the app instance it belongs to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FocusRead {
+    pub role: String,
+    pub title: String,
+    pub owner: TargetBinding,
+}
+
 pub trait Accessibility {
+    /// The keyboard focus, read quickly (a hung app must not stall the
+    /// session). None when unknown. Backends that cannot read it say None,
+    /// and the brain then asks before Space or Return as it always has.
+    fn focus(&mut self) -> Option<FocusRead> {
+        None
+    }
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.
@@ -53,6 +68,11 @@ pub trait Accessibility {
 pub trait Input {
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;
+    /// Where the pointer is, in global points. A backend that cannot tell
+    /// returns None, and the client then sends no client.state at all.
+    fn pointer(&self) -> Option<(f64, f64)> {
+        None
+    }
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.
     fn post(

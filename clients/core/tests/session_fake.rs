@@ -1500,3 +1500,80 @@ fn dry_run_never_aims() {
     );
     assert!(!called.get());
 }
+
+fn focus_read(owner: TargetBinding, role: &str, title: &str) -> freefall_client_core::backend::FocusRead {
+    freefall_client_core::backend::FocusRead {
+        role: role.into(),
+        title: title.into(),
+        owner,
+    }
+}
+
+#[test]
+fn the_focused_element_reaches_the_brain_with_the_last_command_that_ran() {
+    let (mut c, mut brain, h) = drive_session();
+    *h.pointer.borrow_mut() = Some((640.4, 360.6));
+    let other = TargetBinding { pid: 77, start_time: 7 };
+    *h.focus.borrow_mut() = Some(focus_read(other, "field", "Address and search bar\n"));
+    c.publish_state().unwrap();
+    let s = brain.expect("client.state");
+    assert_eq!(
+        s["ax_focus"],
+        json!({"role": "field", "title": "Address and search bar"}),
+        "no command has run yet: no after_cmd"
+    );
+    assert_eq!(s["pointer"], json!({"x": 640.0, "y": 361.0}));
+    assert_eq!(s["frontmost_app"], json!(null), "full screen never names an app");
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "press a")]));
+    assert_eq!(r[0]["ok"], json!(true));
+    std::thread::sleep(Duration::from_millis(520));
+    c.publish_state().unwrap();
+    assert_eq!(brain.expect("client.state")["ax_focus"]["after_cmd"], json!("c1"));
+}
+
+#[test]
+fn with_a_target_only_the_targets_focus_is_ever_reported() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    *h.pointer.borrow_mut() = Some((1.0, 1.0));
+    *h.focus.borrow_mut() = Some(focus_read(TargetBinding { pid: 77, start_time: 7 }, "field", "Message"));
+    c.publish_state().unwrap();
+    let s = brain.expect("client.state");
+    assert!(
+        s.get("ax_focus").is_none(),
+        "another app's focus is never read out: {s}"
+    );
+    assert_eq!(s["frontmost_app"], json!(null));
+    *h.focus.borrow_mut() = Some(focus_read(APP, "button", "Save"));
+    std::thread::sleep(Duration::from_millis(520));
+    c.publish_state().unwrap();
+    let s = brain.expect("client.state");
+    assert_eq!(s["ax_focus"], json!({"role": "button", "title": "Save"}));
+    assert_eq!(s["frontmost_app"], json!("FixtureApp"));
+}
+
+#[test]
+fn a_backend_that_cannot_tell_the_pointer_sends_no_state() {
+    let (mut c, mut brain, h) = drive_session();
+    *h.focus.borrow_mut() = Some(focus_read(APP, "button", "Save"));
+    c.publish_state().unwrap();
+    assert!(brain.idle(), "no pointer, no client.state (as before)");
+}
+
+#[test]
+fn state_is_throttled_and_resent_only_on_change_or_heartbeat() {
+    let (mut c, mut brain, h) = drive_session();
+    *h.pointer.borrow_mut() = Some((1.0, 1.0));
+    c.publish_state().unwrap();
+    brain.expect("client.state");
+    c.publish_state().unwrap();
+    assert!(brain.idle(), "read at most every 500 ms");
+    std::thread::sleep(Duration::from_millis(520));
+    c.publish_state().unwrap();
+    assert!(brain.idle(), "unchanged and under the heartbeat");
+    *h.pointer.borrow_mut() = Some((50.0, 1.0));
+    std::thread::sleep(Duration::from_millis(520));
+    c.publish_state().unwrap();
+    assert_eq!(brain.expect("client.state")["pointer"], json!({"x": 50.0, "y": 1.0}));
+}

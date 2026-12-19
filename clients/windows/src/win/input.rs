@@ -280,6 +280,14 @@ impl Input for WinInput {
         "win32"
     }
 
+    /// The pointer in global (physical) pixels, for client.state.
+    fn pointer(&self) -> Option<(f64, f64)> {
+        let mut p = POINT::default();
+        // SAFETY: writes the cursor position into `p`.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.ok()?;
+        Some((f64::from(p.x), f64::from(p.y)))
+    }
+
     fn post(
         &mut self,
         events: &[PlannedEvent],

@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, FocusRead, Frame, Input};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -80,9 +80,14 @@ pub struct FakeAccessibility {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
+    /// What `focus` reports (None: unknown, as on a backend that cannot read it).
+    pub focus: Rc<RefCell<Option<FocusRead>>>,
 }
 
 impl Accessibility for FakeAccessibility {
+    fn focus(&mut self) -> Option<FocusRead> {
+        self.focus.borrow().clone()
+    }
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
         Ok(self.tree.borrow().clone())
@@ -108,11 +113,16 @@ pub struct FakeInput {
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    /// Where `pointer` says the pointer is (None: cannot tell, no client.state).
+    pub pointer: Rc<RefCell<Option<(f64, f64)>>>,
 }
 
 impl Input for FakeInput {
     fn name(&self) -> &'static str {
         "fake"
+    }
+    fn pointer(&self) -> Option<(f64, f64)> {
+        *self.pointer.borrow()
     }
     fn post(
         &mut self,
@@ -185,6 +195,8 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    pub focus: Rc<RefCell<Option<FocusRead>>>,
+    pub pointer: Rc<RefCell<Option<(f64, f64)>>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -213,6 +225,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
+        focus: ax.focus.clone(),
+        pointer: input.pointer.clone(),
     };
     (
         Backends {

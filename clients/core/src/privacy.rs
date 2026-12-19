@@ -325,6 +325,19 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
 
 /// `client.state.frontmost_app`: the target's name when it is frontmost, else
 /// None. Another app's name never leaves the client.
+/// A focused element's name as `ax_focus.title` carries it: one line of
+/// printable text, at most 120 characters.
+pub fn clean_focus_title(name: &str) -> String {
+    let one: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    one.chars().take(120).collect()
+}
+
 pub fn frontmost_for_wire(frontmost: Option<TargetBinding>, scope: &CaptureScope) -> Option<String> {
     match scope {
         CaptureScope::Private { binding, name, .. } if frontmost == Some(*binding) => Some(name.clone()),

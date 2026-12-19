@@ -211,6 +211,7 @@
     <div class="count" id="askCount"></div>
     <div class="row">
       <button id="askNo"></button>
+      <button id="askTask" style="display:none"></button>
       <button class="primary" id="askYes"></button>
     </div>
   </div>
@@ -254,6 +255,24 @@
       <small><span id="hotkeyState"></span> <span data-t="hotkey_help">Ctrl, Alt or Win plus a key, e.g. Ctrl+Alt+Space.</span></small>
     </div>
     <label class="field check"><input type="checkbox" id="onTop"><span data-t="on_top">Keep Freefall above other windows</span></label>
+    <div class="field">
+      <span data-t="trust">Autonomy</span>
+      <div class="presets" role="radiogroup">
+        <label class="preset"><input type="radio" name="trust" value="careful"><div><div data-t="trust_careful">Careful</div><div class="sc" data-t="trust_careful_help"></div></div></label>
+        <label class="preset"><input type="radio" name="trust" value="smart"><div><div data-t="trust_smart">Smart Auto</div><div class="sc" data-t="trust_smart_help"></div></div></label>
+      </div>
+      <small data-t="trust_always"></small>
+    </div>
+    <div class="field">
+      <label for="trustApps" data-t="trust_apps">Trusted apps</label>
+      <input type="text" id="trustApps" dir="ltr" spellcheck="false" autocomplete="off" placeholder="notepad, code">
+      <small data-t="trust_apps_help"></small>
+    </div>
+    <div class="field">
+      <label for="sendSites" data-t="send_sites">More sites Smart Auto may send to</label>
+      <input type="text" id="sendSites" dir="ltr" spellcheck="false" autocomplete="off" placeholder="chat.example.com">
+      <small><span data-t="send_sites_help"></span> <bdi id="aiSites" dir="ltr"></bdi></small>
+    </div>
     <div class="field">
       <label for="key" data-t="key">API key</label>
       <input type="password" id="key" dir="ltr" spellcheck="false" autocomplete="off">
@@ -313,6 +332,14 @@ const T = {
     hotkey_ok: k => `${k} is active.`, hotkey_bad: k => `${k} is not active: another app may already use it. Pick another and save.`,
     on_top: "Keep Freefall above other windows", pill_start: "Driving… Esc twice stops",
     "l_Starting engine": "Starting engine…", "l_Opening app": "Opening the app…",
+    trust: "Autonomy", trust_careful: "Careful", trust_smart: "Smart Auto",
+    trust_careful_help: "Asks before every step it is unsure about.",
+    trust_smart_help: "Runs ordinary keys without asking when only the focused field is unknown, and sends to AI chats.",
+    trust_always: "Always asks before sending to people, deleting, paying, passwords and system changes.",
+    trust_apps: "Trusted apps", trust_apps_help: "Unsure steps run without asking in these apps (program names, e.g. notepad, code). Browsers, mail and chat apps still ask before sending.",
+    send_sites: "More sites Smart Auto may send to", send_sites_help: "Already included:",
+    allow_task: "Allow for this task",
+    auto: (s, a) => "✓ " + ({ smart: "Allowed by Smart Auto", app: `Allowed: ${a.name} is trusted`, task: "Allowed for this task", site: `Allowed: sending to ${a.name}` }[a.why] || "Allowed") + " · " + s,
     plan: "Plan", verified: p => p == null ? "Checked: done ✓" : `Checked: done ✓ (${Math.round(p * 100)}%)`,
     unverified: "Freefall could not confirm it is done: check the screen.",
     model_title: (role, m) => ({ planner: "Plans with", pointer: "Points with", checker: "Checks safety with" }[role] || role) + " " + m,
@@ -364,6 +391,14 @@ const T = {
     hotkey_ok: k => `الاختصار ${k} يعمل.`, hotkey_bad: k => `الاختصار ${k} لا يعمل: ربما يستخدمه تطبيق آخر. اختر غيره واحفظ.`,
     on_top: "إبقاء Freefall فوق النوافذ الأخرى", pill_start: "يتحكم الآن… اضغط Esc مرتين للإيقاف",
     "l_Starting engine": "جاري تشغيل المحرك…", "l_Opening app": "جاري فتح التطبيق…",
+    trust: "الاستقلالية", trust_careful: "حذر", trust_smart: "تلقائي ذكي",
+    trust_careful_help: "يسألك قبل كل خطوة غير متأكد منها.",
+    trust_smart_help: "ينفّذ المفاتيح العادية دون سؤال حين يكون الحقل المحدد وحده غير معروف، ويرسل إلى مساعدات الذكاء الاصطناعي.",
+    trust_always: "يسأل دائماً قبل الإرسال إلى أشخاص، والحذف، والدفع، وكلمات المرور، وتغييرات النظام.",
+    trust_apps: "تطبيقات موثوقة", trust_apps_help: "الخطوات غير المؤكدة تُنفّذ دون سؤال في هذه التطبيقات (أسماء البرامج، مثل notepad و code). المتصفحات وتطبيقات البريد والمحادثة تسأل دائماً قبل الإرسال.",
+    send_sites: "مواقع أخرى يُسمح للوضع التلقائي الذكي بالإرسال إليها", send_sites_help: "مضمّنة مسبقاً:",
+    allow_task: "اسمح طوال هذه المهمة",
+    auto: (s, a) => "✓ " + ({ smart: "سُمح به تلقائياً (تلقائي ذكي)", app: `سُمح به: ${a.name} موثوق`, task: "سُمح به لهذه المهمة", site: `سُمح به: الإرسال إلى ${a.name}` }[a.why] || "سُمح به") + " · " + s,
     plan: "الخطة", verified: p => p == null ? "تم التحقق: اكتملت ✓" : `تم التحقق: اكتملت ✓ (${Math.round(p * 100)}٪)`,
     unverified: "لم يتمكن Freefall من التأكد من اكتمال المهمة: تحقق من الشاشة.",
     model_title: (role, m) => ({ planner: "يخطط باستخدام", pointer: "يشير باستخدام", checker: "يتحقق من الأمان باستخدام" }[role] || role) + " " + m,
@@ -548,6 +583,8 @@ function openAsk(m) {
   $("askWhy").classList.toggle("show", !!why);
   $("askYes").textContent = t(confirm ? "allow" : "consent_yes");
   $("askNo").textContent = t(confirm ? "deny" : "consent_no");
+  $("askTask").textContent = t("allow_task");
+  $("askTask").style.display = confirm && m.task ? "" : "none";
   const tick = () => { $("askCount").textContent = t("seconds")(Math.max(0, ask ? ask.left : 0)); };
   tick();
   askTimer = setInterval(() => { if (!ask) return; ask.left--; tick(); if (ask.left <= 0) answer("n"); }, 1000);
@@ -562,11 +599,12 @@ function closeAsk() {
 function answer(a) {
   if (!ask) return;
   post({ t: "answer", id: ask.id, text: a });
-  add("log", (a === "y" ? "✓ " : "✗ ") + $("askWhat").textContent);
+  add("log", (a === "y" || a === "task" ? "✓ " : "✗ ") + $("askWhat").textContent);
   closeAsk();
 }
 $("askYes").onclick = () => answer("y");
 $("askNo").onclick = () => answer("n");
+$("askTask").onclick = () => answer("task");
 
 // ---- Settings
 function provInfo(id) { return state.providers.find(p => p.id === id) || state.providers[0]; }
@@ -585,6 +623,10 @@ function fillSettings() {
   $("turns").value = state.maxTurns || 0;
   $("turns").max = state.maxTurnsLimit || 30;
   $("hotkey").value = state.hotkey; $("onTop").checked = state.onTop;
+  document.querySelectorAll("input[name=trust]").forEach(r => r.checked = r.value === (state.trust || "careful"));
+  $("trustApps").value = (state.trustedApps || []).join(", ");
+  $("sendSites").value = (state.sendSites || []).join(", ");
+  $("aiSites").textContent = (state.aiSites || []).join(", ");
   renderHotkey();
   renderPresets(state.model);
   renderKeyState();
@@ -640,7 +682,10 @@ $("settingsBtn").onclick = () => { fillSettings(); $("setNote").textContent = ""
 $("setClose").onclick = () => $("setOv").classList.remove("show");
 $("setSave").onclick = () => post({ t: "save_settings", provider: $("prov").value, model: chosenModel(), key: $("key").value,
   max_turns: Math.max(0, Math.min(state.maxTurnsLimit || 30, parseInt($("turns").value || "0", 10) || 0)),
-  hotkey: $("hotkey").value.trim(), always_on_top: $("onTop").checked });
+  hotkey: $("hotkey").value.trim(), always_on_top: $("onTop").checked,
+  trust: (document.querySelector("input[name=trust]:checked") || {}).value || "careful",
+  trusted_apps: $("trustApps").value.split(/[,،\s]+/).filter(Boolean),
+  send_sites: $("sendSites").value.split(/[,،\s]+/).filter(Boolean) });
 $("forget").onclick = () => post({ t: "forget_key", provider: $("prov").value });
 
 // ---- Messages from the app
@@ -650,6 +695,7 @@ window.ff = function (m) {
       state.providers = m.providers; state.provider = m.provider; state.model = m.model; state.driveNotice = m.drive_notice;
       state.presets = m.presets || []; state.maxTurns = m.max_turns; state.maxTurnsLimit = m.max_turns_limit;
       state.hotkey = m.hotkey || "Ctrl+Alt+Space"; state.onTop = !!m.always_on_top;
+      state.trust = m.trust || "careful"; state.trustedApps = m.trusted_apps || []; state.sendSites = m.send_sites || []; state.aiSites = m.ai_sites || [];
       if ($("setOv").classList.contains("show")) {
         const v = $("prov").value; fillSettings(); $("prov").value = v;
         renderPresets(v === state.provider ? state.model : ""); renderKeyState();
@@ -677,6 +723,7 @@ window.ff = function (m) {
     case "status": $("status").textContent = $("pillStatus").textContent = t("l_" + m.label) || m.label; break;
     case "layout": document.body.classList.toggle("pill", !!m.pill); break;
     case "checklist": renderChecklist(m.items || []); break;
+    case "auto_allowed": add("log", t("auto")(m.summary, m.allowed || {})); break;
     case "verified":
       if (m.status === "verified") push(el("div", "verified ok", t("verified")(m.p)));
       else if (m.status === "unverified") push(el("div", "verified no", t("unverified")));

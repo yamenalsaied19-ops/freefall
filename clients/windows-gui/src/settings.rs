@@ -67,6 +67,27 @@ pub struct Settings {
     /// Keep the window above other windows.
     #[serde(default)]
     pub always_on_top: bool,
+    /// Which confirmations Freefall may answer itself (`trust.rs`).
+    #[serde(default)]
+    pub trust: crate::trust::Level,
+    /// Apps where unknown-focus keys (and Return, outside browsers, mail
+    /// and chat apps) run without asking.
+    #[serde(default)]
+    pub trusted_apps: Vec<String>,
+    /// Sites Smart Auto may send to, on top of the AI-chat list.
+    #[serde(default)]
+    pub send_sites: Vec<String>,
+}
+
+impl Settings {
+    /// The trust settings for a task.
+    pub fn trust(&self) -> crate::trust::Trust {
+        crate::trust::Trust {
+            level: self.trust,
+            apps: self.trusted_apps.clone(),
+            sites: self.send_sites.clone(),
+        }
+    }
 }
 
 /// The highest turn limit the app sets. The brain's repeat detector and Esc
@@ -81,6 +102,9 @@ impl Default for Settings {
             max_turns: 0,
             hotkey: String::new(),
             always_on_top: false,
+            trust: crate::trust::Level::Careful,
+            trusted_apps: Vec::new(),
+            send_sites: Vec::new(),
         }
     }
 }
@@ -189,6 +213,7 @@ pub fn validate_all(
             max_turns,
             hotkey: hotkey.trim().into(),
             always_on_top,
+            ..Default::default()
         },
         key,
     ))

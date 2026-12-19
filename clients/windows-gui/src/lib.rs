@@ -21,6 +21,7 @@ pub mod startup;
 pub mod task;
 pub mod tidy;
 pub mod timeline;
+pub mod trust;
 
 #[cfg(windows)]
 pub mod app;

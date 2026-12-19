@@ -29,6 +29,18 @@ pub mod control {
     pub const WINDOW: i32 = 50032;
 }
 
+/// The focused element's name for `client.state.ax_focus`: its own name,
+/// else the nearest named ancestor's (a window's title is never used: it can
+/// name a document). `names` runs from the element up.
+pub fn focus_title<'a>(names: impl IntoIterator<Item = (&'a str, i32)>) -> String {
+    names
+        .into_iter()
+        .take(7)
+        .find(|(n, ct)| *ct != control::WINDOW && !n.trim().is_empty())
+        .map(|(n, _)| n.trim().to_string())
+        .unwrap_or_default()
+}
+
 pub fn role(control_type: i32) -> &'static str {
     use control::*;
     match control_type {
@@ -619,5 +631,17 @@ mod tests {
         ));
         // Drive mode (background=false) keeps Focus.
         assert_eq!(plan_act(&button, &AxAction::Focus, None, false).unwrap(), UiaAct::Focus);
+    }
+
+    #[test]
+    fn the_focus_title_is_the_elements_name_or_its_nearest_named_parent() {
+        use super::control::{EDIT, WINDOW};
+        assert_eq!(focus_title([("Message", EDIT)]), "Message");
+        assert_eq!(focus_title([("  ", EDIT), ("Compose", 50026)]), "Compose");
+        assert_eq!(
+            focus_title([("", EDIT), ("Secret plan.docx - Word", WINDOW)]),
+            "",
+            "a window title can name a document: never used"
+        );
     }
 }

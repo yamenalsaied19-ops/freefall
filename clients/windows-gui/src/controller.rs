@@ -44,6 +44,9 @@ pub struct Os {
     pub pill: Option<PillFn>,
     /// The aim ring for tasks that act (Drive, In one app); None: no ring.
     pub aim: Option<AimFn>,
+    /// Where a question's keys go (for trust); None: unknown, so only
+    /// settings that need no app or site can apply.
+    pub here: Option<crate::trust::WhereFn>,
 }
 
 /// Window preferences the app applies (at start and after a save).
@@ -77,6 +80,7 @@ pub struct Controller {
     launch: LaunchFn,
     pill: Option<PillFn>,
     aim: Option<AimFn>,
+    here: Option<crate::trust::WhereFn>,
     /// How long an app opened for "In one app" may take to show a window.
     open_wait: std::time::Duration,
 }
@@ -133,6 +137,7 @@ impl Controller {
             launch: os.launch,
             pill: os.pill,
             aim: os.aim,
+            here: os.here,
             open_wait: task::OPEN_WAIT,
         }
     }
@@ -176,8 +181,21 @@ impl Controller {
                 max_turns,
                 hotkey,
                 always_on_top,
+                trust,
+                trusted_apps,
+                send_sites,
             } => {
-                let r = self.save(&provider, &model, &key, max_turns, &hotkey, always_on_top);
+                // The trust lists are checked first: a bad entry saves nothing.
+                let lists = crate::trust::clean_apps(&trusted_apps)
+                    .and_then(|apps| Ok((apps, crate::trust::clean_sites(&send_sites)?)));
+                let r = lists.and_then(|(apps, sites)| {
+                    self.save(&provider, &model, &key, max_turns, &hotkey, always_on_top)?;
+                    let mut s = self.settings();
+                    s.trust = trust;
+                    s.trusted_apps = apps;
+                    s.send_sites = sites;
+                    settings::save(self.settings_path.as_deref(), &s)
+                });
                 let saved = r.is_ok();
                 self.bridge.send(ToUi::Saved {
                     ok: saved,
@@ -243,6 +261,10 @@ impl Controller {
                 s.hotkey.clone()
             },
             always_on_top: s.always_on_top,
+            trust: s.trust,
+            trusted_apps: s.trusted_apps.clone(),
+            send_sites: s.send_sites.clone(),
+            ai_sites: crate::trust::AI_CHAT_SITES.iter().map(|s| s.to_string()).collect(),
         }
     }
 
@@ -316,6 +338,26 @@ impl Controller {
             self.launch.clone(),
         );
         let open_wait = self.open_wait;
+        // Where a question's keys go: in "In one app" always the bound app
+        // (its address bar only when it is the app in front); else the app
+        // with the keyboard.
+        let trust_cfg = s.trust();
+        let os_here = self.here.clone();
+        let bound = if a.mode == Mode::Background {
+            a.private.as_deref().map(crate::trust::app_key)
+        } else {
+            None
+        };
+        let here: crate::trust::WhereFn = Arc::new(move || {
+            let w = os_here.as_ref().map(|f| f()).unwrap_or_default();
+            match &bound {
+                Some(t) => crate::trust::Where {
+                    app: Some(t.clone()),
+                    host: w.host.filter(|_| w.app.as_deref() == Some(t.as_str())),
+                },
+                None => w,
+            }
+        });
         std::thread::spawn(move || {
             // The live timeline: one card per step, as the task runs.
             let max = if max_turns > 0 {
@@ -328,7 +370,8 @@ impl Controller {
             let ui = Ui {
                 consent: Gate::new(consent_path, false, bridge::consent_ask(b.clone()))
                     .sharing(freefall_windows::disclosure(&a)),
-                confirmer: Some(bridge::confirmer(b.clone())),
+                // The user's trust settings answer what they cover; the rest asks.
+                confirmer: Some(crate::trust::confirmer(b.clone(), trust_cfg, here)),
                 drive_consent: a.mode == Mode::Drive && drive_ok,
                 activity: Some(Box::new(move |act: &Activity| {
                     for m in tl.on(act) {
@@ -401,6 +444,7 @@ mod tests {
             Os {
                 pill: None,
                 aim: None,
+                here: None,
                 run,
                 set_env: Arc::new(move |v| *e.lock().unwrap() = v),
                 apps: Arc::new(|| {

@@ -38,6 +38,12 @@ pub enum FromUi {
         hotkey: String,
         #[serde(default)]
         always_on_top: bool,
+        #[serde(default)]
+        trust: crate::trust::Level,
+        #[serde(default)]
+        trusted_apps: Vec<String>,
+        #[serde(default)]
+        send_sites: Vec<String>,
     },
     /// Remove the stored key of `provider`.
     ForgetKey { provider: String },
@@ -83,6 +89,11 @@ pub enum ToUi {
         max_turns_limit: u32,
         hotkey: String,
         always_on_top: bool,
+        trust: crate::trust::Level,
+        trusted_apps: Vec<String>,
+        send_sites: Vec<String>,
+        /// The built-in AI-chat sites Smart Auto may send to.
+        ai_sites: Vec<String>,
     },
     /// A line of the run. `kind`: say (the agent's reply), error, or raw
     /// (the end-of-run lines, shown only in the raw log).
@@ -150,6 +161,14 @@ pub enum ToUi {
         kind: String,
         text: String,
         seconds: u64,
+        /// Offer "Allow for this task" (answered as `task`).
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        task: bool,
+    },
+    /// A confirmation the user's trust settings answered yes to, and why.
+    AutoAllowed {
+        summary: String,
+        allowed: crate::trust::Allowed,
     },
     /// The question is over (answered, timed out or the run ended).
     AskClosed {

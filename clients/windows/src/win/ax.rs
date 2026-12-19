@@ -13,21 +13,21 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use freefall_client_core::backend::{Accessibility, AxAction};
+use freefall_client_core::backend::{Accessibility, AxAction, FocusRead};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
-    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
+    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_WindowIsModalPropertyId,
 };
-use windows::core::BSTR;
+use windows::core::{BSTR, Interface};
 
 use super::probe;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
@@ -74,6 +74,9 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// A second client for focus reads, with short timeouts (500 ms) so an
+    /// app that hangs cannot stall the session; None on old systems.
+    focus_uia: Option<IUIAutomation>,
 }
 
 impl WinAx {
@@ -94,12 +97,19 @@ impl WinAx {
             cache
                 .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
                 .map_err(err("tree filter"))?;
+            let focus_uia = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+                .ok()
+                .filter(|u| {
+                    u.cast::<IUIAutomation2>()
+                        .is_ok_and(|u2| u2.SetConnectionTimeout(500).is_ok() && u2.SetTransactionTimeout(500).is_ok())
+                });
             Ok(WinAx {
                 background,
                 uia,
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                focus_uia,
             })
         }
     }
@@ -195,6 +205,45 @@ fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
 }
 
 impl Accessibility for WinAx {
+    /// The keyboard focus: its role and name (never a value; a password
+    /// field is a field like any other here, and its value is never read),
+    /// and the app instance it belongs to. The session decides whether that
+    /// app may be named at all.
+    fn focus(&mut self) -> Option<FocusRead> {
+        let uia = self.focus_uia.as_ref()?;
+        // SAFETY: current-value reads on this thread's UIA client, each
+        // bounded by the client's 500 ms timeouts.
+        unsafe {
+            let e = uia.GetFocusedElement().ok()?;
+            let pid = e.CurrentProcessId().ok()? as u32;
+            let owner = TargetBinding {
+                pid,
+                start_time: probe::start_time(pid)?,
+            };
+            let control_type = e.CurrentControlType().ok()?.0;
+            let mut names = vec![(e.CurrentName().map(|s| s.to_string()).unwrap_or_default(), control_type)];
+            if names[0].0.trim().is_empty()
+                && let Ok(walker) = uia.ControlViewWalker()
+            {
+                let mut at = e.clone();
+                for _ in 0..6 {
+                    let Ok(p) = walker.GetParentElement(&at) else { break };
+                    let ct = p.CurrentControlType().map(|c| c.0).unwrap_or(0);
+                    names.push((p.CurrentName().map(|s| s.to_string()).unwrap_or_default(), ct));
+                    if !names.last().is_some_and(|(n, _)| n.trim().is_empty()) {
+                        break;
+                    }
+                    at = p;
+                }
+            }
+            Some(FocusRead {
+                role: uia::role(control_type).to_string(),
+                title: uia::focus_title(names.iter().map(|(n, c)| (n.as_str(), *c))),
+                owner,
+            })
+        }
+    }
+
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.store.clear();
         self.last.clear();

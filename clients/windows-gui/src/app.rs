@@ -397,6 +397,19 @@ pub fn run() -> ! {
             Box::new(move |a: &freefall_client_core::activity::Aim| send(Ev::Aim(*a)))
         })
     };
+    // Where a confirmation's keys go, for the trust settings: the app with
+    // the keyboard and, for a browser, the host its own address bar shows.
+    let here: crate::trust::WhereFn = Arc::new(|| {
+        let Some((app, hwnd)) = freefall_windows::win::browser::keyboard_app() else {
+            return crate::trust::Where::default();
+        };
+        let host = crate::trust::BROWSERS
+            .contains(&app.as_str())
+            .then(|| freefall_windows::win::browser::address_text(hwnd))
+            .flatten()
+            .and_then(|t| crate::trust::host_from_address(&t));
+        crate::trust::Where { app: Some(app), host }
+    });
     let (settings_path, consent_path) = Controller::default_paths();
     let controller = Arc::new(Controller::new(
         bridge.clone(),
@@ -410,6 +423,7 @@ pub fn run() -> ! {
             launch,
             pill: Some(pill_hook),
             aim: Some(aim_hook),
+            here: Some(here),
         },
     ));
     let prefs = controller.prefs();
