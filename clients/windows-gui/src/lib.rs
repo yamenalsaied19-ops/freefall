@@ -10,7 +10,9 @@
 pub mod bridge;
 pub mod controller;
 pub mod focus;
+pub mod hotkey;
 pub mod msg;
+pub mod pill;
 pub mod presets;
 pub mod settings;
 pub mod startup;

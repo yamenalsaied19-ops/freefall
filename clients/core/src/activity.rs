@@ -83,6 +83,12 @@ pub enum Activity {
 /// Receives activity on the session's thread; it must not block.
 pub type ActivitySink = Box<dyn FnMut(&Activity)>;
 
+/// Called on the session's thread just before Drive input goes out, with
+/// every point (global coordinates) the pointer will move to. The app moves
+/// its own window out of the way here, so a click never lands on it. It
+/// may block briefly; it cannot change or refuse the input.
+pub type BeforeInput = Box<dyn FnMut(&[(f64, f64)])>;
+
 /// The app's Stop, from any thread. The session checks it before every
 /// step, between brain messages and while a question is open, and then
 /// stops exactly as Esc twice does: held keys and buttons let go, queued

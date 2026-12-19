@@ -162,6 +162,7 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         drive_consent: false,
         activity: None,
         stop: None,
+        before_input: None,
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }

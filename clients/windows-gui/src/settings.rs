@@ -61,6 +61,12 @@ pub struct Settings {
     /// The planner's turn limit; 0 keeps the brain's default (6, Drive 10).
     #[serde(default)]
     pub max_turns: u32,
+    /// The show/hide hotkey; empty is Ctrl+Alt+Space.
+    #[serde(default)]
+    pub hotkey: String,
+    /// Keep the window above other windows.
+    #[serde(default)]
+    pub always_on_top: bool,
 }
 
 /// The highest turn limit the app sets. The brain's repeat detector and Esc
@@ -73,6 +79,8 @@ impl Default for Settings {
             provider: PROVIDERS[0].id.into(),
             model: String::new(),
             max_turns: 0,
+            hotkey: String::new(),
+            always_on_top: false,
         }
     }
 }
@@ -132,6 +140,19 @@ pub fn validate(
     key: &str,
     max_turns: u32,
 ) -> Result<(Settings, Option<String>), String> {
+    validate_all(provider_id, model, key, max_turns, "", false)
+}
+
+/// [`validate`] with the window preferences.
+pub fn validate_all(
+    provider_id: &str,
+    model: &str,
+    key: &str,
+    max_turns: u32,
+    hotkey: &str,
+    always_on_top: bool,
+) -> Result<(Settings, Option<String>), String> {
+    crate::hotkey::parse(hotkey)?;
     if max_turns > MAX_TURNS {
         return Err(format!("the turn limit is at most {MAX_TURNS} (0 keeps the default)"));
     }
@@ -157,6 +178,8 @@ pub fn validate(
             provider: p.id.into(),
             model: model.into(),
             max_turns,
+            hotkey: hotkey.trim().into(),
+            always_on_top,
         },
         key,
     ))
@@ -214,6 +237,7 @@ mod tests {
             provider: "gemini".into(),
             model: String::new(),
             max_turns: 0,
+            ..Default::default()
         };
         assert_eq!(
             s.brain_env(&keys),
@@ -226,6 +250,7 @@ mod tests {
             provider: "openrouter".into(),
             model: "google/gemini-3-pro".into(),
             max_turns: 0,
+            ..Default::default()
         };
         assert_eq!(custom.spec(), "openrouter:google/gemini-3-pro");
     }
@@ -272,6 +297,7 @@ mod tests {
             provider: "anthropic".into(),
             model: "claude-haiku-5-5".into(),
             max_turns: 0,
+            ..Default::default()
         };
         save(Some(&path), &s).unwrap();
         assert_eq!(load(Some(&path)), s);

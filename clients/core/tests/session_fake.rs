@@ -1348,3 +1348,41 @@ fn element_steps_name_the_element_from_the_clients_own_table() {
     );
     assert_eq!(steps[1].element, None, "a table it never sent names nothing");
 }
+
+#[test]
+fn drive_tells_the_app_where_the_pointer_goes_before_it_moves() {
+    let (mut c, mut brain, h) = drive_session();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (s, posted) = (seen.clone(), h.posted.clone());
+    c.set_before_input(Box::new(move |points: &[(f64, f64)]| {
+        // Called before anything of this step is posted.
+        s.borrow_mut().push((points.to_vec(), posted.borrow().len()));
+    }));
+    let before = h.posted.borrow().len();
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([cmd("c1", "click 10 20"), cmd("c2", "press a")]),
+    );
+    assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1, "keys move no pointer: only the click asks");
+    assert!(!seen[0].0.is_empty());
+    assert_eq!(seen[0].1, before, "the app hears of it before the click is posted");
+}
+
+#[test]
+fn background_never_calls_the_pointer_hook() {
+    let (mut c, mut brain, _) = session(Mode::Background, true);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    let called = std::rc::Rc::new(std::cell::Cell::new(false));
+    let k = called.clone();
+    c.set_before_input(Box::new(move |_: &[(f64, f64)]| k.set(true)));
+    command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "background"}]),
+    );
+    assert!(!called.get());
+}

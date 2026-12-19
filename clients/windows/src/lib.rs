@@ -31,7 +31,7 @@ pub mod winlist;
 #[cfg(windows)]
 pub mod win;
 
-use freefall_client_core::activity::{ActivitySink, StopHandle};
+use freefall_client_core::activity::{ActivitySink, BeforeInput, StopHandle};
 use freefall_client_core::confirm;
 use freefall_client_core::consent::Gate;
 use freefall_client_core::fakes;
@@ -95,6 +95,8 @@ pub struct Ui {
     pub activity: Option<ActivitySink>,
     /// The app's Stop button (acts as Esc twice); None in the terminal.
     pub stop: Option<StopHandle>,
+    /// Told where Drive input will point (the app's pill moves away); None in the terminal.
+    pub before_input: Option<BeforeInput>,
 }
 
 impl Ui {
@@ -109,6 +111,7 @@ impl Ui {
             drive_consent,
             activity: None,
             stop: None,
+            before_input: None,
         }
     }
 }
@@ -185,6 +188,7 @@ fn real(a: &Args, owner_token: Option<String>, ui: Ui, output: impl FnMut(String
         drive_consent: ui.drive_consent,
         activity: ui.activity,
         stop: ui.stop,
+        before_input: ui.before_input,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -200,6 +204,7 @@ fn real(_: &Args, owner_token: Option<String>, ui: Ui, _: impl FnMut(String)) ->
         drive_consent: ui.drive_consent,
         activity: ui.activity,
         stop: ui.stop,
+        before_input: ui.before_input,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -251,6 +256,7 @@ mod tests {
                     drive_consent: false,
                     activity: None,
                     stop: None,
+                    before_input: None,
                 },
                 |_| {}
             )

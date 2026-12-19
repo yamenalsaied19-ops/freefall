@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::activity::{Activity, ActivitySink, Step, StepElement, StopHandle, StopSource};
+use crate::activity::{Activity, ActivitySink, BeforeInput, Step, StepElement, StopHandle, StopSource};
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
@@ -152,6 +152,8 @@ pub struct Client<T: Transport> {
     stop: StopHandle,
     /// Live activity for a UI (the Windows app's timeline); local only.
     activity: Option<ActivitySink>,
+    /// Told where Drive input will point, just before it goes out.
+    before_input: Option<BeforeInput>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -191,6 +193,7 @@ impl<T: Transport> Client<T> {
             stopped_by: None,
             stop: StopHandle::new(),
             activity: None,
+            before_input: None,
             monitor: None,
             confirmer: None,
             log: Vec::new(),
@@ -233,6 +236,11 @@ impl<T: Transport> Client<T> {
     /// Where live activity goes; without a sink nothing is reported.
     pub fn set_activity(&mut self, sink: ActivitySink) {
         self.activity = Some(sink);
+    }
+
+    /// Who is told where Drive input will point before it goes out.
+    pub fn set_before_input(&mut self, hook: BeforeInput) {
+        self.before_input = Some(hook);
     }
 
     fn report(&mut self, a: Activity) {
@@ -674,6 +682,20 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
+        }
+        if self.cfg.mode == Mode::Drive
+            && let Some(hook) = self.before_input.as_mut()
+        {
+            let points: Vec<(f64, f64)> = events
+                .iter()
+                .filter_map(|e| match e {
+                    plan::PlannedEvent::MouseMove { x, y } => Some((*x, *y)),
+                    _ => None,
+                })
+                .collect();
+            if !points.is_empty() {
+                hook(&points);
+            }
         }
         match self.b.input.post(&events, self.cfg.mode, target) {
             Ok(via) => Ok(json!({ "via": via })),

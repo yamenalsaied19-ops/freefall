@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use freefall_client_core::activity::{Activity, StopHandle};
+use freefall_client_core::activity::{Activity, BeforeInput, StopHandle};
 use freefall_client_core::confirm;
 use freefall_client_core::consent::{self, Gate};
 use freefall_client_core::protocol::Mode;
@@ -28,12 +28,25 @@ pub type AppsFn = Arc<dyn Fn() -> Vec<AppInfo> + Send + Sync>;
 /// Starts an app by program name (ShellExecute "open" in the app).
 pub type LaunchFn = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
+/// Makes the Drive pill's before-input hook on the task's thread.
+pub type PillFn = Arc<dyn Fn() -> BeforeInput + Send + Sync>;
+
 /// The OS hooks the controller uses, passed in so it stays testable.
 pub struct Os {
     pub run: RunFn,
     pub set_env: EnvFn,
     pub apps: AppsFn,
     pub launch: LaunchFn,
+    /// The pill's hook for Drive tasks; None: no pill.
+    pub pill: Option<PillFn>,
+}
+
+/// Window preferences the app applies (at start and after a save).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prefs {
+    pub always_on_top: bool,
+    /// The hotkey text; empty is Ctrl+Alt+Space.
+    pub hotkey: String,
 }
 
 /// What the window itself must do after a message.
@@ -41,6 +54,8 @@ pub struct Os {
 pub enum Effect {
     None,
     Hide,
+    /// Settings were saved: apply always-on-top and the hotkey.
+    Prefs(Prefs),
 }
 
 pub struct Controller {
@@ -55,6 +70,7 @@ pub struct Controller {
     set_env: EnvFn,
     apps: AppsFn,
     launch: LaunchFn,
+    pill: Option<PillFn>,
 }
 
 impl Controller {
@@ -76,6 +92,7 @@ impl Controller {
             set_env: os.set_env,
             apps: os.apps,
             launch: os.launch,
+            pill: os.pill,
         }
     }
 
@@ -116,13 +133,19 @@ impl Controller {
                 model,
                 key,
                 max_turns,
+                hotkey,
+                always_on_top,
             } => {
-                let r = self.save(&provider, &model, &key, max_turns);
+                let r = self.save(&provider, &model, &key, max_turns, &hotkey, always_on_top);
+                let saved = r.is_ok();
                 self.bridge.send(ToUi::Saved {
-                    ok: r.is_ok(),
+                    ok: saved,
                     error: r.err(),
                 });
                 self.bridge.send(self.settings_msg());
+                if saved {
+                    return Effect::Prefs(self.prefs());
+                }
             }
             FromUi::ForgetKey { provider } => {
                 let r = settings::provider(&provider)
@@ -150,6 +173,15 @@ impl Controller {
         Effect::None
     }
 
+    /// The window preferences as saved.
+    pub fn prefs(&self) -> Prefs {
+        let s = self.settings();
+        Prefs {
+            always_on_top: s.always_on_top,
+            hotkey: s.hotkey,
+        }
+    }
+
     fn settings(&self) -> Settings {
         settings::load(self.settings_path.as_deref())
     }
@@ -164,11 +196,25 @@ impl Controller {
             presets: crate::presets::presets(),
             max_turns: s.max_turns,
             max_turns_limit: settings::MAX_TURNS,
+            hotkey: if s.hotkey.is_empty() {
+                crate::hotkey::DEFAULT.into()
+            } else {
+                s.hotkey.clone()
+            },
+            always_on_top: s.always_on_top,
         }
     }
 
-    fn save(&self, provider: &str, model: &str, key: &str, max_turns: u32) -> Result<(), String> {
-        let (s, key) = settings::validate(provider, model, key, max_turns)?;
+    fn save(
+        &self,
+        provider: &str,
+        model: &str,
+        key: &str,
+        max_turns: u32,
+        hotkey: &str,
+        always_on_top: bool,
+    ) -> Result<(), String> {
+        let (s, key) = settings::validate_all(provider, model, key, max_turns, hotkey, always_on_top)?;
         if let Some(key) = key {
             self.keys.set(s.provider().key_env, &key)?;
         }
@@ -208,7 +254,9 @@ impl Controller {
             return self.fail("A task is already running. Press Esc twice to stop it.".into());
         }
         (self.set_env)(s.brain_env(self.keys.as_ref()));
-        self.bridge.send(ToUi::Busy { busy: true });
+        let drive = a.mode == Mode::Drive;
+        self.bridge.send(ToUi::Busy { busy: true, drive });
+        let pill = if drive { self.pill.clone() } else { None };
         let max_turns = s.max_turns.min(settings::MAX_TURNS);
         let stop = StopHandle::new();
         if let Ok(mut s) = self.stop.lock() {
@@ -241,6 +289,8 @@ impl Controller {
                     }
                 })),
                 stop: Some(stop),
+                // Drive only: the pill moves out of the pointer's way.
+                before_input: pill.map(|make| make()),
             };
             // The end-of-run lines (ids, results, released keys) go to the raw log.
             let lb = b.clone();
@@ -259,7 +309,7 @@ impl Controller {
                 *s = None;
             }
             busy.store(false, Ordering::SeqCst);
-            b.send(ToUi::Busy { busy: false });
+            b.send(ToUi::Busy { busy: false, drive });
         });
     }
 }
@@ -294,6 +344,7 @@ mod tests {
             Some(dir.join("gui.json")),
             Some(dir.join("consent.json")),
             Os {
+                pill: None,
                 run,
                 set_env: Arc::new(move |v| *e.lock().unwrap() = v),
                 apps: Arc::new(|| {
@@ -552,6 +603,65 @@ mod tests {
             }
         );
         assert!(matches!(&sent[2], ToUi::Launched { ok: false, error: Some(e), .. } if e.contains("program name")));
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn saved_window_preferences_come_back_to_the_window() {
+        let h = harness("prefs", never_runs());
+        let e = h.c.handle(
+            r#"{"t":"save_settings","provider":"openrouter","model":"","hotkey":"Ctrl+Shift+F","always_on_top":true}"#,
+        );
+        assert_eq!(
+            e,
+            Effect::Prefs(Prefs {
+                always_on_top: true,
+                hotkey: "Ctrl+Shift+F".into()
+            })
+        );
+        let e =
+            h.c.handle(r#"{"t":"save_settings","provider":"openrouter","model":"","hotkey":"Alt+Space"}"#);
+        assert_eq!(e, Effect::None, "a refused hotkey changes nothing");
+        assert!(
+            h.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|m| matches!(m, ToUi::Saved { ok: false, error: Some(e) } if e.contains("window menu")))
+        );
+        assert_eq!(h.c.prefs().hotkey, "Ctrl+Shift+F");
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn only_drive_tasks_get_the_pill() {
+        use std::sync::atomic::AtomicU32;
+        let run: RunFn = Arc::new(|a: &Args, ui: Ui, _out: &mut dyn FnMut(String)| {
+            assert_eq!(ui.before_input.is_some(), a.mode == Mode::Drive);
+            Ok(())
+        });
+        let made = Arc::new(AtomicU32::new(0));
+        let m = made.clone();
+        let mut h = harness("pill", run);
+        h.c.pill = Some(Arc::new(move || {
+            m.fetch_add(1, Ordering::SeqCst);
+            Box::new(|_: &[(f64, f64)]| {})
+        }));
+        h.keys.set("OPENROUTER_API_KEY", "FAKE_KEY_OPENROUTER").unwrap();
+        h.c.handle(r#"{"t":"run","text":"x","mode":"plan"}"#);
+        assert!(matches!(wait_done(&h), ToUi::Done { ok: true, .. }));
+        assert!(h.sent.lock().unwrap().contains(&ToUi::Busy {
+            busy: true,
+            drive: false
+        }));
+        h.sent.lock().unwrap().clear();
+        h.c.handle(r#"{"t":"run","text":"x","mode":"drive","drive_ok":true}"#);
+        assert!(matches!(wait_done(&h), ToUi::Done { ok: true, .. }));
+        assert!(h.sent.lock().unwrap().contains(&ToUi::Busy {
+            busy: true,
+            drive: true
+        }));
+        assert_eq!(made.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(&h.dir);
     }
 }

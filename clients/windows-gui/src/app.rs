@@ -4,29 +4,40 @@
 //! left click shows or hides the window, the menu has Open and Quit.
 //! Closing the window hides it to the tray; Quit ends Freefall (a running
 //! task stops with it and its brain exits with the app).
+//!
+//! While a task runs the window is left out of screen captures, so the
+//! model never sees Freefall itself. In Drive the window shrinks to a pill
+//! at the top of the screen (see `pill.rs`); a question brings the full
+//! window back. A global hotkey (Ctrl+Alt+Space by default) shows or hides
+//! the window from anywhere.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
-use tao::dpi::LogicalSize;
+use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowExtWindows;
-use tao::window::{Icon as WindowIcon, WindowBuilder};
+use tao::window::{Icon as WindowIcon, Window, WindowBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon as TrayImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsWindow, MB_ICONERROR, MB_OK, MessageBoxW, SetForegroundWindow,
+    GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, IsWindow, MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWNOACTIVATE,
+    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WS_EX_NOACTIVATE,
 };
 use windows::core::PCWSTR;
 use wry::{WebContext, WebViewBuilder};
 
 use crate::INDEX_HTML;
 use crate::bridge::Bridge;
-use crate::controller::{AppsFn, Controller, Effect, EnvFn, LaunchFn, Os, RunFn};
+use crate::controller::{AppsFn, Controller, Effect, EnvFn, LaunchFn, Os, PillFn, Prefs, RunFn};
 use crate::focus::FocusKeeper;
+use crate::hotkey;
 use crate::keys::CredKeys;
-use crate::msg::{self, AppInfo, ToUi};
+use crate::msg::{self, AppInfo, FromUi, ToUi};
+use crate::pill::{self, Edge, Layout, Slot};
 use crate::startup;
 
 enum Ev {
@@ -34,6 +45,192 @@ enum Ev {
     Tray(TrayIconEvent),
     Menu(MenuEvent),
     Hide,
+    /// Settings were saved.
+    Prefs(Prefs),
+    /// The hotkey was pressed.
+    Hotkey,
+    /// Drive is about to point at the pill: move it, then answer.
+    PillAway(mpsc::Sender<()>),
+}
+
+/// How long Drive waits for the pill to move out of the way.
+const PILL_MOVE_WAIT: Duration = Duration::from_millis(300);
+/// Posted to the hotkey thread: register the hotkey in `HotkeyThread::combo`.
+const WM_APP_REREGISTER: u32 = 0x8000 + 1;
+const HOTKEY_ID: i32 = 1;
+
+fn hwnd(window: &Window) -> HWND {
+    HWND(window.hwnd() as *mut core::ffi::c_void)
+}
+
+/// Leave the window out of screen captures (Windows 10 2004 and later), or
+/// put it back. On older Windows this fails and the window stays visible
+/// to captures, as before.
+fn exclude_from_capture(window: &Window, exclude: bool) {
+    let affinity = if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+    // SAFETY: our own window's handle.
+    let _ = unsafe { SetWindowDisplayAffinity(hwnd(window), affinity) };
+}
+
+/// A window with WS_EX_NOACTIVATE is not given focus by a click, so a
+/// click on the pill never takes the keyboard from the app Drive types in.
+fn set_no_activate(window: &Window, on: bool) {
+    let h = hwnd(window);
+    // SAFETY: our own window's handle; only the NOACTIVATE bit changes.
+    unsafe {
+        let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let bit = WS_EX_NOACTIVATE.0 as isize;
+        let style = if on { style | bit } else { style & !bit };
+        SetWindowLongPtrW(h, GWL_EXSTYLE, style);
+    }
+}
+
+/// The window's size and place before it became the pill.
+struct Saved {
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+}
+
+/// The window's pill state on the main thread.
+struct PillState {
+    layout: Layout,
+    saved: Option<Saved>,
+    edge: Edge,
+    slot: Slot,
+    always_on_top: bool,
+}
+
+impl PillState {
+    /// Put the pill on `self.edge` of its monitor and share its rectangle.
+    fn place(&self, window: &Window) {
+        let Some(monitor) = window.current_monitor().or_else(|| window.primary_monitor()) else {
+            return;
+        };
+        let (p, s) = (monitor.position(), monitor.size());
+        let screen = [p.x, p.y, p.x + s.width as i32, p.y + s.height as i32];
+        let k = window.scale_factor();
+        let size = ((pill::PILL_W * k).round() as i32, (pill::PILL_H * k).round() as i32);
+        let (x, y) = pill::place(screen, size, self.edge);
+        window.set_outer_position(PhysicalPosition::new(x, y));
+        self.slot.set(Some([x, y, x + size.0, y + size.1]));
+    }
+
+    /// Make the window match the layout: the pill, or the full window.
+    fn apply(&mut self, window: &Window, webview: &wry::WebView) {
+        let want = self.layout.pill();
+        if want == self.saved.is_some() {
+            return;
+        }
+        if want {
+            self.saved = Some(Saved {
+                position: window.outer_position().unwrap_or_default(),
+                size: window.inner_size(),
+            });
+            self.edge = Edge::Top;
+            window.set_decorations(false);
+            window.set_resizable(false);
+            window.set_min_inner_size(None::<LogicalSize<f64>>);
+            window.set_inner_size(LogicalSize::new(pill::PILL_W, pill::PILL_H));
+            window.set_always_on_top(true);
+            set_no_activate(window, true);
+            self.place(window);
+            // Shown without taking focus from the app Drive works in.
+            // SAFETY: our own window's handle.
+            unsafe {
+                let _ = ShowWindow(hwnd(window), SW_SHOWNOACTIVATE);
+            }
+        } else if let Some(saved) = self.saved.take() {
+            self.slot.set(None);
+            set_no_activate(window, false);
+            window.set_decorations(true);
+            window.set_resizable(true);
+            window.set_min_inner_size(Some(LogicalSize::new(360.0, 460.0)));
+            window.set_inner_size(saved.size);
+            window.set_outer_position(saved.position);
+            window.set_always_on_top(self.always_on_top);
+        }
+        let _ = webview.evaluate_script(&msg::script(&ToUi::Layout { pill: want }));
+    }
+}
+
+/// The thread that owns the global hotkey: RegisterHotKey delivers
+/// WM_HOTKEY to the registering thread's queue, so it runs its own loop.
+struct HotkeyThread {
+    id: u32,
+    combo: Arc<Mutex<String>>,
+}
+
+impl HotkeyThread {
+    fn start(combo: String, send: impl Fn(Ev) + Send + 'static) -> Option<HotkeyThread> {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey};
+        use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, WM_HOTKEY};
+
+        let combo = Arc::new(Mutex::new(combo));
+        let shared = combo.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("freefall-hotkey".into())
+            .spawn(move || {
+                let mut m = MSG::default();
+                // SAFETY: creates this thread's message queue so posted
+                // messages are not lost, then reads its id.
+                let id = unsafe {
+                    let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
+                    GetCurrentThreadId()
+                };
+                let _ = tx.send(id);
+                let register = |text: &str| {
+                    // SAFETY: thread-level hotkey (no window); unregistering
+                    // one that is not registered fails harmlessly.
+                    unsafe {
+                        let _ = UnregisterHotKey(None, HOTKEY_ID);
+                    }
+                    let shown = if text.trim().is_empty() {
+                        hotkey::DEFAULT
+                    } else {
+                        text.trim()
+                    };
+                    let (ok, error) = match hotkey::parse(text) {
+                        // SAFETY: as above.
+                        Ok(k) => match unsafe { RegisterHotKey(None, HOTKEY_ID, HOT_KEY_MODIFIERS(k.mods), k.vk) } {
+                            Ok(()) => (true, None),
+                            Err(e) => (false, Some(e.message())),
+                        },
+                        Err(e) => (false, Some(e)),
+                    };
+                    send(Ev::Ui(ToUi::Hotkey {
+                        combo: shown.into(),
+                        ok,
+                        error,
+                    }));
+                };
+                register(&shared.lock().map(|c| c.clone()).unwrap_or_default());
+                // SAFETY: a plain message loop on this thread's queue.
+                while unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
+                    if m.message == WM_HOTKEY && m.wParam.0 == HOTKEY_ID as usize {
+                        send(Ev::Hotkey);
+                    } else if m.message == WM_APP_REREGISTER {
+                        register(&shared.lock().map(|c| c.clone()).unwrap_or_default());
+                    }
+                }
+            })
+            .ok()?;
+        let id = rx.recv_timeout(Duration::from_secs(2)).ok()?;
+        Some(HotkeyThread { id, combo })
+    }
+
+    fn set(&self, text: &str) {
+        use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
+        if let Ok(mut c) = self.combo.lock() {
+            if *c == text {
+                return;
+            }
+            *c = text.into();
+        }
+        // SAFETY: posts to the hotkey thread's queue.
+        let _ = unsafe { PostThreadMessageW(self.id, WM_APP_REREGISTER, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 /// A 32x32 round icon: a blue disc with a white ring, drawn here so the app
@@ -152,6 +349,24 @@ pub fn run() -> ! {
             .collect()
     });
     let launch: LaunchFn = Arc::new(launch_app);
+    // The pill's hook: Drive asks the window to move the pill out of the
+    // pointer's way, and waits (briefly) for it to have moved.
+    let slot = Slot::default();
+    let pill_hook: PillFn = {
+        let slot = slot.clone();
+        let send = send.clone();
+        Arc::new(move || {
+            let send = send.clone();
+            pill::avoider(
+                slot.clone(),
+                Arc::new(move || {
+                    let (tx, rx) = mpsc::channel();
+                    send(Ev::PillAway(tx));
+                    let _ = rx.recv_timeout(PILL_MOVE_WAIT);
+                }),
+            )
+        })
+    };
     let (settings_path, consent_path) = Controller::default_paths();
     let controller = Arc::new(Controller::new(
         bridge.clone(),
@@ -163,8 +378,13 @@ pub fn run() -> ! {
             set_env,
             apps,
             launch,
+            pill: Some(pill_hook),
         },
     ));
+    let prefs = controller.prefs();
+    window.set_always_on_top(prefs.always_on_top);
+    // The hotkey's state is re-sent to the page whenever it loads.
+    let hotkey_status: Arc<Mutex<Option<ToUi>>> = Arc::new(Mutex::new(None));
 
     // WebView2's user data folder in the user's profile, not next to the
     // executable in Program Files (not writable: "Access is denied").
@@ -180,9 +400,18 @@ pub fn run() -> ! {
         let send = send.clone();
         WebViewBuilder::new_with_web_context(&mut web_context)
             .with_html(INDEX_HTML)
-            .with_ipc_handler(move |req: wry::http::Request<String>| {
-                if controller.handle(req.body()) == Effect::Hide {
-                    send(Ev::Hide);
+            .with_ipc_handler({
+                let hotkey_status = hotkey_status.clone();
+                move |req: wry::http::Request<String>| {
+                    let ready = matches!(msg::parse(req.body()), Ok(FromUi::Ready));
+                    match controller.handle(req.body()) {
+                        Effect::Hide => send(Ev::Hide),
+                        Effect::Prefs(p) => send(Ev::Prefs(p)),
+                        Effect::None => {}
+                    }
+                    if ready && let Some(m) = hotkey_status.lock().ok().and_then(|s| s.clone()) {
+                        send(Ev::Ui(m));
+                    }
                 }
             })
             .build(&window)
@@ -206,6 +435,23 @@ pub fn run() -> ! {
     let (open_id, quit_id) = (open.id().clone(), quit.id().clone());
     let mut tray: Option<TrayIcon> = None;
     let mut focus = FocusKeeper::default();
+    let mut pill_state = PillState {
+        layout: Layout::default(),
+        saved: None,
+        edge: Edge::Top,
+        slot,
+        always_on_top: prefs.always_on_top,
+    };
+    let hotkeys = HotkeyThread::start(prefs.hotkey.clone(), send.clone());
+    if hotkeys.is_none()
+        && let Ok(mut s) = hotkey_status.lock()
+    {
+        *s = Some(ToUi::Hotkey {
+            combo: prefs.hotkey.clone(),
+            ok: false,
+            error: Some("the hotkey thread did not start".into()),
+        });
+    }
 
     event_loop.run(move |event, _, control_flow| {
         let _ = &web_context;
@@ -230,12 +476,28 @@ pub fn run() -> ! {
             Event::UserEvent(Ev::Ui(m)) => {
                 let _ = webview.evaluate_script(&msg::script(&m));
                 match m {
+                    // Left out of captures while a task runs; the pill in Drive.
+                    ToUi::Busy { busy, drive } => {
+                        exclude_from_capture(&window, busy);
+                        pill_state.layout.drive_running = busy && drive;
+                        if !busy {
+                            pill_state.layout.asking = false;
+                        }
+                        pill_state.apply(&window, &webview);
+                    }
+                    ToUi::Hotkey { .. } => {
+                        if let Ok(mut s) = hotkey_status.lock() {
+                            *s = Some(m);
+                        }
+                    }
                     // A question needs the user: bring the window up, and
                     // remember which app had focus (Drive types into it).
                     ToUi::Ask { .. } => {
                         // SAFETY: reads the foreground window's handle only.
                         let fg = unsafe { GetForegroundWindow() };
                         focus.before_question(fg.0 as isize, window.hwnd());
+                        pill_state.layout.asking = true;
+                        pill_state.apply(&window, &webview);
                         window.set_visible(true);
                         window.set_minimized(false);
                         window.set_focus();
@@ -243,6 +505,8 @@ pub fn run() -> ! {
                     // Answered or timed out: that app gets focus back, so
                     // the next key does not land in Freefall's window.
                     ToUi::AskClosed { .. } => {
+                        pill_state.layout.asking = false;
+                        pill_state.apply(&window, &webview);
                         if let Some(h) = focus.after_question() {
                             let h = HWND(h as *mut core::ffi::c_void);
                             // SAFETY: the handle is checked to still be a window.
@@ -257,6 +521,33 @@ pub fn run() -> ! {
                 }
             }
             Event::UserEvent(Ev::Hide) => window.set_visible(false),
+            Event::UserEvent(Ev::PillAway(done)) => {
+                if pill_state.saved.is_some() {
+                    pill_state.edge = pill_state.edge.other();
+                    pill_state.place(&window);
+                }
+                let _ = done.send(());
+            }
+            Event::UserEvent(Ev::Prefs(p)) => {
+                pill_state.always_on_top = p.always_on_top;
+                if pill_state.saved.is_none() {
+                    window.set_always_on_top(p.always_on_top);
+                }
+                if let Some(h) = &hotkeys {
+                    h.set(&p.hotkey);
+                }
+            }
+            // The pill stays as it is: showing or hiding the full window
+            // in the middle of Drive would cover what the agent works on.
+            Event::UserEvent(Ev::Hotkey) if pill_state.saved.is_none() => {
+                if window.is_visible() && !window.is_minimized() {
+                    window.set_visible(false);
+                } else {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.set_focus();
+                }
+            }
             Event::UserEvent(Ev::Tray(TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
