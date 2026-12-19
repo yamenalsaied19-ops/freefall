@@ -18,13 +18,15 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
+from .. import arabic
 from ..capture.ring import FrameRing
 from ..commands import POINTER, Command, parse_line
 from ..elements import ElementStore, ElementTable
 from ..providers.base import Message
 from ..types import Frame
 
-TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
+# macOS AX roles and the Windows client's UI Automation roles (uia.rs role()).
+TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
 BUTTON_ROLES = {
     "AXButton",
     "AXMenuButton",
@@ -34,6 +36,12 @@ BUTTON_ROLES = {
     "AXRadioButton",
     "AXTab",
     "AXMenuItem",
+    "button",
+    "link",
+    "checkbox",
+    "radio",
+    "tab",
+    "menuitem",
 }
 ROLE_WORDS: dict[str, set[str]] = {
     "field": TEXT_ROLES,
@@ -43,11 +51,29 @@ ROLE_WORDS: dict[str, set[str]] = {
     "searchbox": TEXT_ROLES,
     "bar": TEXT_ROLES,
     "button": BUTTON_ROLES,
-    "link": {"AXLink"},
-    "checkbox": {"AXCheckBox"},
-    "tab": {"AXTab", "AXRadioButton"},
-    "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"},
+    "link": {"AXLink", "link"},
+    "checkbox": {"AXCheckBox", "checkbox"},
+    "tab": {"AXTab", "AXRadioButton", "tab"},
+    "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem", "menuitem"},
 }
+# Arabic role nouns, as arabic.fold() spells them ("زر الإرسال": the Send button).
+ROLE_WORDS.update(
+    {
+        "زر": BUTTON_ROLES,
+        "الزر": BUTTON_ROLES,
+        "حقل": TEXT_ROLES,
+        "الحقل": TEXT_ROLES,
+        "خانه": TEXT_ROLES,
+        "الخانه": TEXT_ROLES,
+        "مربع": TEXT_ROLES,
+        "رابط": ROLE_WORDS["link"],
+        "الرابط": ROLE_WORDS["link"],
+        "تبويب": ROLE_WORDS["tab"],
+        "التبويب": ROLE_WORDS["tab"],
+        "قائمه": ROLE_WORDS["menu"],
+        "القائمه": ROLE_WORDS["menu"],
+    }
+)
 ORDINALS = {
     "first": 1,
     "1st": 1,
@@ -96,16 +122,35 @@ STOP = {
     "open",
     "press",
     "tap",
+    # Arabic, folded: on, the, this, click, press, open.
+    "علي",
+    "هذا",
+    "هذي",
+    "هذه",
+    "اضغط",
+    "انقر",
+    "افتح",
+    "اختر",
 }
 INTERACTIVE = (
-    TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
+    TEXT_ROLES
+    | BUTTON_ROLES
+    | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
+    | {"cell", "row", "slider", "image", "text", "document"}
 )
 
 
 def words(text: str) -> list[str]:
+    """Comparable words: Latin plurals folded, Arabic spellings folded
+    (arabic.fold), and the Arabic article "ال" also tried without it."""
     out = []
-    for w in re.findall(r"[a-z0-9]+", text.lower()):
-        out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+    for w in re.findall(r"[^\W_]+", arabic.fold(text)):
+        if w.isascii():
+            out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+        elif w in ROLE_WORDS or w in STOP:
+            out.append(w)
+        else:
+            out.append(w[2:] if w.startswith("ال") and len(w) > 4 else w)
     return out
 
 
@@ -144,7 +189,7 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
     role = c.get("role", "")
     if roles:
         s = s + 0.3 if role in roles else s * 0.5
-    if role == "AXStaticText":
+    if role in ("AXStaticText", "text"):
         s *= 0.8
     elif role not in INTERACTIVE:
         s *= 0.6

@@ -8,6 +8,9 @@
     zoom in | zoom out         -> press cmd+= | press cmd+-   (ctrl on Windows and Linux)
     find | open the find bar | go back | go forward | reload | new tab | undo
     (and Spanish: buscar en esta página, atrás, adelante, recargar, nueva pestaña, deshacer)
+    (and Arabic, Gulf, Levantine and standard: افتح كروم, انزل, اطلع, ارجع, قدام, حدث الصفحه,
+     تبويب جديد, التبويب التالي, كبر, صغر, تراجع, ابحث في الصفحه, اضغط, دبل كليك, كليك يمين,
+     اضغط انتر, اكتب مرحبا: see _match_arabic)
                                -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+z
                                   (ctrl+f, alt+left, alt+right, ctrl+r, ctrl+t, ctrl+z off macOS)
                                   all but undo only in a known browser (is_browser)
@@ -33,6 +36,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from . import arabic
 from .act.keys import parse_combo
 from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
@@ -206,6 +210,8 @@ def match(
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
+    if arabic.has_arabic(text):
+        return _match_arabic(text, platform=platform, app=app)
     # Do this before stripping sentence punctuation: a final dot or ! may
     # belong to the address. Keep multi-part requests on the planner path.
     request = _POLITE.sub("", text.strip())
@@ -442,3 +448,217 @@ def pointer_in_frame(gx: float, gy: float, frame, displays: dict) -> tuple[int, 
     if not (0 <= lx < w_pt and 0 <= ly < h_pt):
         return None
     return int(lx * frame.width / w_pt), int(ly * frame.height / h_pt)
+
+
+# ---- Arabic (Gulf, Levantine and standard), matched on arabic.fold() text:
+# no diacritics, one alef, ya for alef maqsura, ha for ta marbuta. Exact
+# phrases only, as in English: anything longer goes to the model.
+_AR_POLITE = re.compile(r"^(?:(?:لو سمحت|من فضلك|رجاء|ممكن|بليز|يا فري ?فول|فري ?فول|يا فريفول|فريفول|يلا)[ ,]+)+")
+_AR_POLITE_END = re.compile(r"(?:[ ,]+(?:لو سمحت|من فضلك|بليز|يا فري ?فول|يا فريفول))+$")
+# Joining words that make a phrase a task ("open Chrome and send"): the
+# standalone words, and و or ف glued to a following word of 3+ letters.
+_AR_TASKY = re.compile(
+    r"(?:^| )(?:ثم|بعدين|وبعدين|وبعد|عشان|علشان|حتي|اذا|لو|الي|علي|في|عن|مع|من)(?: |$)|(?:^| )[وف]\S{3,}"
+)
+_AR_OPEN = re.compile(r"^(?:افتح|افتحي|افتح لي|افتحلي|فتح|فتحلي|شغل|شغلي|شغل لي|شغللي|ابدا|ابدأ)\s+(.+)$")
+# App names people say -> the name each platform opens. Windows: the
+# program's own name, which ShellExecute finds through App Paths.
+_AR_APPS: dict[str, tuple[str, str]] = {
+    "كروم": ("chrome", "Google Chrome"),
+    "جوجل كروم": ("chrome", "Google Chrome"),
+    "قوقل كروم": ("chrome", "Google Chrome"),
+    "المتصفح": ("msedge", "Safari"),
+    "ايدج": ("msedge", "Microsoft Edge"),
+    "ادج": ("msedge", "Microsoft Edge"),
+    "فايرفوكس": ("firefox", "Firefox"),
+    "المفكره": ("notepad", "TextEdit"),
+    "نوت باد": ("notepad", "TextEdit"),
+    "نوتباد": ("notepad", "TextEdit"),
+    "الحاسبه": ("calc", "Calculator"),
+    "الاله الحاسبه": ("calc", "Calculator"),
+    "الوورد": ("winword", "Microsoft Word"),
+    "وورد": ("winword", "Microsoft Word"),
+    "الاكسل": ("excel", "Microsoft Excel"),
+    "اكسل": ("excel", "Microsoft Excel"),
+    "البوربوينت": ("powerpnt", "Microsoft PowerPoint"),
+    "بوربوينت": ("powerpnt", "Microsoft PowerPoint"),
+    "الاوتلوك": ("outlook", "Microsoft Outlook"),
+    "اوتلوك": ("outlook", "Microsoft Outlook"),
+    "مستكشف الملفات": ("explorer", "Finder"),
+    "الملفات": ("explorer", "Finder"),
+    "الرسام": ("mspaint", "Preview"),
+}
+_AR_SHORTCUTS: dict[str, str] = {
+    "back": r"ارجع|رجوع|ارجع ورا|رجعني|الصفحه السابقه|للخلف|ورا",
+    "forward": r"قدام|روح قدام|للامام|الصفحه التاليه|الصفحه الجايه",
+    "reload": r"حدث|حدث الصفحه|تحديث|تحديث الصفحه|اعد التحميل|اعاده تحميل|ريفرش|سوي ريفرش",
+    "new_tab": r"(?:افتح |فتح )?(?:تبويب|تاب|علامه تبويب) جديد(?:ه)?",
+    "find": r"(?:ابحث|دور|فتش) (?:في|ب) ?(?:هذي |هذه |هاي )?الصفحه",
+    "undo": r"تراجع|تراجع عن (?:ذلك|هذا|هذي)|رجع اللي كان",
+}
+_AR_SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{n}>{rx})" for n, rx in _AR_SHORTCUTS.items()) + ")$")
+_AR_SCROLL = re.compile(
+    r"^(?:(انزل|نزل|انزل تحت|نزل تحت|لتحت|تحت|سكرول تحت|اسكرول تحت|انزلي)"
+    r"|(اطلع|طلع|اطلع فوق|طلع فوق|لفوق|فوق|سكرول فوق|اسكرول فوق|اطلعي))"
+    r"(?: (شوي|شوي شوي|كثير|واجد|صفحه|صفحتين))?$"
+)
+_AR_TAB = re.compile(r"^(?:روح (?:علي|لل|ل) ?)?(?:ال)?(?:تبويب|تاب) (?:ال)?(التالي|الجاي|اللي بعده|السابق|اللي قبله)$")
+_AR_ZOOM = re.compile(r"^(?:(كبر|كبر الشاشه|كبر الخط|زوم ان|قرب)|(صغر|صغر الشاشه|صغر الخط|زوم اوت|بعد))$")
+_AR_CLICK = re.compile(
+    r"^(?:(اضغط|انقر|كليك|اضغط هنا|انقر هنا|كليك هنا)|(دبل كليك|اضغط مرتين|انقر مرتين|نقره مزدوجه)|(كليك يمين|زر يمين|اضغط يمين|انقر بالزر الايمن))$"
+)
+_AR_PRESS = re.compile(r"^(?:اضغط|انقر|دوس) (?:علي |زر )?(.+)$")
+_AR_KEYS: dict[str, str] = {
+    "انتر": "return",
+    "ادخال": "return",
+    "اتنر": "return",
+    "مسافه": "space",
+    "سبيس": "space",
+    "تاب": "tab",
+    "اسكيب": "escape",
+    "هروب": "escape",
+    "ديليت": "delete",
+    "باك سبيس": "backspace",
+}
+_AR_TYPE = re.compile(r"^(?:اكتب|اكتبي|اكتب لي|اكتبلي|كتوب|كتب|اطبع)\s+(.+)$")
+# Things people ask to have written for them: a task for the model, not text to type.
+_AR_COMPOSE = {
+    "رساله",
+    "ايميل",
+    "بريد",
+    "رد",
+    "تعليق",
+    "مقال",
+    "ملخص",
+    "قصه",
+    "تقرير",
+    "خطاب",
+    "جواب",
+    "تغريده",
+    "بوست",
+}
+_POLITE_WORDS = ("لو سمحت", "من فضلك", "بليز", "يا فري فول", "يا فريفول", "يا فري ﻓول")
+
+
+def _strip_polite_end(text: str) -> str:
+    """`text` without a polite ending, keeping its own spelling."""
+    t = text.rstrip(" .!?,،")
+    changed = True
+    while changed:
+        changed = False
+        for w in _POLITE_WORDS:
+            if arabic.fold(t).endswith(" " + arabic.fold(w)) or arabic.fold(t).endswith("،" + arabic.fold(w)):
+                t = t[: len(t) - len(w)].rstrip(" .!?,،")
+                changed = True
+    return t
+
+
+def _ar_open_name(rest_folded: str, rest: str, platform: str | None) -> str | None:
+    windows = resolve_platform(platform) == "windows"
+    if rest_folded in _AR_APPS:
+        win, other = _AR_APPS[rest_folded]
+        return win if windows else other
+    # A Latin name or an address after the Arabic verb: "افتح notepad", "افتح youtube.com".
+    if not arabic.has_arabic(rest):
+        if link := instant_link(rest.strip()):
+            return link
+        name = rest.strip()
+        if name and len(name) <= MAX_OPEN_CHARS and len(name.split()) <= 4 and _OPEN_NAME.match(name):
+            return name
+    return None
+
+
+def _match_arabic(text: str, *, platform: str | None, app: str | None) -> Intent | None:
+    original = _strip_polite_end(" ".join(text.split()))
+    low = arabic.fold(original).strip(" .!?,")
+    low = _AR_POLITE_END.sub("", _AR_POLITE.sub("", low)).strip(" .!?,")
+    if not low:
+        return None
+    m = _AR_TYPE.match(low)
+    if m:
+        # The text keeps its own spelling: everything after the verb, as sent.
+        body = original.strip(" ").split(None, 1)[1] if len(original.split(None, 1)) == 2 else ""
+        for lead in ("لي ", "لى "):
+            if body.startswith(lead) and arabic.fold(original.split(None, 1)[0]) in {"اكتب", "اكتبي"}:
+                body = body[len(lead) :]
+        q = _quoted(body)
+        if q is not None:
+            body = q
+        else:
+            fb = arabic.fold(body).split()
+            if (
+                len(fb) > 4
+                or _AR_TASKY.search(" ".join(fb))
+                or (fb and fb[0] in _AR_COMPOSE)
+                or any(w.startswith("ل") and len(w) >= 4 for w in fb[1:])
+            ):
+                return None  # "اكتب رسالة لأحمد" is a task: the model writes it
+        body = body.rstrip(" .!")
+        if not body or len(body) > MAX_TYPE_CHARS or not body.isprintable():
+            return None
+        return Intent("type", text=body)
+    # Exact shortcut phrases first: "ابحث في الصفحه" holds "في" but is one key chord.
+    m = _AR_SHORTCUT.match(low)
+    if m and m.lastgroup:
+        if m.lastgroup in BROWSER_ONLY and not is_browser(app):
+            return None
+        return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+    if _AR_TASKY.search(low):
+        return None
+    m = _AR_OPEN.match(low)
+    if m:
+        rest = original.split(None, 1)[1] if len(original.split(None, 1)) == 2 else ""
+        # "افتح لي كروم": drop the "for me" word after the verb.
+        if rest.startswith(("لي ", "لى ")):
+            rest = rest.split(None, 1)[1] if len(rest.split(None, 1)) == 2 else ""
+        folded = arabic.fold(rest).strip(" .!?")
+        if folded.startswith(("لي ", "لى ")):
+            folded = folded.split(None, 1)[1]
+        if _AR_SHORTCUT.match(low):
+            pass  # "افتح تبويب جديد" is the shortcut below, not an app
+        elif name := _ar_open_name(folded, rest.strip(" .!?"), platform):
+            return Intent("open", text=name)
+        else:
+            return None
+    m = _AR_SHORTCUT.match(low)
+    if m and m.lastgroup:
+        if m.lastgroup in BROWSER_ONLY and not is_browser(app):
+            return None
+        return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+    m = _AR_SCROLL.match(low)
+    if m:
+        sign = 1 if m.group(1) else -1
+        amount = m.group(3)
+        if amount == "صفحه":
+            return Intent("scroll", pages=float(sign))
+        if amount == "صفحتين":
+            return Intent("scroll", pages=float(2 * sign))
+        notches = {"شوي": 1, "شوي شوي": 1, "كثير": 8, "واجد": 8}.get(amount or "", DEFAULT_NOTCHES)
+        return Intent("scroll", dy=sign * notches * NOTCH_PX)
+    m = _AR_TAB.match(low)
+    if m:
+        nxt = m.group(1) in {"التالي", "الجاي", "اللي بعده"}
+        return Intent("press", keys=("control", "tab") if nxt else ("control", "shift", "tab"))
+    m = _AR_ZOOM.match(low)
+    if m:
+        shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"
+        return Intent("press", keys=(shortcut, "=") if m.group(1) else (shortcut, "-"))
+    m = _AR_CLICK.match(low)
+    if m:
+        if m.group(2):
+            return Intent("click", count=2)
+        if m.group(3):
+            return Intent("click", button="right")
+        return Intent("click")
+    m = _AR_PRESS.match(low)
+    if m:
+        key = _AR_KEYS.get(m.group(1).strip())
+        if key:
+            return Intent("press", keys=(key,))
+        # "اضغط ctrl+c": a Latin chord after the Arabic verb.
+        chord = m.group(1).strip()
+        if not arabic.has_arabic(chord):
+            keys = parse_combo("+".join(chord.replace("+", " ").split()))
+            if keys is not None:
+                return Intent("press", keys=tuple(keys))
+    return None
