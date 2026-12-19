@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Freefall Island</title>
+<style>
+  :root {
+    --glass: rgba(16, 18, 24, 0.90);
+    --edge: rgba(255, 255, 255, 0.10);
+    --ink: #f4f6fb;
+    --dim: rgba(244, 246, 251, 0.62);
+    --accent: #4f8cff;
+    --ok: #3ccf91;
+    --warn: #ffb547;
+    --bad: #ff5d5d;
+    --radius: 22px;
+  }
+  html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  body { font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--ink); }
+  [dir=rtl] body, body[dir=rtl] { font-family: "Segoe UI Variable Text", "Segoe UI", Tahoma, system-ui, sans-serif; }
+  /* The window is exactly this box: the app follows its size. */
+  #island {
+    position: absolute; top: 0; left: 0; width: max-content; box-sizing: border-box;
+    background: var(--glass); border: 1px solid var(--edge); border-radius: var(--radius);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.06);
+    overflow: hidden;
+    animation: pop .28s cubic-bezier(.2, 1.4, .4, 1);
+  }
+  @keyframes pop { from { transform: scale(.94); opacity: .6; } to { transform: none; opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { #island { animation: none; } }
+  .view { display: none; }
+  body[data-s=idle] .v-idle, body[data-s=bar] .v-bar, body[data-s=work] .v-work,
+  body[data-s=listen] .v-listen, body[data-s=ask] .v-ask, body[data-s=done] .v-done { display: flex; }
+  body[data-s=ask] .v-ask, body[data-s=bar] .v-bar { display: block; }
+
+  /* Idle: a slim handle; it opens a little under the pointer. */
+  .v-idle { width: 112px; height: 8px; align-items: center; justify-content: center; gap: 8px; cursor: pointer; }
+  .v-idle .grip { width: 36px; height: 3px; border-radius: 2px; background: rgba(255,255,255,0.35); }
+  .v-idle .hint { display: none; color: var(--dim); font-size: 12px; white-space: nowrap; }
+  body[data-s=idle] #island:hover .v-idle { width: auto; height: 30px; padding: 0 14px; }
+  body[data-s=idle] #island:hover .grip { display: none; }
+  body[data-s=idle] #island:hover .hint { display: inline; }
+  body[data-s=idle] #island { border-radius: 6px; }
+  body[data-s=idle] #island:hover { border-radius: 15px; }
+
+  .row { align-items: center; gap: 10px; padding: 9px 14px; min-height: 26px; white-space: nowrap; }
+  .label { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
+  .sub { color: var(--dim); font-size: 12px; }
+  button {
+    font: inherit; color: var(--ink); background: rgba(255,255,255,0.08); border: 1px solid var(--edge);
+    border-radius: 999px; padding: 5px 12px; cursor: pointer;
+  }
+  button:hover { background: rgba(255,255,255,0.14); }
+  button.primary { background: var(--accent); border-color: transparent; color: #fff; }
+  button.danger { background: rgba(255, 93, 93, 0.18); border-color: rgba(255, 93, 93, 0.45); }
+  button.ghost { background: transparent; border-color: transparent; color: var(--dim); padding: 5px 8px; }
+
+  /* Working: a progress ring, what it does now, and Stop. */
+  .ring { width: 22px; height: 22px; flex: none; }
+  .ring circle { fill: none; stroke-width: 3; }
+  .ring .track { stroke: rgba(255,255,255,0.14); }
+  .ring .arc { stroke: var(--accent); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%;
+    transition: stroke-dashoffset .4s ease; }
+  .ring.spin .arc { animation: spin 1.1s linear infinite; }
+  @keyframes spin { to { transform: rotate(270deg); } }
+  @media (prefers-reduced-motion: reduce) { .ring.spin .arc { animation: none; } }
+
+  /* Listening: a red dot and live bars. */
+  .rec { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); box-shadow: 0 0 0 4px rgba(255,93,93,0.18); }
+  .bars { display: inline-flex; gap: 3px; align-items: center; height: 16px; }
+  .bars i { width: 3px; height: 6px; border-radius: 2px; background: var(--ink); opacity: .8; animation: bar 0.9s ease-in-out infinite; }
+  .bars i:nth-child(2) { animation-delay: .15s } .bars i:nth-child(3) { animation-delay: .3s } .bars i:nth-child(4) { animation-delay: .45s }
+  @keyframes bar { 50% { height: 16px; } }
+  @media (prefers-reduced-motion: reduce) { .bars i { animation: none; } }
+
+  /* A question: deny by default, the window's own buttons. */
+  .v-ask { width: 440px; padding: 12px 14px; box-sizing: border-box; }
+  .ask-title { font-weight: 600; display: flex; gap: 8px; align-items: center; }
+  .ask-title::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+  #askText { margin: 6px 0 10px; color: var(--ink); white-space: normal; overflow-wrap: anywhere; max-height: 120px; overflow: auto; }
+  .btns { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+  #askLeft { color: var(--dim); font-size: 12px; margin-inline-end: auto; align-self: center; }
+
+  /* The command bar. */
+  .v-bar { width: 640px; box-sizing: border-box; }
+  .bar-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 16px; }
+  #q { flex: 1; min-width: 0; font: 16px/1.4 inherit; font-family: inherit; color: var(--ink); background: transparent; border: 0; outline: none; padding: 6px 0; }
+  #q::placeholder { color: var(--dim); }
+  .modes { display: inline-flex; background: rgba(255,255,255,0.06); border-radius: 999px; padding: 2px; }
+  .modes button { border: 0; background: transparent; padding: 4px 11px; color: var(--dim); }
+  .modes button[aria-pressed=true] { background: rgba(255,255,255,0.14); color: var(--ink); }
+  .modes button[data-mode=drive][aria-pressed=true] { background: rgba(255,181,71,0.22); }
+  .bar-foot { display: flex; gap: 14px; padding: 0 16px 10px; color: var(--dim); font-size: 12px; }
+  .drive-ask { display: none; border-top: 1px solid var(--edge); padding: 10px 16px 12px; }
+  .drive-ask.show { display: block; }
+  #driveNotice { color: var(--ink); margin-bottom: 10px; white-space: normal; }
+
+  .v-done .mark { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; color: #0b0d12; }
+  .v-done.ok .mark { background: var(--ok); } .v-done.bad .mark { background: var(--bad); }
+  .v-done .label { white-space: normal; max-width: 420px; }
+</style>
+</head>
+<body data-s="idle">
+<div id="island">
+  <div class="view v-idle" id="idle" role="button" tabindex="-1"><span class="grip"></span><span class="hint" id="idleHint"></span></div>
+
+  <div class="view v-work row">
+    <svg class="ring spin" id="ring" viewBox="0 0 24 24" aria-hidden="true"><circle class="track" cx="12" cy="12" r="9"/><circle class="arc" id="arc" cx="12" cy="12" r="9" stroke-dasharray="56.5" stroke-dashoffset="42"/></svg>
+    <div><div class="label" id="workText" dir="auto"></div><div class="sub" id="workSub"></div></div>
+    <button class="ghost" id="drawer1" data-t-title="drawer">⌄</button>
+    <button id="stop" data-t="stop"></button>
+  </div>
+
+  <div class="view v-listen row"><span class="rec"></span><span id="listenText"></span><span class="bars"><i></i><i></i><i></i><i></i></span></div>
+
+  <div class="view v-ask" role="alertdialog" aria-labelledby="askTitle">
+    <div class="ask-title" id="askTitle"></div>
+    <div id="askText" dir="auto"></div>
+    <div class="btns">
+      <span id="askLeft"></span>
+      <button id="askNo" data-t="deny"></button>
+      <button id="askTask" data-t="allow_task"></button>
+      <button class="danger" id="askYes" data-t="allow"></button>
+    </div>
+  </div>
+
+  <div class="view v-bar">
+    <div class="bar-row">
+      <input id="q" autocomplete="off" spellcheck="false" dir="auto">
+      <div class="modes" role="group">
+        <button data-mode="plan" data-t="plan"></button>
+        <button data-mode="drive" data-t="drive"></button>
+      </div>
+      <button class="ghost" id="drawer2" data-t-title="drawer">⌄</button>
+    </div>
+    <div class="bar-foot"><span id="barHint"></span></div>
+    <div class="drive-ask" id="driveAsk">
+      <div id="driveNotice" dir="auto"></div>
+      <div class="btns">
+        <button id="driveNo" data-t="cancel"></button>
+        <button class="danger" id="driveYes" data-t="drive_yes"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="view v-done row" id="done"><span class="mark" id="doneMark"></span><span class="label" id="doneText" dir="auto"></span></div>
+</div>
+<script>
+const T = {
+  en: {
+    idle: k => `Freefall · ${k}`, stop: "Stop", deny: "Deny", allow: "Allow", allow_task: "Allow for this task",
+    ask_title: "Freefall needs your OK", left: s => `Denied in ${s}s`, plan: "Plan", drive: "Drive",
+    placeholder: "What should Freefall do?", bar_hint: "Enter to run · Esc to close · Tab switches Plan / Drive",
+    cancel: "Cancel", drive_yes: "Allow Drive for this task", drawer: "Open the chat window",
+    working: "Working", thinking: "Thinking", step: (n, m) => `Step ${n} of ${m}`, listening: "Listening… let go to send",
+    heard: s => `“${s}”`, done: "Done", failed: "Didn't finish", esc: "Esc twice stops",
+    v: { click: "Clicking", double: "Double-clicking", right: "Right-clicking", type: "Typing", key: "Pressing", scroll: "Scrolling",
+         drag: "Dragging", open: "Opening", wait: "Waiting", focus: "Focusing", move: "Moving", other: "Working" },
+    l: { Thinking: "Thinking", Working: "Working", Paused: "Paused" },
+  },
+  ar: {
+    idle: k => `Freefall · ${k}`, stop: "إيقاف", deny: "رفض", allow: "سماح", allow_task: "سماح لهذه المهمة",
+    ask_title: "يحتاج Freefall إلى موافقتك", left: s => `يُرفض بعد ${s} ث`, plan: "خطة", drive: "قيادة",
+    placeholder: "ماذا تريد أن يفعل Freefall؟", bar_hint: "Enter للتنفيذ · Esc للإغلاق · Tab للتبديل بين الخطة والقيادة",
+    cancel: "إلغاء", drive_yes: "السماح بالقيادة لهذه المهمة", drawer: "فتح نافذة المحادثة",
+    working: "يعمل", thinking: "يفكر", step: (n, m) => `الخطوة ${n} من ${m}`, listening: "أستمع… اترك المفتاح للإرسال",
+    heard: s => `«${s}»`, done: "تم", failed: "لم تكتمل", esc: "Esc مرتين للإيقاف",
+    v: { click: "ينقر", double: "ينقر مرتين", right: "ينقر بالزر الأيمن", type: "يكتب", key: "يضغط", scroll: "يمرر",
+         drag: "يسحب", open: "يفتح", wait: "ينتظر", focus: "يركز", move: "يحرك", other: "يعمل" },
+    l: { Thinking: "يفكر", Working: "يعمل", Paused: "متوقف مؤقتاً" },
+  },
+};
+const $ = id => document.getElementById(id);
+const post = m => window.ipc.postMessage(JSON.stringify(m));
+let lang = (navigator.language || "en").startsWith("ar") ? "ar" : "en";
+try { const l = localStorage.getItem("ff_lang"); if (l) lang = l; } catch (_) {}
+const t = k => T[lang][k];
+
+const st = { s: "idle", busy: false, hotkey: "Ctrl+Alt+Space", driveNotice: "", step: 0, max: 0, label: "", what: "",
+  ask: null, askTimer: null, doneTimer: null, mode: "plan", listening: false };
+try { const m = localStorage.getItem("ff_bar_mode"); if (m === "plan" || m === "drive") st.mode = m; } catch (_) {}
+
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+  document.querySelectorAll("[data-t]").forEach(e => e.textContent = t(e.dataset.t));
+  document.querySelectorAll("[data-t-title]").forEach(e => e.title = t(e.dataset.tTitle));
+  $("q").placeholder = t("placeholder");
+  $("barHint").textContent = t("bar_hint");
+  $("listenText").textContent = t("listening");
+  $("askTitle").textContent = t("ask_title");
+  $("idleHint").textContent = t("idle")(st.hotkey);
+  renderWork(); renderModes();
+}
+
+// The window follows the pill's size (rounded up, in CSS pixels).
+let sent = "";
+new ResizeObserver(() => {
+  // Layout size, not the box on screen: the pop-in scales it for a moment.
+  const i = $("island"), w = i.offsetWidth, h = i.offsetHeight;
+  const r = parseFloat(getComputedStyle(i).borderTopLeftRadius) || 0;
+  const k = `${w}x${h}x${r}`;
+  if (k !== sent) { sent = k; post({ t: "island_size", w, h, r }); }
+}).observe($("island"));
+
+function show(s) {
+  if (st.s === s) return;
+  st.s = s;
+  document.body.dataset.s = s;
+  // Replay the pop for each new state.
+  const i = $("island"); i.style.animation = "none"; void i.offsetWidth; i.style.animation = "";
+}
+// What shows when nothing else asks: a question first, then the bar, then
+// listening, then the work, else idle.
+function settle() {
+  if (st.ask) return show("ask");
+  if (st.s === "bar") return;
+  if (st.listening) return show("listen");
+  if (st.doneTimer) return show("done");
+  if (st.busy) { renderWork(); return show("work"); }
+  show("idle");
+}
+
+function renderWork() {
+  $("workText").textContent = st.what || (T[lang].l[st.label] || st.label || t("working"));
+  $("workSub").textContent = st.max ? `${t("step")(st.step, st.max)} · ${t("esc")}` : t("esc");
+  const ring = $("ring"), arc = $("arc"), c = 56.5;
+  if (st.max) { ring.classList.remove("spin"); arc.style.strokeDashoffset = String(c * (1 - Math.min(1, st.step / st.max))); }
+  else { ring.classList.add("spin"); arc.style.strokeDashoffset = "42"; }
+}
+
+// ---- The command bar
+function renderModes() {
+  document.querySelectorAll(".modes button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === st.mode)));
+}
+function setMode(m) { st.mode = m; try { localStorage.setItem("ff_bar_mode", m); } catch (_) {} renderModes(); $("driveAsk").classList.remove("show"); }
+document.querySelectorAll(".modes button").forEach(b => b.onclick = () => { setMode(b.dataset.mode); $("q").focus(); });
+function openBar() {
+  if (st.ask) return;
+  $("driveAsk").classList.remove("show");
+  show("bar");
+  $("q").focus(); $("q").select();
+}
+function closeBar() {
+  if (st.s !== "bar") return;
+  $("driveAsk").classList.remove("show");
+  st.s = "";
+  settle();
+  post({ t: "bar_close" });
+}
+function runBar(driveOk) {
+  const text = $("q").value.trim();
+  if (!text || st.busy) return;
+  // Drive asks here first, as the chat window does: never without a yes.
+  if (st.mode === "drive" && !driveOk) {
+    $("driveNotice").textContent = st.driveNotice;
+    $("driveAsk").classList.add("show");
+    $("driveNo").focus();
+    return;
+  }
+  $("q").value = "";
+  $("driveAsk").classList.remove("show");
+  st.s = ""; st.what = ""; st.step = 0; st.max = 0;
+  st.busy = true; renderWork(); show("work");
+  post({ t: "bar_run", text, mode: st.mode, drive_ok: !!driveOk });
+}
+$("q").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); runBar(false); }
+  else if (e.key === "Escape") { e.preventDefault(); closeBar(); }
+  else if (e.key === "Tab") { e.preventDefault(); setMode(st.mode === "plan" ? "drive" : "plan"); }
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape" && st.s === "bar") { e.preventDefault(); closeBar(); } });
+$("driveYes").onclick = () => runBar(true);
+$("driveNo").onclick = () => { $("driveAsk").classList.remove("show"); $("q").focus(); };
+$("drawer1").onclick = $("drawer2").onclick = () => { if (st.s === "bar") closeBar(); post({ t: "open_drawer" }); };
+$("idle").onclick = () => post({ t: "open_drawer" });
+$("stop").onclick = () => post({ t: "stop" });
+
+// ---- Questions: deny by default; only confirmations come here (the
+// sharing consent needs the chat window's full text).
+function openAsk(m) {
+  clearInterval(st.askTimer);
+  if (st.s === "bar") { $("driveAsk").classList.remove("show"); post({ t: "bar_close" }); st.s = ""; }
+  st.ask = { id: m.id, left: m.seconds };
+  $("askText").textContent = m.text;
+  $("askTask").style.display = m.task ? "" : "none";
+  const tick = () => { $("askLeft").textContent = t("left")(Math.max(0, st.ask.left)); };
+  tick();
+  st.askTimer = setInterval(() => { if (!st.ask) return; st.ask.left -= 1; tick(); if (st.ask.left <= 0) closeAsk(); }, 1000);
+  show("ask");
+}
+function closeAsk() { clearInterval(st.askTimer); st.ask = null; settle(); }
+function answer(a) { if (!st.ask) return; post({ t: "answer", id: st.ask.id, text: a }); closeAsk(); }
+$("askYes").onclick = () => answer("y");
+$("askNo").onclick = () => answer("n");
+$("askTask").onclick = () => answer("task");
+
+function done(ok, text) {
+  clearTimeout(st.doneTimer);
+  $("done").className = "view v-done row " + (ok ? "ok" : "bad");
+  $("doneMark").textContent = ok ? "✓" : "!";
+  $("doneText").textContent = text;
+  st.doneTimer = setTimeout(() => { st.doneTimer = null; settle(); }, ok ? 3000 : 6000);
+  settle();
+}
+
+const VERBS = { click: "click", double_click: "double", right_click: "right", type: "type", press: "key", hold: "key", release: "key",
+  scroll: "scroll", drag: "drag", open: "open", wait: "wait", focus: "focus", move: "move" };
+
+// ---- Messages from the app (the same ones the chat window gets).
+window.ff = function (m) {
+  switch (m.t) {
+    case "settings": st.driveNotice = m.drive_notice || ""; break;
+    case "hotkey": if (m.ok) { st.hotkey = m.combo; $("idleHint").textContent = t("idle")(st.hotkey); } break;
+    case "lang": if (m.lang === "ar" || m.lang === "en") { lang = m.lang; applyLang(); } break;
+    case "bar": if (m.on) openBar(); else closeBar(); break;
+    case "busy":
+      st.busy = !!m.busy;
+      if (st.busy) { clearTimeout(st.doneTimer); st.doneTimer = null; st.what = ""; st.step = 0; st.max = 0; st.label = ""; }
+      settle(); break;
+    case "status": st.label = m.label; renderWork(); break;
+    case "progress": st.step = m.step; st.max = m.max; renderWork(); break;
+    case "step": {
+      const c = m.card || {};
+      const verb = T[lang].v[VERBS[c.verb] || "other"];
+      const on = c.name ? (lang === "ar" ? `«${c.name}»` : `“${c.name}”`) : (c.keys || "");
+      st.what = on ? `${verb} ${on}` : verb; renderWork(); break;
+    }
+    case "listening": st.listening = !!m.on; settle(); break;
+    case "heard": st.what = t("heard")(m.text); renderWork(); break;
+    case "ask": if (m.kind === "confirm") openAsk(m); break;
+    case "ask_closed": if (st.ask && st.ask.id === m.id) closeAsk(); break;
+    case "done": st.busy = false; done(!!m.ok, m.ok ? t("done") : (m.error || t("failed"))); break;
+  }
+};
+applyLang();
+post({ t: "ready" });
+</script>
+</body>
+</html>

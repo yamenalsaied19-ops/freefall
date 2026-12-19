@@ -839,7 +839,7 @@ $("text").addEventListener("input", grow);
 $("text").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(false); } });
 $("send").onclick = () => send(false);
 $("hideBtn").onclick = () => post({ t: "hide" });
-$("lang").onclick = () => { lang = lang === "ar" ? "en" : "ar"; try { localStorage.setItem("ff_lang", lang); } catch (_) {} applyLang(); };
+$("lang").onclick = () => { lang = lang === "ar" ? "en" : "ar"; try { localStorage.setItem("ff_lang", lang); } catch (_) {} applyLang(); post({ t: "lang", lang }); };
 // ---- Open-apps picker ("In one app", and Drive bound to one app)
 let apps = [], wantApp = "";
 function chosenApp() {
@@ -881,6 +881,7 @@ document.querySelectorAll("input[name=mode]").forEach(r => r.addEventListener("c
 
 applyLang();
 post({ t: "ready" });
+post({ t: "lang", lang });
 $("text").focus();
 </script>
 </body>

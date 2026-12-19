@@ -13,6 +13,7 @@ pub mod controller;
 pub mod engine;
 pub mod focus;
 pub mod hotkey;
+pub mod island;
 pub mod msg;
 pub mod pill;
 pub mod presets;
@@ -29,6 +30,8 @@ pub mod voice;
 #[cfg(windows)]
 pub mod app;
 #[cfg(windows)]
+pub mod island_win;
+#[cfg(windows)]
 pub mod keys;
 #[cfg(windows)]
 pub mod mic;
@@ -39,3 +42,5 @@ pub mod talk;
 
 /// The chat page.
 pub const INDEX_HTML: &str = include_str!("../ui/index.html");
+/// The Island and command bar page (`island.rs`).
+pub const ISLAND_HTML: &str = include_str!("../ui/island.html");
