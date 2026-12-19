@@ -11,6 +11,7 @@ pub mod bridge;
 pub mod controller;
 pub mod focus;
 pub mod msg;
+pub mod presets;
 pub mod settings;
 pub mod startup;
 pub mod task;

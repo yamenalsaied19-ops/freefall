@@ -58,13 +58,21 @@ pub struct Settings {
     pub provider: String,
     #[serde(default)]
     pub model: String,
+    /// The planner's turn limit; 0 keeps the brain's default (6, Drive 10).
+    #[serde(default)]
+    pub max_turns: u32,
 }
+
+/// The highest turn limit the app sets. The brain's repeat detector and Esc
+/// twice still stop a task that goes nowhere.
+pub const MAX_TURNS: u32 = 30;
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             provider: PROVIDERS[0].id.into(),
             model: String::new(),
+            max_turns: 0,
         }
     }
 }
@@ -90,6 +98,12 @@ impl Settings {
     pub fn brain_env(&self, keys: &dyn KeyStore) -> Vec<(String, String)> {
         let p = self.provider();
         let mut env = vec![("FREEFALL_PROVIDER".to_string(), self.spec())];
+        if self.max_turns > 0 {
+            env.push((
+                "FREEFALL_MAX_TURNS".to_string(),
+                self.max_turns.min(MAX_TURNS).to_string(),
+            ));
+        }
         if let Some(key) = keys.get(p.key_env) {
             env.push((p.key_env.to_string(), key));
         }
@@ -112,7 +126,15 @@ impl Settings {
 
 /// Check what the page asks to save. Returns the settings and the key to
 /// store (None: keep the stored one).
-pub fn validate(provider_id: &str, model: &str, key: &str) -> Result<(Settings, Option<String>), String> {
+pub fn validate(
+    provider_id: &str,
+    model: &str,
+    key: &str,
+    max_turns: u32,
+) -> Result<(Settings, Option<String>), String> {
+    if max_turns > MAX_TURNS {
+        return Err(format!("the turn limit is at most {MAX_TURNS} (0 keeps the default)"));
+    }
     let p = provider(provider_id).ok_or("unknown model service")?;
     let model = model.trim();
     if model.chars().count() > 120
@@ -134,6 +156,7 @@ pub fn validate(provider_id: &str, model: &str, key: &str) -> Result<(Settings, 
         Settings {
             provider: p.id.into(),
             model: model.into(),
+            max_turns,
         },
         key,
     ))
@@ -190,6 +213,7 @@ mod tests {
         let s = Settings {
             provider: "gemini".into(),
             model: String::new(),
+            max_turns: 0,
         };
         assert_eq!(
             s.brain_env(&keys),
@@ -201,6 +225,7 @@ mod tests {
         let custom = Settings {
             provider: "openrouter".into(),
             model: "google/gemini-3-pro".into(),
+            max_turns: 0,
         };
         assert_eq!(custom.spec(), "openrouter:google/gemini-3-pro");
     }
@@ -218,15 +243,21 @@ mod tests {
 
     #[test]
     fn saving_checks_service_model_and_key() {
-        assert!(validate("openai-evil", "", "").is_err());
-        assert!(validate("gemini", "model; rm -rf", "").is_err());
-        assert!(validate("gemini", "", "short").is_err());
-        assert!(validate("gemini", "", "has space inside-key").is_err());
-        let (s, key) = validate("openrouter", " anthropic/claude-haiku-5.5 ", "  FAKE_KEY_OPENROUTER  ").unwrap();
+        assert!(validate("openai-evil", "", "", 0).is_err());
+        assert!(validate("gemini", "model; rm -rf", "", 0).is_err());
+        assert!(validate("gemini", "", "short", 0).is_err());
+        assert!(validate("gemini", "", "has space inside-key", 0).is_err());
+        let (s, key) = validate(
+            "openrouter",
+            " anthropic/claude-haiku-5.5 ",
+            "  FAKE_KEY_OPENROUTER  ",
+            0,
+        )
+        .unwrap();
         assert_eq!(s.model, "anthropic/claude-haiku-5.5");
         assert_eq!(key.as_deref(), Some("FAKE_KEY_OPENROUTER"));
         assert_eq!(
-            validate("gemini", "", "").unwrap().1,
+            validate("gemini", "", "", 0).unwrap().1,
             None,
             "an empty key keeps the stored one"
         );
@@ -240,6 +271,7 @@ mod tests {
         let s = Settings {
             provider: "anthropic".into(),
             model: "claude-haiku-5-5".into(),
+            max_turns: 0,
         };
         save(Some(&path), &s).unwrap();
         assert_eq!(load(Some(&path)), s);
@@ -247,5 +279,19 @@ mod tests {
         std::fs::write(&path, r#"{"provider":"nope"}"#).unwrap();
         assert_eq!(load(Some(&path)).provider().id, "openrouter");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_turn_limit_reaches_the_brain_only_when_set_and_is_capped() {
+        let keys = MemKeys::default();
+        let mut s = Settings::default();
+        assert!(!s.brain_env(&keys).iter().any(|(k, _)| k == "FREEFALL_MAX_TURNS"));
+        s.max_turns = 25;
+        assert!(s.brain_env(&keys).contains(&("FREEFALL_MAX_TURNS".into(), "25".into())));
+        assert!(validate("openrouter", "", "", MAX_TURNS + 1).is_err());
+        assert_eq!(validate("openrouter", "", "", 12).unwrap().0.max_turns, 12);
+        // An older gui.json without the field keeps the default.
+        let old: Settings = serde_json::from_str(r#"{"provider":"gemini","model":""}"#).unwrap();
+        assert_eq!(old.max_turns, 0);
     }
 }

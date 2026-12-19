@@ -96,8 +96,13 @@ impl Controller {
             FromUi::Answer { id, text } => {
                 self.bridge.answer(id, text);
             }
-            FromUi::SaveSettings { provider, model, key } => {
-                let r = self.save(&provider, &model, &key);
+            FromUi::SaveSettings {
+                provider,
+                model,
+                key,
+                max_turns,
+            } => {
+                let r = self.save(&provider, &model, &key, max_turns);
                 self.bridge.send(ToUi::Saved {
                     ok: r.is_ok(),
                     error: r.err(),
@@ -131,11 +136,14 @@ impl Controller {
             model: s.model.clone(),
             providers: Settings::providers(self.keys.as_ref()),
             drive_notice: confirm::DRIVE_NOTICE.into(),
+            presets: crate::presets::presets(),
+            max_turns: s.max_turns,
+            max_turns_limit: settings::MAX_TURNS,
         }
     }
 
-    fn save(&self, provider: &str, model: &str, key: &str) -> Result<(), String> {
-        let (s, key) = settings::validate(provider, model, key)?;
+    fn save(&self, provider: &str, model: &str, key: &str, max_turns: u32) -> Result<(), String> {
+        let (s, key) = settings::validate(provider, model, key, max_turns)?;
         if let Some(key) = key {
             self.keys.set(s.provider().key_env, &key)?;
         }
@@ -159,11 +167,11 @@ impl Controller {
     }
 
     fn run_task(&self, text: &str, mode: &str, app: &str, drive_ok: bool) {
-        let a = match task::args(text, mode, app) {
+        let s = self.settings();
+        let a = match task::args(text, mode, app, s.max_turns) {
             Ok(a) => a,
             Err(e) => return self.fail(e),
         };
-        let s = self.settings();
         let p = s.provider();
         if self.keys.get(p.key_env).is_none() && std::env::var_os(p.key_env).is_none() {
             return self.fail(format!("Add your {} API key in Settings first.", p.label));
@@ -176,6 +184,7 @@ impl Controller {
         }
         (self.set_env)(s.brain_env(self.keys.as_ref()));
         self.bridge.send(ToUi::Busy { busy: true });
+        let max_turns = s.max_turns.min(settings::MAX_TURNS);
         let stop = StopHandle::new();
         if let Ok(mut s) = self.stop.lock() {
             *s = Some(stop.clone());
@@ -189,7 +198,12 @@ impl Controller {
         );
         std::thread::spawn(move || {
             // The live timeline: one card per step, as the task runs.
-            let mut tl = Timeline::new(timeline::default_max_turns(a.mode));
+            let max = if max_turns > 0 {
+                max_turns
+            } else {
+                timeline::default_max_turns(a.mode)
+            };
+            let mut tl = Timeline::new(max);
             let tb = b.clone();
             let ui = Ui {
                 consent: Gate::new(consent_path, false, bridge::consent_ask(b.clone()))
@@ -438,6 +452,45 @@ mod tests {
         );
         // After the task, Stop has nothing to stop.
         h.c.handle(r#"{"t":"stop"}"#);
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn a_saved_turn_limit_reaches_the_brain_the_counter_and_the_timeout() {
+        use freefall_client_core::activity::Step;
+        let run: RunFn = Arc::new(|a: &Args, mut ui: Ui, _out: &mut dyn FnMut(String)| {
+            assert_eq!(a.seconds, 600, "20 turns get 10 minutes");
+            let sink = ui.activity.as_mut().unwrap();
+            sink(&Activity::Batch {
+                steps: vec![Step {
+                    cmd_id: "c1".into(),
+                    line: "wait 10".into(),
+                    element: None,
+                }],
+            });
+            Ok(())
+        });
+        let h = harness("turns", run);
+        h.c.handle(
+            r#"{"t":"save_settings","provider":"openrouter","model":"","key":"FAKE_KEY_OPENROUTER","max_turns":20}"#,
+        );
+        h.c.handle(r#"{"t":"run","text":"long task","mode":"drive","drive_ok":true}"#);
+        assert!(matches!(wait_done(&h), ToUi::Done { ok: true, .. }));
+        assert!(
+            h.env
+                .lock()
+                .unwrap()
+                .contains(&("FREEFALL_MAX_TURNS".into(), "20".into()))
+        );
+        assert!(h.sent.lock().unwrap().contains(&ToUi::Progress { step: 1, max: 20 }));
+        h.c.handle(r#"{"t":"save_settings","provider":"openrouter","model":"","max_turns":99}"#);
+        assert!(
+            h.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|m| matches!(m, ToUi::Saved { ok: false, .. }))
+        );
         let _ = std::fs::remove_dir_all(&h.dir);
     }
 }
