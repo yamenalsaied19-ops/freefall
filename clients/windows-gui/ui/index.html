@@ -70,6 +70,10 @@
   .card.quiet .what { font-weight: 400; }
   .card .err { color: var(--danger); font-size: 12px; unicode-bidi: plaintext; }
   .notice { align-self: center; font-size: 12px; font-weight: 600; color: var(--warn); }
+  .tip { color: var(--accent, #4f8cff); }
+  .inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  body.listening #status { color: #e5484d; }
+  body.listening #status::before { content: "● "; }
   details.raw { align-self: stretch; font-size: 11px; color: var(--muted); }
   details.raw summary { cursor: pointer; }
   details.raw pre { margin: 4px 0 0; white-space: pre-wrap; word-break: break-word; font-family: Consolas, monospace; unicode-bidi: plaintext; max-height: 220px; overflow-y: auto; }
@@ -237,6 +241,7 @@
     <div class="field">
       <label for="prov" data-t="provider">Model service</label>
       <select id="prov"></select>
+      <small class="tip" data-t="gemini_tip"></small>
     </div>
     <div class="field">
       <span data-t="model">Model</span>
@@ -255,6 +260,25 @@
       <small><span id="hotkeyState"></span> <span data-t="hotkey_help">Ctrl, Alt or Win plus a key, e.g. Ctrl+Alt+Space.</span></small>
     </div>
     <label class="field check"><input type="checkbox" id="onTop"><span data-t="on_top">Keep Freefall above other windows</span></label>
+    <div class="field">
+      <span data-t="voice">Voice</span>
+      <div class="inline">
+        <label for="talkKey" data-t="talk_key">Hold to talk</label>
+        <select id="talkKey" dir="ltr"></select>
+      </div>
+      <small id="voiceNow"></small>
+      <label class="check"><input type="checkbox" id="voiceLocal"><span data-t="voice_local">Keep my voice on this computer</span></label>
+      <div class="inline"><button id="voiceDl" type="button" data-t="voice_dl">Download on-device speech</button> <small id="voiceState"></small></div>
+    </div>
+    <label class="field check"><input type="checkbox" id="sounds"><span data-t="sounds">Play soft sounds</span></label>
+    <div class="field inline">
+      <label for="cursorSpeed" data-t="cursor_speed">Drive cursor speed</label>
+      <select id="cursorSpeed">
+        <option value="relaxed" data-t="speed_relaxed">Relaxed</option>
+        <option value="normal" data-t="speed_normal">Normal</option>
+        <option value="fast" data-t="speed_fast">Fast</option>
+      </select>
+    </div>
     <div class="field">
       <span data-t="trust">Autonomy</span>
       <div class="presets" role="radiogroup">
@@ -331,7 +355,16 @@ const T = {
     hotkey: "Show/hide hotkey", hotkey_help: "Ctrl, Alt or Win plus a key, e.g. Ctrl+Alt+Space.",
     hotkey_ok: k => `${k} is active.`, hotkey_bad: k => `${k} is not active: another app may already use it. Pick another and save.`,
     hotkey_taken: (old, k) => `${old} is taken by another app, so Freefall's hotkey is ${k}. You can change it in Settings.`,
-    on_top: "Keep Freefall above other windows", pill_start: "Driving… Esc twice stops",
+    on_top: "Keep Freefall above other windows",
+    gemini_tip: "Recommended: Google Gemini. It understands Arabic, by voice too, and costs little. With a Gemini key, hold-to-talk uses it.",
+    voice: "Voice", talk_key: "Hold to talk:", voice_local: "Keep my voice on this computer (on-device speech only)",
+    voice_dl: "Download on-device speech (one time, about 800 MB)", sounds: "Play soft sounds (quiet during Focus Assist)",
+    cursor_speed: "Drive cursor speed:", speed_relaxed: "Relaxed", speed_normal: "Normal", speed_fast: "Fast",
+    voice_gemini: k => `Hold ${k}, speak, let go. Google Gemini transcribes it.`,
+    voice_on_device: k => `Hold ${k}, speak, let go. Transcribed on this computer.`,
+    vm_ready: "On-device speech is ready.", vm_missing: "Not downloaded. Without it, hold-to-talk needs a Gemini key.",
+    vm_dl: p => `Downloading… ${Math.round(p * 100)}%`, vm_failed: w => `Download failed: ${w}`, vm_unavailable: w => `Not available: ${w}`,
+    listening: "Listening… let go to send", pill_start: "Driving… Esc twice stops",
     "l_Starting engine": "Starting engine…", "l_Opening app": "Opening the app…",
     trust: "Autonomy", trust_careful: "Careful", trust_smart: "Smart Auto",
     trust_careful_help: "Asks before every step it is unsure about.",
@@ -391,7 +424,16 @@ const T = {
     hotkey: "اختصار الإظهار/الإخفاء", hotkey_help: "Ctrl أو Alt أو Win مع مفتاح، مثل Ctrl+Alt+Space.",
     hotkey_ok: k => `الاختصار ${k} يعمل.`, hotkey_bad: k => `الاختصار ${k} لا يعمل: ربما يستخدمه تطبيق آخر. اختر غيره واحفظ.`,
     hotkey_taken: (old, k) => `يستخدم تطبيق آخر ${old}، لذا اختصار Freefall هو ${k}. يمكنك تغييره من الإعدادات.`,
-    on_top: "إبقاء Freefall فوق النوافذ الأخرى", pill_start: "يتحكم الآن… اضغط Esc مرتين للإيقاف",
+    on_top: "إبقاء Freefall فوق النوافذ الأخرى",
+    gemini_tip: "ننصح بـ Google Gemini: يفهم العربية، بالصوت أيضًا، وتكلفته قليلة. مع مفتاح Gemini يستخدمه التحدث بالضغط.",
+    voice: "الصوت", talk_key: "اضغط مطولًا للتحدث:", voice_local: "إبقاء صوتي على هذا الحاسوب (تفريغ محلي فقط)",
+    voice_dl: "تنزيل التعرف على الكلام محليًا (مرة واحدة، نحو 800 ميغابايت)", sounds: "تشغيل أصوات خفيفة (صامتة أثناء التركيز)",
+    cursor_speed: "سرعة المؤشر في القيادة:", speed_relaxed: "هادئة", speed_normal: "عادية", speed_fast: "سريعة",
+    voice_gemini: k => `اضغط ${k} مطولًا وتكلم ثم اترك. يفرّغ Google Gemini الكلام.`,
+    voice_on_device: k => `اضغط ${k} مطولًا وتكلم ثم اترك. يُفرَّغ الكلام على هذا الحاسوب.`,
+    vm_ready: "التعرف المحلي على الكلام جاهز.", vm_missing: "غير منزّل. بدونه يحتاج التحدث بالضغط إلى مفتاح Gemini.",
+    vm_dl: p => `جارٍ التنزيل… ${Math.round(p * 100)}%`, vm_failed: w => `تعذر التنزيل: ${w}`, vm_unavailable: w => `غير متاح: ${w}`,
+    listening: "أستمع… اترك المفتاح للإرسال", pill_start: "يتحكم الآن… اضغط Esc مرتين للإيقاف",
     "l_Starting engine": "جاري تشغيل المحرك…", "l_Opening app": "جاري فتح التطبيق…",
     trust: "الاستقلالية", trust_careful: "حذر", trust_smart: "تلقائي ذكي",
     trust_careful_help: "يسألك قبل كل خطوة غير متأكد منها.",
@@ -550,15 +592,19 @@ $("stopBtn").onclick = () => post({ t: "stop" });
 $("pillStop").onclick = () => post({ t: "stop" });
 
 function send(driveOk) {
-  const text = $("text").value.trim();
-  if (!text || state.busy) return;
+  // A push to talk: the app holds the recording; the brain says what it heard.
+  const spoken = !!state.spoken;
+  const text = spoken ? "" : $("text").value.trim();
+  if ((!text && !spoken) || state.busy) { if (spoken) dropSpeech(); return; }
   const m = mode(), app = m === "app" ? chosenApp() : "";
-  if (m === "app" && !app) { add("error", t("need_app")); $("appSel").focus(); return; }
-  if (m === "drive" && !driveOk) { openDrive(); return; }
-  add("me", text);
-  $("text").value = ""; grow();
-  post({ t: "run", text, mode: m, app, drive_ok: !!driveOk });
+  if (m === "app" && !app) { if (spoken) { dropSpeech(); post({ t: "show" }); } add("error", t("need_app")); $("appSel").focus(); return; }
+  // Drive asks first, for a spoken request too: the window comes up for it.
+  if (m === "drive" && !driveOk) { if (spoken) post({ t: "show" }); openDrive(); return; }
+  state.spoken = false;
+  if (!spoken) { add("me", text); $("text").value = ""; grow(); }
+  post({ t: "run", text, mode: m, app, drive_ok: !!driveOk, spoken });
 }
+function dropSpeech() { state.spoken = false; post({ t: "drop_speech" }); }
 
 // ---- Drive dialog
 function openDrive() {
@@ -567,7 +613,7 @@ function openDrive() {
   $("driveOv").classList.add("show");
   $("driveNo").focus();
 }
-$("driveNo").onclick = () => $("driveOv").classList.remove("show");
+$("driveNo").onclick = () => { $("driveOv").classList.remove("show"); if (state.spoken) dropSpeech(); };
 $("driveYes").onclick = () => { $("driveOv").classList.remove("show"); send(true); };
 
 // ---- Questions from a run: one at a time, denied by default
@@ -625,6 +671,11 @@ function fillSettings() {
   $("turns").value = state.maxTurns || 0;
   $("turns").max = state.maxTurnsLimit || 30;
   $("hotkey").value = state.hotkey; $("onTop").checked = state.onTop;
+  $("talkKey").replaceChildren(...(state.talkKeys && state.talkKeys.length ? state.talkKeys : ["Right Ctrl"]).map(k => { const o = document.createElement("option"); o.value = o.textContent = k; return o; }));
+  $("talkKey").value = state.talkKey || "Right Ctrl";
+  $("voiceLocal").checked = !!state.voiceLocal; $("sounds").checked = state.sounds !== false;
+  $("cursorSpeed").value = state.cursorSpeed || "normal";
+  renderVoice();
   document.querySelectorAll("input[name=trust]").forEach(r => r.checked = r.value === (state.trust || "careful"));
   $("trustApps").value = (state.trustedApps || []).join(", ");
   $("sendSites").value = (state.sendSites || []).join(", ");
@@ -680,14 +731,28 @@ function showModel() {
   $("modelNote").textContent = custom ? t("custom_help") : "";
 }
 $("prov").onchange = () => { renderPresets(""); renderKeyState(); };
-$("settingsBtn").onclick = () => { fillSettings(); $("setNote").textContent = ""; $("key").value = ""; $("setOv").classList.add("show"); $("key").focus(); };
+$("settingsBtn").onclick = () => { post({ t: "speech_model" }); fillSettings(); $("setNote").textContent = ""; $("key").value = ""; $("setOv").classList.add("show"); $("key").focus(); };
 $("setClose").onclick = () => $("setOv").classList.remove("show");
 $("setSave").onclick = () => post({ t: "save_settings", provider: $("prov").value, model: chosenModel(), key: $("key").value,
   max_turns: Math.max(0, Math.min(state.maxTurnsLimit || 30, parseInt($("turns").value || "0", 10) || 0)),
   hotkey: $("hotkey").value.trim(), always_on_top: $("onTop").checked,
   trust: (document.querySelector("input[name=trust]:checked") || {}).value || "careful",
   trusted_apps: $("trustApps").value.split(/[,،\s]+/).filter(Boolean),
-  send_sites: $("sendSites").value.split(/[,،\s]+/).filter(Boolean) });
+  send_sites: $("sendSites").value.split(/[,،\s]+/).filter(Boolean),
+  talk_key: $("talkKey").value, voice_local: $("voiceLocal").checked, sounds: $("sounds").checked,
+  cursor_speed: $("cursorSpeed").value });
+$("voiceDl").onclick = () => { $("voiceDl").disabled = true; post({ t: "speech_model", install: true }); };
+// Which speech-to-text hold-to-talk uses, and the on-device model's state.
+function renderVoice() {
+  const k = state.talkKey || "Right Ctrl";
+  $("voiceNow").textContent = state.voice === "gemini" ? t("voice_gemini")(k) : t("voice_on_device")(k);
+  const vm = state.vm || { state: "unknown" }, s = $("voiceState");
+  s.textContent = vm.state === "ready" ? t("vm_ready") : vm.state === "missing" ? t("vm_missing")
+    : vm.state === "downloading" ? t("vm_dl")(vm.progress || 0) : vm.state === "failed" ? t("vm_failed")(vm.why || "")
+    : vm.state === "unavailable" ? t("vm_unavailable")(vm.why || "") : "";
+  $("voiceDl").style.display = vm.state === "ready" || vm.state === "unavailable" ? "none" : "";
+  $("voiceDl").disabled = vm.state === "downloading";
+}
 $("forget").onclick = () => post({ t: "forget_key", provider: $("prov").value });
 
 // ---- Messages from the app
@@ -697,6 +762,8 @@ window.ff = function (m) {
       state.providers = m.providers; state.provider = m.provider; state.model = m.model; state.driveNotice = m.drive_notice;
       state.presets = m.presets || []; state.maxTurns = m.max_turns; state.maxTurnsLimit = m.max_turns_limit;
       state.hotkey = m.hotkey || ""; state.onTop = !!m.always_on_top;
+      state.talkKey = m.talk_key || ""; state.talkKeys = m.talk_keys || []; state.voiceLocal = !!m.voice_local;
+      state.voice = m.voice || "local"; state.sounds = m.sounds !== false; state.cursorSpeed = m.cursor_speed || "normal";
       state.trust = m.trust || "careful"; state.trustedApps = m.trusted_apps || []; state.sendSites = m.send_sites || []; state.aiSites = m.ai_sites || [];
       if ($("setOv").classList.contains("show")) {
         const v = $("prov").value; fillSettings(); $("prov").value = v;
@@ -736,6 +803,13 @@ window.ff = function (m) {
       if (m.taken) push(el("div", "notice", t("hotkey_taken")(m.taken, m.combo)));
       break;
     case "notice": notice(m.kind); break;
+    case "listening":
+      document.body.classList.toggle("listening", !!m.on);
+      $("status").textContent = $("pillStatus").textContent = m.on ? t("listening") : "";
+      break;
+    case "spoken": state.spoken = true; send(false); break;
+    case "heard": add("me", m.text); break;
+    case "speech_model": state.vm = m; renderVoice(); break;
     case "apps": apps = m.apps || []; renderApps(); break;
     case "launched":
       if (m.ok) {

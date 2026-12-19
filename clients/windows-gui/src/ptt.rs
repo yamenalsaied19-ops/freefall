@@ -64,6 +64,14 @@ pub struct Hold {
 }
 
 impl Hold {
+    /// For a `static`.
+    pub const fn new_const() -> Hold {
+        Hold {
+            down_at: None,
+            spoiled: false,
+        }
+    }
+
     /// A key went down. `ours`: Freefall typed it (tagged SendInput).
     pub fn key_down(&mut self, vk: u32, talk: u32, ours: bool, now: u64) -> Act {
         if ours {

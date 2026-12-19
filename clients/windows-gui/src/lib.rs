@@ -24,13 +24,18 @@ pub mod task;
 pub mod tidy;
 pub mod timeline;
 pub mod trust;
+pub mod voice;
 
 #[cfg(windows)]
 pub mod app;
 #[cfg(windows)]
 pub mod keys;
 #[cfg(windows)]
+pub mod mic;
+#[cfg(windows)]
 pub mod ring;
+#[cfg(windows)]
+pub mod talk;
 
 /// The chat page.
 pub const INDEX_HTML: &str = include_str!("../ui/index.html");

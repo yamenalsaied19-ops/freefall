@@ -209,6 +209,8 @@ pub struct Timeline {
     brain_counts: bool,
     /// The field last clicked or focused was named like a password field.
     secret_focus: bool,
+    /// A push to talk: the first task title is what the brain heard.
+    awaiting_words: bool,
 }
 
 impl Timeline {
@@ -218,7 +220,13 @@ impl Timeline {
             step: 0,
             max: max_turns,
             secret_focus: false,
+            awaiting_words: false,
         }
+    }
+
+    /// This task was spoken: say what the brain heard once it starts.
+    pub fn await_words(&mut self) {
+        self.awaiting_words = true;
     }
 
     /// What the page gets for one activity.
@@ -302,6 +310,10 @@ impl Timeline {
                 role: role.clone(),
                 model: model.clone(),
             }],
+            Activity::Task { title, .. } if self.awaiting_words && !title.trim().is_empty() => {
+                self.awaiting_words = false;
+                vec![ToUi::Heard { text: title.clone() }]
+            }
             Activity::Question { .. } | Activity::Answered { .. } | Activity::Task { .. } => Vec::new(),
         }
     }
@@ -322,6 +334,28 @@ mod tests {
                 name: Some(name.into()),
             }),
         }
+    }
+
+    #[test]
+    fn a_spoken_task_says_what_was_heard_once() {
+        let mut t = Timeline::new(10);
+        let task = |title: &str| Activity::Task {
+            state: "running".into(),
+            title: title.into(),
+        };
+        assert!(
+            t.on(&task("فتح كروم")).is_empty(),
+            "typed: the user's words are already shown"
+        );
+        t.await_words();
+        assert!(t.on(&task("  ")).is_empty());
+        assert_eq!(
+            t.on(&task("افتح كروم")),
+            vec![ToUi::Heard {
+                text: "افتح كروم".into()
+            }]
+        );
+        assert!(t.on(&task("افتح كروم")).is_empty(), "once");
     }
 
     #[test]

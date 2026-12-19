@@ -18,6 +18,9 @@ use crate::activity::{
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
+
+/// Samples per audio frame of a push to talk: 100 ms at 24 kHz.
+pub const SPEECH_CHUNK: usize = 2400;
 use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
@@ -484,6 +487,18 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// A push to talk: the recording (PCM16, 24 kHz, mono) as audio media
+    /// frames of 100 ms, then input.audio.end. The brain transcribes it and
+    /// starts the task itself, as if the words had been typed.
+    pub fn send_speech(&mut self, pcm: &[i16]) -> Result<(), String> {
+        for (seq, chunk) in pcm.chunks(SPEECH_CHUNK).enumerate() {
+            let bytes: Vec<u8> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
+            self.t
+                .send_binary(media::encode(MediaKind::AudioIn, self.now(), seq as u32, &bytes))?;
+        }
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's

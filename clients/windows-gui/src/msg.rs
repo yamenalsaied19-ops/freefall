@@ -21,6 +21,18 @@ pub enum FromUi {
         app: String,
         #[serde(default)]
         drive_ok: bool,
+        /// Send the push to talk the app holds instead of `text`.
+        #[serde(default)]
+        spoken: bool,
+    },
+    /// Throw away the push to talk the app holds (the Drive dialog said no).
+    DropSpeech,
+    /// Bring the window up (a spoken Drive task needs the Drive dialog).
+    Show,
+    /// Check (false) or download (true) the on-device speech model.
+    SpeechModel {
+        #[serde(default)]
+        install: bool,
     },
     /// The user's answer to an open question.
     Answer { id: u64, text: String },
@@ -51,6 +63,8 @@ pub enum FromUi {
         sounds: Option<bool>,
         #[serde(default)]
         talk_key: Option<String>,
+        #[serde(default)]
+        voice_local: Option<bool>,
     },
     /// Remove the stored key of `provider`.
     ForgetKey { provider: String },
@@ -106,6 +120,9 @@ pub enum ToUi {
         talk_key: String,
         /// The talk-key choices, in order.
         talk_keys: Vec<String>,
+        voice_local: bool,
+        /// What push to talk uses now: "gemini" or "local".
+        voice: String,
     },
     /// A line of the run. `kind`: say (the agent's reply), error, or raw
     /// (the end-of-run lines, shown only in the raw log).
@@ -203,6 +220,18 @@ pub enum ToUi {
         /// The default was taken, so this is a fallback: tell the user once.
         taken: Option<String>,
     },
+    /// Hold-to-talk is recording (true) or stopped (false).
+    Listening {
+        on: bool,
+    },
+    /// A push to talk is ready: send it like a typed request, with `spoken`.
+    Spoken,
+    /// What the brain heard in a push to talk (the user's words).
+    Heard {
+        text: String,
+    },
+    /// The on-device speech model's state.
+    SpeechModel(crate::voice::State),
     Done {
         ok: bool,
         /// One short line (English); the page prefers its own words for `code`.
@@ -244,7 +273,8 @@ mod tests {
                 text: "افتح المفكرة".into(),
                 mode: "app".into(),
                 app: "notepad".into(),
-                drive_ok: false
+                drive_ok: false,
+                spoken: false
             }
         );
         assert_eq!(

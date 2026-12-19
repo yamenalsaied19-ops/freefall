@@ -85,6 +85,18 @@ pub fn command(python: &Path, addr: SocketAddr, token: &str) -> Command {
     cmd
 }
 
+/// A one-off brain command (`freefall speech-model status`, ...): the
+/// same isolated Python as the brain, no console window, output piped.
+pub fn tool(python: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(python);
+    cmd.args(["-I", "-B", "-m", "freefall.cli"]).args(args);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    no_window(&mut cmd);
+    cmd
+}
+
 /// The brain runs with no console window: from the app (a windowed
 /// program) a console would pop up, and closing it would kill the brain.
 /// Its output is piped to the client anyway.

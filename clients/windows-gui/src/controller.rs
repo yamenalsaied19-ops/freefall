@@ -33,6 +33,9 @@ pub type LaunchFn = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 pub type PillFn = Arc<dyn Fn() -> BeforeInput + Send + Sync>;
 /// Makes the aim ring's sink on the task's thread (Drive and In one app).
 pub type AimFn = Arc<dyn Fn() -> AimSink + Send + Sync>;
+/// Runs the brain's `speech-model <action> whisper:turbo`, handing each
+/// output line to the callback.
+pub type SpeechToolFn = Arc<dyn Fn(&str, &mut dyn FnMut(&str)) -> Result<(), String> + Send + Sync>;
 
 /// The OS hooks the controller uses, passed in so it stays testable.
 pub struct Os {
@@ -47,6 +50,8 @@ pub struct Os {
     /// Where a question's keys go (for trust); None: unknown, so only
     /// settings that need no app or site can apply.
     pub here: Option<crate::trust::WhereFn>,
+    /// The on-device speech model's status and download; None: unavailable.
+    pub speech_tool: Option<SpeechToolFn>,
 }
 
 /// Window preferences the app applies (at start and after a save).
@@ -64,6 +69,7 @@ pub struct Prefs {
 pub enum Effect {
     None,
     Hide,
+    Show,
     /// Settings were saved: apply always-on-top and the hotkey.
     Prefs(Prefs),
 }
@@ -85,7 +91,21 @@ pub struct Controller {
     here: Option<crate::trust::WhereFn>,
     /// How long an app opened for "In one app" may take to show a window.
     open_wait: std::time::Duration,
+    /// A push to talk waiting for the page to send it (after the Drive
+    /// dialog, in Drive), with when it was recorded.
+    speech: Arc<Mutex<Option<HeldSpeech>>>,
+    speech_tool: Option<SpeechToolFn>,
+    /// A speech-model download is running (one at a time).
+    downloading: Arc<AtomicBool>,
 }
+
+/// A push to talk and when it was recorded.
+type HeldSpeech = (Vec<i16>, std::time::Instant);
+
+/// A recording older than this is not sent: the user has moved on.
+pub const SPEECH_KEEP: std::time::Duration = std::time::Duration::from_secs(120);
+/// The title a spoken task has until the brain says what it heard.
+pub const SPOKEN: &str = "(spoken)";
 
 /// The status label while an app opens (the page says it in its language).
 pub const OPENING: &str = "Opening app";
@@ -141,7 +161,62 @@ impl Controller {
             aim: os.aim,
             here: os.here,
             open_wait: task::OPEN_WAIT,
+            speech: Arc::new(Mutex::new(None)),
+            speech_tool: os.speech_tool,
+            downloading: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Check or download the on-device speech model; the page gets
+    /// `speech_model` messages as it goes.
+    fn speech_model(&self, install: bool) {
+        let b = self.bridge.clone();
+        let Some(tool) = self.speech_tool.clone() else {
+            b.send(ToUi::SpeechModel(crate::voice::State::Unavailable {
+                why: "on-device speech is not available in this build".into(),
+            }));
+            return;
+        };
+        if install && self.downloading.swap(true, Ordering::SeqCst) {
+            return; // already downloading: its progress keeps coming
+        }
+        let downloading = self.downloading.clone();
+        std::thread::spawn(move || {
+            let mut last = None;
+            let action = if install { "install" } else { "status" };
+            let r = tool(action, &mut |line| {
+                let s = if install {
+                    crate::voice::install_line(line)
+                } else {
+                    crate::voice::status_line(line)
+                };
+                if let Some(s) = s {
+                    last = Some(s.clone());
+                    b.send(ToUi::SpeechModel(s));
+                }
+            });
+            if install {
+                downloading.store(false, Ordering::SeqCst);
+            }
+            match (r, last) {
+                (Err(why), _) => b.send(ToUi::SpeechModel(crate::voice::State::Failed { why })),
+                (Ok(()), None) => b.send(ToUi::SpeechModel(crate::voice::State::Unknown)),
+                _ => {}
+            }
+        });
+    }
+
+    /// Keep a push to talk until the page sends it (`Run` with `spoken`)
+    /// or drops it. A newer recording replaces an older one.
+    pub fn hold_speech(&self, pcm: Vec<i16>) {
+        if let Ok(mut s) = self.speech.lock() {
+            *s = Some((pcm, std::time::Instant::now()));
+        }
+    }
+
+    fn take_speech(&self) -> Option<Vec<i16>> {
+        let held = self.speech.lock().ok()?.take()?;
+        (held.1.elapsed() < SPEECH_KEEP).then_some(held.0)
     }
 
     /// The real app's paths: settings in %APPDATA%, consent where the
@@ -172,7 +247,22 @@ impl Controller {
                 mode,
                 app,
                 drive_ok,
-            } => self.run_task(&text, &mode, &app, drive_ok),
+                spoken,
+            } => {
+                if spoken {
+                    match self.take_speech() {
+                        Some(pcm) => self.run_task(SPOKEN, &mode, &app, drive_ok, Some(pcm)),
+                        None => self.fail("That recording is gone. Hold the talk key and say it again.".into()),
+                    }
+                } else {
+                    self.run_task(&text, &mode, &app, drive_ok, None);
+                }
+            }
+            FromUi::DropSpeech => {
+                self.take_speech();
+            }
+            FromUi::Show => return Effect::Show,
+            FromUi::SpeechModel { install } => self.speech_model(install),
             FromUi::Answer { id, text } => {
                 self.bridge.answer(id, text);
             }
@@ -189,6 +279,7 @@ impl Controller {
                 cursor_speed,
                 sounds,
                 talk_key,
+                voice_local,
             } => {
                 // The trust lists and talk key are checked first: a bad
                 // entry saves nothing.
@@ -212,6 +303,9 @@ impl Controller {
                     }
                     if let Some(k) = talk_key {
                         s.talk_key = k.trim().to_string();
+                    }
+                    if let Some(v) = voice_local {
+                        s.voice_local = v;
                     }
                     settings::save(self.settings_path.as_deref(), &s)
                 });
@@ -288,6 +382,12 @@ impl Controller {
             sounds: s.sounds,
             talk_key: s.talk_key.clone(),
             talk_keys: crate::ptt::KEYS.iter().map(|(k, _)| k.to_string()).collect(),
+            voice_local: s.voice_local,
+            voice: if s.stt(self.keys.as_ref()).0 == settings::GEMINI_STT {
+                "gemini".into()
+            } else {
+                "local".into()
+            },
         }
     }
 
@@ -320,7 +420,7 @@ impl Controller {
         finish(&self.bridge, Err(why));
     }
 
-    fn run_task(&self, text: &str, mode: &str, app: &str, drive_ok: bool) {
+    fn run_task(&self, text: &str, mode: &str, app: &str, drive_ok: bool, speech: Option<Vec<i16>>) {
         let s = self.settings();
         let a = match task::args(text, mode, app, s.max_turns) {
             Ok(a) => a,
@@ -338,6 +438,7 @@ impl Controller {
         }
         (self.set_env)(s.brain_env(self.keys.as_ref()));
         let drive = a.mode == Mode::Drive;
+        let spoken = speech.is_some();
         self.bridge.send(ToUi::Busy { busy: true, drive });
         let pill = if drive { self.pill.clone() } else { None };
         // Plan only never acts, so it never aims.
@@ -389,6 +490,9 @@ impl Controller {
                 timeline::default_max_turns(a.mode)
             };
             let mut tl = Timeline::new(max);
+            if spoken {
+                tl.await_words();
+            }
             let tb = b.clone();
             let ui = Ui {
                 consent: Gate::new(consent_path, false, bridge::consent_ask(b.clone()))
@@ -406,6 +510,7 @@ impl Controller {
                 before_input: pill.map(|make| make()),
                 aim: aim.map(|make| make()),
                 glide_ms: s.glide_ms(),
+                speech,
             };
             // The end-of-run lines (ids, results, released keys) go to the raw log.
             let lb = b.clone();
@@ -469,6 +574,7 @@ mod tests {
                 pill: None,
                 aim: None,
                 here: None,
+                speech_tool: None,
                 run,
                 set_env: Arc::new(move |v| *e.lock().unwrap() = v),
                 apps: Arc::new(|| {

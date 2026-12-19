@@ -101,6 +101,8 @@ pub struct Ui {
     pub aim: Option<AimSink>,
     /// Drive's gliding cursor in ms (0: off).
     pub glide_ms: u64,
+    /// A push to talk to send instead of the text (PCM16, 24 kHz, mono).
+    pub speech: Option<Vec<i16>>,
 }
 
 impl Ui {
@@ -118,6 +120,7 @@ impl Ui {
             before_input: None,
             aim: None,
             glide_ms: 0,
+            speech: None,
         }
     }
 }
@@ -211,6 +214,7 @@ fn real(a: &Args, owner_token: Option<String>, ui: Ui, output: impl FnMut(String
         before_input: ui.before_input,
         aim: ui.aim,
         glide_ms: ui.glide_ms,
+        speech: ui.speech,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -229,6 +233,7 @@ fn real(_: &Args, owner_token: Option<String>, ui: Ui, _: impl FnMut(String)) ->
         before_input: ui.before_input,
         aim: ui.aim,
         glide_ms: ui.glide_ms,
+        speech: ui.speech,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -283,6 +288,7 @@ mod tests {
                     before_input: None,
                     aim: None,
                     glide_ms: 0,
+                    speech: None,
                 },
                 |_| {}
             )

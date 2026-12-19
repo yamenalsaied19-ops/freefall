@@ -81,6 +81,7 @@ mod tests {
             before_input: None,
             aim: None,
             glide_ms: 0,
+            speech: None,
         }
     }
 

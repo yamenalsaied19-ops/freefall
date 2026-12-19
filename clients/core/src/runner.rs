@@ -93,6 +93,9 @@ const TASK_TIMEOUT: &str = "timed out before the task ended";
 /// Brain errors that refuse the request itself: the model has no key, or a
 /// scripted demo model was asked to act outside dry-run.
 const REFUSED_REQUEST: [&str; 2] = ["missing_key", "dry_run_only"];
+/// The brain could not turn a push to talk into a task (no speech heard,
+/// no speech key, still transcribing the last one): no task will start.
+const REFUSED_SPEECH: [&str; 3] = ["audio", "audio_empty", "audio_busy"];
 /// What a run without `--text` prints: it captured nothing.
 pub const NO_SCREEN_SENT: &str = "connected, no screen sent (no --text: connection check only)";
 /// Printed for a brain this launch did not start: it holds no token we
@@ -185,6 +188,9 @@ pub struct RunHooks {
     pub aim: Option<AimSink>,
     /// Drive's gliding cursor in ms (0: off, the terminal's default).
     pub glide_ms: u64,
+    /// A push to talk to send instead of `--text` (PCM16, 24 kHz, mono).
+    /// The brain transcribes it; the task's title is what it heard.
+    pub speech: Option<Vec<i16>>,
 }
 
 impl RunHooks {
@@ -203,6 +209,7 @@ impl RunHooks {
             before_input: None,
             aim: None,
             glide_ms: 0,
+            speech: None,
         }
     }
 }
@@ -316,9 +323,13 @@ pub fn run_with_output(
         // no trace: the run exited 0 with nothing on screen (#793).
         output("first capture sent no frame".into());
     }
-    c.send_text(text)?;
+    let spoken = hooks.speech.is_some();
+    match hooks.speech.take() {
+        Some(pcm) => c.send_speech(&pcm)?,
+        None => c.send_text(text)?,
+    }
     let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), spoken, || start.elapsed());
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -380,6 +391,7 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
+    spoken: bool,
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
@@ -408,6 +420,9 @@ fn wait_for_task<T: Transport>(
             // will ever end, so stop now with its words instead of waiting
             // out --seconds and saying "timed out".
             Some(BrainEvent::Error(e)) if REFUSED_REQUEST.contains(&e.code.as_str()) => return Err(e.message),
+            Some(BrainEvent::Error(e)) if spoken && REFUSED_SPEECH.contains(&e.code.as_str()) => {
+                return Err(e.message);
+            }
             _ => {}
         }
         // A read can cross both the refresh interval and the task timeout.
@@ -756,9 +771,58 @@ mod tests {
             // loop waits out the whole budget and says "timed out".
             let budget = Duration::from_secs(30);
             let mut clock = [0, 0, 0, 0].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, false, || clock.next().unwrap_or(budget));
             assert_eq!(outcome, Err(message.to_string()), "{client} {code}");
         }
+    }
+
+    #[test]
+    fn a_push_to_talk_goes_as_audio_frames_then_audio_end_and_a_failed_one_ends_the_run() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::{Incoming, mem_pair};
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let mut c = Client::new(
+            ClientConfig::new("freefall-windows/0.2"),
+            transport,
+            fakes::backends(None).0,
+        );
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        // Drain what the client sent at start (session.create and the like).
+        while let Ok(Some(Incoming::Text(_))) = brain.recv(Duration::from_millis(20)) {}
+
+        let pcm: Vec<i16> = (0..5000).map(|i| (i % 300) as i16).collect();
+        c.send_speech(&pcm).unwrap();
+        let mut sizes = Vec::new();
+        let mut end = false;
+        while let Ok(Some(m)) = brain.recv(Duration::from_millis(50)) {
+            match m {
+                Incoming::Binary(b) => {
+                    assert_eq!(b[0], crate::media::MediaKind::AudioIn as u8);
+                    sizes.push((b.len() - crate::media::HEADER_BYTES) / 2);
+                }
+                Incoming::Text(t) if t.contains("\"input.audio.end\"") => {
+                    assert_eq!(sizes.iter().sum::<usize>(), 5000, "every sample before the end");
+                    end = true;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(sizes, [2400, 2400, 200], "100 ms frames");
+        assert!(end);
+
+        // "No speech heard": no task will start, so the run ends now.
+        let error = json!({"code": "audio", "message": "No speech heard"});
+        brain.send_text(encode(ev::ERROR, Some("s_1"), 1.0, 2, &error)).unwrap();
+        let budget = Duration::from_secs(30);
+        let mut clock = [0, 0, 0, 0].into_iter().map(Duration::from_secs);
+        let outcome = wait_for_task(&mut c, budget, true, || clock.next().unwrap_or(budget));
+        assert_eq!(outcome, Err("No speech heard".to_string()));
     }
 
     #[test]
@@ -792,7 +856,7 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, false, || clock.next().unwrap_or(budget));
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);

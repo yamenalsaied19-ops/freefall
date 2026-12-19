@@ -275,6 +275,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
         before_input: None,
         aim: None,
         glide_ms: 0,
+        speech: None,
         user_events: Box::new(move || {
             polls += 1;
             if polls == 2 { vec![esc(1.0), esc(1.3)] } else { vec![] }

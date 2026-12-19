@@ -44,7 +44,7 @@ use crate::startup;
 use freefall_windows::brain::Keeper;
 
 enum Ev {
-    Ui(ToUi),
+    Ui(Box<ToUi>),
     Tray(TrayIconEvent),
     Menu(MenuEvent),
     Hide,
@@ -58,6 +58,10 @@ enum Ev {
     Aim(freefall_client_core::activity::Aiming),
     /// Draw the ring shown as this generation, this many ms in.
     AimFrame(u64, u32),
+    /// Bring the window up and give it the keyboard.
+    Show,
+    /// The talk key: start, cancel or send a push to talk.
+    Talk(crate::ptt::Act),
 }
 
 /// How long Drive waits for the pill to move out of the way.
@@ -214,12 +218,12 @@ impl HotkeyThread {
                         }
                     }
                     let (i, combo, ok, error) = result.unwrap_or((0, hotkey::DEFAULT, false, None));
-                    send(Ev::Ui(ToUi::Hotkey {
+                    send(Ev::Ui(Box::new(ToUi::Hotkey {
                         combo: combo.into(),
                         ok,
                         error,
                         taken: (ok && i > 0).then(|| tries[0].to_string()),
-                    }));
+                    })));
                 };
                 register(&shared.lock().map(|c| c.clone()).unwrap_or_default());
                 // SAFETY: a plain message loop on this thread's queue.
@@ -345,7 +349,7 @@ pub fn run() -> ! {
 
     let to_ui = {
         let send = send.clone();
-        Arc::new(move |m: ToUi| send(Ev::Ui(m)))
+        Arc::new(move |m: ToUi| send(Ev::Ui(Box::new(m))))
     };
     let bridge = Bridge::new(to_ui);
     // The engine (brain): started on the first task, kept for the next
@@ -426,6 +430,22 @@ pub fn run() -> ! {
         settings_path,
         consent_path,
         Os {
+            speech_tool: Some(Arc::new(|action: &str, line: &mut dyn FnMut(&str)| {
+                use std::io::BufRead;
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                let python = freefall_windows::brain::find_python(&exe)
+                    .ok_or("the brain's Python is not installed with this Freefall")?;
+                let mut child = freefall_windows::brain::tool(&python, &["speech-model", action, crate::voice::MODEL])
+                    .spawn()
+                    .map_err(|e| format!("speech model: {e}"))?;
+                if let Some(out) = child.stdout.take() {
+                    for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                        line(&l);
+                    }
+                }
+                child.wait().map_err(|e| e.to_string())?;
+                Ok(())
+            })),
             run,
             set_env,
             apps,
@@ -460,11 +480,12 @@ pub fn run() -> ! {
                     let ready = matches!(msg::parse(req.body()), Ok(FromUi::Ready));
                     match controller.handle(req.body()) {
                         Effect::Hide => send(Ev::Hide),
+                        Effect::Show => send(Ev::Show),
                         Effect::Prefs(p) => send(Ev::Prefs(p)),
                         Effect::None => {}
                     }
                     if ready && let Some(m) = hotkey_status.lock().ok().and_then(|s| s.clone()) {
-                        send(Ev::Ui(m));
+                        send(Ev::Ui(Box::new(m)));
                     }
                 }
             })
@@ -499,6 +520,15 @@ pub fn run() -> ! {
     let hotkeys = HotkeyThread::start(prefs.hotkey.clone(), send.clone());
     let mut ring = Ring::new();
     let mut sounds_on = prefs.sounds;
+    let mut busy = false;
+    let mut recording: Option<crate::mic::Recording> = None;
+    let talk_vk = |name: &str| crate::ptt::parse(name).unwrap_or(0xA3);
+    {
+        let send = send.clone();
+        if let Err(e) = crate::talk::start(talk_vk(&prefs.talk_key), move |a| send(Ev::Talk(a))) {
+            eprintln!("{e}");
+        }
+    }
     let chime = move |on: bool, s: crate::sounds::Sound| {
         if on {
             crate::sounds::play(s);
@@ -536,10 +566,13 @@ pub fn run() -> ! {
                 });
             }
             Event::UserEvent(Ev::Ui(m)) => {
+                let m = *m;
                 let _ = webview.evaluate_script(&msg::script(&m));
                 match m {
                     // Left out of captures while a task runs; the pill in Drive.
-                    ToUi::Busy { busy, drive } => {
+                    ToUi::Busy { busy: b, drive } => {
+                        busy = b;
+                        let busy = b;
                         exclude_from_capture(&window, busy);
                         if !busy && let Some(r) = ring.as_mut() {
                             r.hide(None);
@@ -588,6 +621,58 @@ pub fn run() -> ! {
                 }
             }
             Event::UserEvent(Ev::Hide) => window.set_visible(false),
+            Event::UserEvent(Ev::Show) => {
+                window.set_visible(true);
+                window.set_minimized(false);
+                window.set_focus();
+            }
+            // Hold-to-talk. Not while a task runs: one task at a time, and
+            // Esc twice (not a voice) stops a running one.
+            Event::UserEvent(Ev::Talk(act)) => {
+                use crate::ptt::Act;
+                let say = |on: bool| {
+                    let _ = webview.evaluate_script(&msg::script(&ToUi::Listening { on }));
+                };
+                match act {
+                    Act::Start if !busy && recording.is_none() => {
+                        recording = Some(crate::mic::start());
+                        chime(sounds_on, crate::sounds::Sound::Listening);
+                        say(true);
+                        // The cap: a hold that never ends sends after 60 s.
+                        std::thread::spawn(|| {
+                            std::thread::sleep(crate::talk::max_hold());
+                            crate::talk::time_up();
+                        });
+                    }
+                    Act::Cancel => {
+                        if let Some(r) = recording.take() {
+                            r.cancel();
+                            say(false);
+                        }
+                    }
+                    Act::Send => {
+                        if let Some(r) = recording.take() {
+                            say(false);
+                            match r.finish() {
+                                Ok(pcm) if pcm.len() >= crate::mic::RATE as usize / 4 => {
+                                    chime(sounds_on, crate::sounds::Sound::Heard);
+                                    controller.hold_speech(pcm);
+                                    let _ = webview.evaluate_script(&msg::script(&ToUi::Spoken));
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    let _ = webview.evaluate_script(&msg::script(&ToUi::Line {
+                                        kind: "error".into(),
+                                        text: e,
+                                    }));
+                                    window.set_visible(true);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             Event::UserEvent(Ev::Aim(a)) => {
                 if let Some(generation) = ring.as_mut().and_then(|r| r.show(&a)) {
                     // Frames for the spring, then the fade: about 60 a second
@@ -624,6 +709,7 @@ pub fn run() -> ! {
             Event::UserEvent(Ev::Prefs(p)) => {
                 pill_state.always_on_top = p.always_on_top;
                 sounds_on = p.sounds;
+                crate::talk::set_key(talk_vk(&p.talk_key));
                 if pill_state.saved.is_none() {
                     window.set_always_on_top(p.always_on_top);
                 }

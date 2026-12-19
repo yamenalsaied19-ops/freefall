@@ -87,7 +87,16 @@ pub struct Settings {
     /// The hold-to-talk key; empty is Right Ctrl (`ptt.rs`).
     #[serde(default)]
     pub talk_key: String,
+    /// Transcribe push to talk on this computer only (Whisper, downloaded
+    /// in Settings), even when a Gemini key is stored.
+    #[serde(default)]
+    pub voice_local: bool,
 }
+
+/// Push to talk with a Gemini key: good with Arabic, and inexpensive.
+pub const GEMINI_STT: &str = "gemini:gemini-3.5-flash-lite";
+/// Push to talk on this computer: nothing leaves it (a one-time download).
+pub const LOCAL_STT: &str = "whisper:turbo";
 
 fn yes() -> bool {
     true
@@ -133,6 +142,8 @@ impl Settings {
 /// twice still stop a task that goes nowhere.
 pub const MAX_TURNS: u32 = 30;
 
+const GEMINI_KEY_ENV: &str = "GEMINI_API_KEY";
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -147,6 +158,7 @@ impl Default for Settings {
             cursor_speed: CursorSpeed::Normal,
             sounds: true,
             talk_key: String::new(),
+            voice_local: false,
         }
     }
 }
@@ -190,7 +202,25 @@ impl Settings {
         if let Some(key) = keys.get(p.key_env) {
             env.push((p.key_env.to_string(), key));
         }
+        // Speech to text is always named (the brain runs with
+        // --only-named-hosted): Gemini only when the user stored a Gemini
+        // key and did not ask to keep their voice on this computer.
+        let (stt, key) = self.stt(keys);
+        env.push(("FREEFALL_STT".to_string(), stt.to_string()));
+        if let Some(key) = key
+            && p.key_env != GEMINI_KEY_ENV
+        {
+            env.push((GEMINI_KEY_ENV.to_string(), key));
+        }
         env
+    }
+
+    /// The speech-to-text the brain uses, and the Gemini key it needs.
+    pub fn stt(&self, keys: &dyn KeyStore) -> (&'static str, Option<String>) {
+        match keys.get(GEMINI_KEY_ENV).filter(|_| !self.voice_local) {
+            Some(key) => (GEMINI_STT, Some(key)),
+            None => (LOCAL_STT, None),
+        }
     }
 
     /// The services for the page, with whether each has a key (never the key).
@@ -304,6 +334,41 @@ impl KeyStore for MemKeys {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn push_to_talk_uses_gemini_only_with_its_key_and_never_when_kept_local() {
+        let keys = MemKeys::default();
+        let mut s = Settings::default();
+        assert_eq!(s.stt(&keys), (LOCAL_STT, None));
+        let env = s.brain_env(&keys);
+        assert!(env.contains(&("FREEFALL_STT".into(), LOCAL_STT.into())));
+        assert!(!env.iter().any(|(k, _)| k == "GEMINI_API_KEY"));
+
+        keys.set("GEMINI_API_KEY", "g-key").unwrap();
+        let env = s.brain_env(&keys);
+        assert!(env.contains(&("FREEFALL_STT".into(), GEMINI_STT.into())));
+        assert!(
+            env.contains(&("GEMINI_API_KEY".into(), "g-key".into())),
+            "the planner is OpenRouter, so the key is added"
+        );
+
+        s.voice_local = true;
+        let env = s.brain_env(&keys);
+        assert!(env.contains(&("FREEFALL_STT".into(), LOCAL_STT.into())));
+        assert!(
+            !env.iter().any(|(k, _)| k == "GEMINI_API_KEY"),
+            "kept local: no Gemini key, nothing sent"
+        );
+
+        s.voice_local = false;
+        s.provider = "gemini".into();
+        let env = s.brain_env(&keys);
+        assert_eq!(
+            env.iter().filter(|(k, _)| k == "GEMINI_API_KEY").count(),
+            1,
+            "not twice"
+        );
+    }
     use super::*;
 
     #[test]
@@ -321,6 +386,7 @@ mod tests {
                 ("FREEFALL_PROVIDER".into(), "gemini:gemini-3.1-flash-lite".into()),
                 ("FREEFALL_DRIVE_MAX_TURNS".into(), "24".into()),
                 ("FREEFALL_MAX_SECONDS".into(), "705".into()),
+                ("FREEFALL_STT".into(), LOCAL_STT.into()),
             ]
         );
         keys.set("GEMINI_API_KEY", "FAKE_KEY_GEMINI").unwrap();
