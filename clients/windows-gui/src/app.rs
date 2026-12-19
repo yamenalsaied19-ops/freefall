@@ -56,8 +56,8 @@ enum Ev {
     PillAway(mpsc::Sender<()>),
     /// A step is about to act there: show the aim ring.
     Aim(freefall_client_core::activity::Aiming),
-    /// Hide the ring shown as this generation (a newer one stays).
-    AimHide(u64),
+    /// Draw the ring shown as this generation, this many ms in.
+    AimFrame(u64, u32),
 }
 
 /// How long Drive waits for the pill to move out of the way.
@@ -571,17 +571,29 @@ pub fn run() -> ! {
             }
             Event::UserEvent(Ev::Hide) => window.set_visible(false),
             Event::UserEvent(Ev::Aim(a)) => {
-                if let Some(generation) = ring.as_mut().and_then(|r| r.show(&a.at)) {
+                if let Some(generation) = ring.as_mut().and_then(|r| r.show(&a)) {
+                    // Frames for the spring, then the fade: about 60 a second
+                    // while it moves, none while it holds still.
                     let send = send.clone();
                     std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(crate::aim::SHOW_MS));
-                        send(Ev::AimHide(generation));
+                        use crate::aim::{FRAME_MS, HOLD_MS, IN_MS, OUT_MS};
+                        let mut t = FRAME_MS;
+                        while t <= HOLD_MS + OUT_MS {
+                            let wait = if (IN_MS..HOLD_MS).contains(&t) {
+                                HOLD_MS - t
+                            } else {
+                                FRAME_MS
+                            };
+                            std::thread::sleep(Duration::from_millis(u64::from(wait)));
+                            t += wait;
+                            send(Ev::AimFrame(generation, t));
+                        }
                     });
                 }
             }
-            Event::UserEvent(Ev::AimHide(generation)) => {
+            Event::UserEvent(Ev::AimFrame(generation, t)) => {
                 if let Some(r) = ring.as_mut() {
-                    r.hide(Some(generation));
+                    r.frame(generation, t);
                 }
             }
             Event::UserEvent(Ev::PillAway(done)) => {

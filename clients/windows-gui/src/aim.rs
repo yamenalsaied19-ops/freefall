@@ -1,131 +1,251 @@
-//! The aim ring: a soft glowing ring where Drive is about to click, or an
-//! outline around the element "In one app" is about to act on, shown
-//! `AIM_LEAD` before the step runs. OS-neutral geometry and pixels; the
-//! Windows window that shows them (click-through, never activated, left out
-//! of screen captures) is in `app.rs`.
+//! The aim ring: a glowing ring where Drive is about to click, or an outline
+//! around the element "In one app" is about to act on, with a small label
+//! (`Clicking "Send"`, `ينقر على «إرسال»`), shown `AIM_LEAD` before the step
+//! runs. It springs in, holds, and fades out.
+//!
+//! OS-neutral: geometry, timing and words, all tested here. `ring.rs` draws
+//! them on Windows with Direct2D and DirectWrite (which shapes Arabic and
+//! lays it out right to left) in a click-through window left out of screen
+//! captures.
 
-use freefall_client_core::activity::Aim;
+use freefall_client_core::activity::{Aim, Aiming};
 
-/// The ring's outer diameter around a point, in physical pixels at 100%
-/// scale (scaled by the monitor's DPI).
+/// The ring's diameter around a point at 100% scale.
 pub const RING: f64 = 46.0;
 /// Space between an element's edge and its outline.
-const PAD: f64 = 4.0;
+pub const PAD: f64 = 4.0;
 /// The glow beyond the line, each side.
-const GLOW: f64 = 6.0;
+pub const GLOW: f64 = 6.0;
 /// The line's width.
-const LINE: f64 = 2.5;
+pub const LINE: f64 = 2.5;
+/// The spring starts this much larger; the window leaves room for it.
+pub const SPRING_FROM: f64 = 1.55;
+/// Gap between the ring and its label.
+pub const LABEL_GAP: f64 = 10.0;
+/// The widest label before its words are cut.
+pub const LABEL_MAX_W: f64 = 360.0;
 /// Largest window drawn (an element as big as a 4K screen, with margin).
-const MAX_SIDE: i32 = 4400;
-/// How long the ring stays up after it appears.
-pub const SHOW_MS: u64 = 750;
+const MAX_SIDE: f64 = 4400.0;
 
-/// The accent: #4F8CFF.
-const RGB: (f64, f64, f64) = (79.0, 140.0, 255.0);
+/// Timing, in ms after the ring appears.
+pub const IN_MS: u32 = 300;
+pub const HOLD_MS: u32 = 750;
+pub const OUT_MS: u32 = 160;
+/// One frame.
+pub const FRAME_MS: u32 = 16;
 
-/// What to draw, in window pixels.
+/// What the ring draws around.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Shape {
-    /// A ring of radius `r` centered in the window.
-    Ring { r: f64 },
-    /// A rounded rectangle outline inset `GLOW` from the window's edges.
-    Outline { radius: f64 },
+    /// A ring of radius `r` around (cx, cy).
+    Ring { cx: f64, cy: f64, r: f64 },
+    /// A rounded outline around the rectangle (x, y, w, h).
+    Outline {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        radius: f64,
+    },
 }
 
-/// Where the ring window goes: its top-left, its size, and what it draws.
-pub type Placed = ((i32, i32), (i32, i32), Shape);
+/// One ring and its label, in the window's own pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scene {
+    /// The window's top-left on screen, and its size.
+    pub origin: (i32, i32),
+    pub size: (i32, i32),
+    pub shape: Shape,
+    /// The label's box (x, y, w, h), when there are words.
+    pub label: Option<(f64, f64, f64, f64)>,
+    pub scale: f64,
+}
 
-/// The layered window for `aim` at `scale` (the monitor's DPI / 96): its
-/// top-left, size and shape. None when there is nothing sensible to draw.
-pub fn layout(aim: &Aim, scale: f64) -> Option<Placed> {
-    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-    match *aim {
+/// Lay out `aim` at `scale` (monitor DPI / 96) with a label of
+/// `label_size` (already measured, in pixels), on a monitor whose work area
+/// is `screen` (left, top, right, bottom). The window has room for the
+/// spring and the glow. None when there is nothing sensible to draw.
+pub fn scene(aim: &Aim, scale: f64, label_size: Option<(f64, f64)>, screen: [f64; 4]) -> Option<Scene> {
+    let k = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    // The ring's own box in screen pixels, before the spring.
+    let (bx, by, bw, bh, outline) = match *aim {
         Aim::Point { x, y } if x.is_finite() && y.is_finite() => {
-            let side = ((RING + 2.0 * GLOW) * scale).round() as i32;
-            let r = (RING / 2.0 - LINE) * scale;
-            let left = (x - f64::from(side) / 2.0).round() as i32;
-            let top = (y - f64::from(side) / 2.0).round() as i32;
-            Some(((left, top), (side, side), Shape::Ring { r }))
+            let r = RING / 2.0 * k;
+            (x - r, y - r, 2.0 * r, 2.0 * r, false)
         }
         Aim::Rect { x, y, w, h } if [x, y, w, h].iter().all(|v| v.is_finite()) && w >= 1.0 && h >= 1.0 => {
-            let m = (PAD + GLOW) * scale;
-            let ww = ((w + 2.0 * m).round() as i32).min(MAX_SIDE);
-            let hh = ((h + 2.0 * m).round() as i32).min(MAX_SIDE);
-            let radius = (6.0 * scale).min(f64::from(ww.min(hh)) / 4.0);
-            Some((
-                ((x - m).round() as i32, (y - m).round() as i32),
-                (ww, hh),
-                Shape::Outline { radius },
-            ))
+            let p = PAD * k;
+            (
+                x - p,
+                y - p,
+                (w + 2.0 * p).min(MAX_SIDE),
+                (h + 2.0 * p).min(MAX_SIDE),
+                true,
+            )
         }
-        _ => None,
+        _ => return None,
+    };
+    // Room around it for the spring's overshoot and the glow.
+    let grow = |v: f64| if outline { 0.0 } else { v * (SPRING_FROM - 1.0) / 2.0 };
+    let m = GLOW * k + 2.0;
+    let (rx0, ry0) = (bx - grow(bw) - m, by - grow(bh) - m);
+    let (rx1, ry1) = (bx + bw + grow(bw) + m, by + bh + grow(bh) + m);
+    // The label: right of the ring, centred on it; left when it would leave the screen.
+    let label = label_size.filter(|(w, h)| *w > 0.0 && *h > 0.0).map(|(w, h)| {
+        let gap = LABEL_GAP * k;
+        let mut lx = bx + bw + gap;
+        if lx + w > screen[2] && bx - gap - w >= screen[0] {
+            lx = bx - gap - w;
+        }
+        let ly = (by + bh / 2.0 - h / 2.0).clamp(screen[1], (screen[3] - h).max(screen[1]));
+        (lx, ly, w, h)
+    });
+    let (mut x0, mut y0, mut x1, mut y1) = (rx0, ry0, rx1, ry1);
+    if let Some((lx, ly, lw, lh)) = label {
+        x0 = x0.min(lx - 2.0);
+        y0 = y0.min(ly - 2.0);
+        x1 = x1.max(lx + lw + 2.0);
+        y1 = y1.max(ly + lh + 2.0);
     }
+    let (ox, oy) = (x0.floor(), y0.floor());
+    let size = (
+        (x1 - ox).ceil().min(MAX_SIDE + 800.0) as i32,
+        (y1 - oy).ceil().min(MAX_SIDE + 200.0) as i32,
+    );
+    let shape = if outline {
+        Shape::Outline {
+            x: bx - ox,
+            y: by - oy,
+            w: bw,
+            h: bh,
+            radius: (6.0 * k).min(bw.min(bh) / 4.0),
+        }
+    } else {
+        Shape::Ring {
+            cx: bx + bw / 2.0 - ox,
+            cy: by + bh / 2.0 - oy,
+            r: bw / 2.0 - LINE * k,
+        }
+    };
+    Some(Scene {
+        origin: (ox as i32, oy as i32),
+        size,
+        shape,
+        label: label.map(|(lx, ly, lw, lh)| (lx - ox, ly - oy, lw, lh)),
+        scale: k,
+    })
 }
 
-/// Distance from (px, py) to the shape's line, in pixels.
-fn distance(shape: Shape, w: f64, h: f64, px: f64, py: f64) -> f64 {
-    match shape {
-        Shape::Ring { r } => {
-            let (cx, cy) = (w / 2.0, h / 2.0);
-            (((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r).abs()
+/// The ring's size (as a multiple) and opacity `t` ms after it appeared;
+/// None once it has faded out. With `reduced_motion` (Windows' animation
+/// effects off) it fades in and out without the spring.
+pub fn frame(t: u32, reduced_motion: bool) -> Option<(f64, f64)> {
+    let x = f64::from(t);
+    if t < IN_MS {
+        let alpha = (x / 80.0).min(1.0);
+        if reduced_motion {
+            return Some((1.0, alpha));
         }
-        Shape::Outline { radius } => {
-            // Signed distance to a rounded rectangle inset by GLOW, then to its border.
-            let inset = GLOW + LINE / 2.0;
-            let (hw, hh) = (w / 2.0 - inset, h / 2.0 - inset);
-            let (qx, qy) = ((px - w / 2.0).abs() - hw + radius, (py - h / 2.0).abs() - hh + radius);
-            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-            let inside = qx.max(qy).min(0.0);
-            (outside + inside - radius).abs()
-        }
+        // A damped spring from SPRING_FROM to 1, one soft overshoot.
+        let s = 1.0 + (SPRING_FROM - 1.0) * (-x / 70.0).exp() * (x / 45.0).cos();
+        return Some((s, alpha));
     }
+    if t < HOLD_MS {
+        return Some((1.0, 1.0));
+    }
+    if t < HOLD_MS + OUT_MS {
+        return Some((1.0, 1.0 - f64::from(t - HOLD_MS) / f64::from(OUT_MS)));
+    }
+    None
 }
 
-/// Premultiplied BGRA pixels (top-down rows) for `UpdateLayeredWindow`:
-/// a crisp line with a soft glow, transparent everywhere else, so the
-/// window lets every click through visually too. A dot marks a point's
-/// centre.
-pub fn pixels(shape: Shape, w: i32, h: i32) -> Vec<u32> {
-    let (fw, fh) = (f64::from(w), f64::from(h));
-    let mut out = Vec::with_capacity((w.max(0) * h.max(0)) as usize);
-    for y in 0..h {
-        for x in 0..w {
-            let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
-            let d = distance(shape, fw, fh, px, py);
-            // The line: full strength within LINE/2, antialiased one pixel.
-            let line = (LINE / 2.0 + 0.5 - d).clamp(0.0, 1.0);
-            // The glow: fades over GLOW pixels.
-            let glow = (1.0 - (d - LINE / 2.0) / GLOW).clamp(0.0, 1.0).powi(2) * 0.45;
-            let mut a = line.max(glow);
-            if let Shape::Ring { .. } = shape {
-                let c = ((px - fw / 2.0).powi(2) + (py - fh / 2.0).powi(2)).sqrt();
-                a = a.max((3.0 - c).clamp(0.0, 1.0)); // the centre dot
+fn has_arabic(s: &str) -> bool {
+    s.chars().any(|c| ('\u{0600}'..='\u{06ff}').contains(&c))
+}
+
+/// The label's words: what the step does, and the element's name when known.
+/// Arabic when the name is Arabic or the user's Windows is Arabic.
+pub fn label(a: &Aiming, arabic_ui: bool) -> String {
+    let name = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let arabic = arabic_ui || name.is_some_and(has_arabic);
+    let (verb, on) = if arabic {
+        match a.verb {
+            "click" => ("ينقر", " على"),
+            "double" => ("نقرتان", " على"),
+            "right" => ("نقرة يمين", " على"),
+            "type" => ("يكتب", " في"),
+            "drag" => ("يسحب", ""),
+            "scroll" => ("يمرّر", " في"),
+            "focus" => ("يحدد", ""),
+            _ => ("يشير", " إلى"),
+        }
+    } else {
+        match a.verb {
+            "click" => ("Clicking", ""),
+            "double" => ("Double-clicking", ""),
+            "right" => ("Right-clicking", ""),
+            "type" => ("Typing in", ""),
+            "drag" => ("Dragging", ""),
+            "scroll" => ("Scrolling", ""),
+            "focus" => ("Selecting", ""),
+            _ => ("Pointing at", ""),
+        }
+    };
+    match name {
+        Some(n) => {
+            let n: String = n.chars().take(48).collect();
+            if arabic {
+                format!("{verb}{on} «{n}»")
+            } else {
+                format!("{verb} \u{201c}{n}\u{201d}")
             }
-            let a8 = (a * 255.0).round() as u32;
-            let p = |c: f64| ((c * a).round() as u32).min(a8);
-            out.push((a8 << 24) | (p(RGB.0) << 16) | (p(RGB.1) << 8) | p(RGB.2));
         }
+        None if arabic => verb.to_string(),
+        None => verb.trim_end_matches(" in").trim_end_matches(" at").to_string(),
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const SCREEN: [f64; 4] = [0.0, 0.0, 1920.0, 1080.0];
+
+    fn aiming(verb: &'static str, name: Option<&str>) -> Aiming {
+        Aiming {
+            at: Aim::Point { x: 0.0, y: 0.0 },
+            verb,
+            name: name.map(str::to_string),
+        }
+    }
+
     #[test]
-    fn a_point_gets_a_ring_centered_on_it() {
-        let ((x, y), (w, h), shape) = layout(&Aim::Point { x: 500.0, y: 300.0 }, 1.0).unwrap();
-        assert_eq!((w, h), (58, 58));
-        assert_eq!((x + w / 2, y + h / 2), (500, 300));
-        assert!(matches!(shape, Shape::Ring { .. }));
-        let ((_, _), (w2, _), _) = layout(&Aim::Point { x: 0.0, y: 0.0 }, 1.5).unwrap();
-        assert_eq!(w2, 87, "scaled with the monitor");
+    fn a_point_gets_a_ring_centred_on_it_with_room_for_the_spring() {
+        let s = scene(&Aim::Point { x: 500.0, y: 300.0 }, 1.0, None, SCREEN).unwrap();
+        let Shape::Ring { cx, cy, r } = s.shape else { panic!() };
+        assert_eq!((f64::from(s.origin.0) + cx, f64::from(s.origin.1) + cy), (500.0, 300.0));
+        // The largest spring frame still fits in the window.
+        assert!(cx - r * SPRING_FROM >= 0.0 && cx + r * SPRING_FROM <= f64::from(s.size.0));
+        assert!(s.label.is_none());
+    }
+
+    #[test]
+    fn the_label_sits_beside_the_ring_and_flips_near_the_right_edge() {
+        let s = scene(&Aim::Point { x: 500.0, y: 300.0 }, 1.0, Some((120.0, 24.0)), SCREEN).unwrap();
+        let (lx, ly, _, _) = s.label.unwrap();
+        let Shape::Ring { cx, cy, .. } = s.shape else { panic!() };
+        assert!(lx > cx, "right of the ring");
+        assert!((ly + 12.0 - cy).abs() < 1.0, "centred on it");
+        let s = scene(&Aim::Point { x: 1900.0, y: 300.0 }, 1.0, Some((120.0, 24.0)), SCREEN).unwrap();
+        let (lx, _, lw, _) = s.label.unwrap();
+        let Shape::Ring { cx, .. } = s.shape else { panic!() };
+        assert!(lx + lw < cx, "left of the ring at the screen's edge");
+        assert!(f64::from(s.origin.0) + lx >= 0.0);
     }
 
     #[test]
     fn an_element_gets_an_outline_around_it_never_over_it() {
-        let ((x, y), (w, h), shape) = layout(
+        let s = scene(
             &Aim::Rect {
                 x: 100.0,
                 y: 200.0,
@@ -133,63 +253,66 @@ mod tests {
                 h: 30.0,
             },
             1.0,
+            None,
+            SCREEN,
         )
         .unwrap();
-        assert_eq!((x, y, w, h), (90, 190, 100, 50));
-        assert!(matches!(shape, Shape::Outline { .. }));
-        let big = Aim::Rect {
+        let Shape::Outline { x, y, w, h, .. } = s.shape else {
+            panic!()
+        };
+        assert_eq!(
+            (f64::from(s.origin.0) + x, f64::from(s.origin.1) + y, w, h),
+            (96.0, 196.0, 88.0, 38.0)
+        );
+        let huge = Aim::Rect {
             x: 0.0,
             y: 0.0,
             w: 1e6,
             h: 1e6,
         };
-        let (_, (bw, bh), _) = layout(&big, 1.0).unwrap();
-        assert!(bw <= MAX_SIDE && bh <= MAX_SIDE);
+        let big = scene(&huge, 1.0, None, SCREEN).unwrap();
+        assert!(big.size.0 <= 5200 && big.size.1 <= 4600);
     }
 
     #[test]
-    fn nonsense_aims_draw_nothing() {
-        assert!(layout(&Aim::Point { x: f64::NAN, y: 0.0 }, 1.0).is_none());
+    fn nonsense_aims_draw_nothing_and_scale_follows_the_monitor() {
+        assert!(scene(&Aim::Point { x: f64::NAN, y: 0.0 }, 1.0, None, SCREEN).is_none());
         let empty = Aim::Rect {
             x: 0.0,
             y: 0.0,
             w: 0.0,
             h: 5.0,
         };
-        assert!(layout(&empty, 1.0).is_none());
+        assert!(scene(&empty, 1.0, None, SCREEN).is_none());
+        let a = scene(&Aim::Point { x: 0.0, y: 0.0 }, 1.0, None, SCREEN).unwrap();
+        let b = scene(&Aim::Point { x: 0.0, y: 0.0 }, 1.5, None, SCREEN).unwrap();
+        assert!(b.size.0 > a.size.0);
     }
 
     #[test]
-    fn the_ring_is_bright_on_its_line_and_clear_inside_and_outside() {
-        let ((_, _), (w, h), shape) = layout(&Aim::Point { x: 0.0, y: 0.0 }, 1.0).unwrap();
-        let px = pixels(shape, w, h);
-        assert_eq!(px.len(), (w * h) as usize);
-        let alpha = |x: i32, y: i32| px[(y * w + x) as usize] >> 24;
-        let Shape::Ring { r } = shape else { unreachable!() };
-        let c = w / 2;
-        assert!(alpha(c + r.floor() as i32, c) > 200, "on the line");
-        assert!(alpha(c + 10, c) < 10, "clear between the dot and the line");
-        assert_eq!(alpha(0, 0), 0, "clear in the corner");
-        assert!(alpha(c, c) > 200, "the centre dot");
-        // Premultiplied: no channel above alpha.
-        assert!(px.iter().all(|p| {
-            let a = p >> 24;
-            (p >> 16 & 0xff) <= a && (p >> 8 & 0xff) <= a && (p & 0xff) <= a
-        }));
+    fn the_ring_springs_in_holds_and_fades_out() {
+        let (s0, a0) = frame(0, false).unwrap();
+        assert!((s0 - SPRING_FROM).abs() < 1e-9 && a0 == 0.0);
+        assert!(frame(60, false).unwrap().0 > 1.0, "still settling");
+        let (s, a) = frame(IN_MS + 10, false).unwrap();
+        assert_eq!((s, a), (1.0, 1.0));
+        let fading = frame(HOLD_MS + OUT_MS / 2, false).unwrap().1;
+        assert!(fading > 0.0 && fading < 1.0);
+        assert!(frame(HOLD_MS + OUT_MS, false).is_none());
+        assert_eq!(frame(40, true).unwrap().0, 1.0, "no spring with reduced motion");
     }
 
     #[test]
-    fn the_outline_leaves_the_element_itself_clear() {
-        let aim = Aim::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 120.0,
-            h: 40.0,
-        };
-        let (_, (w, h), shape) = layout(&aim, 1.0).unwrap();
-        let px = pixels(shape, w, h);
-        let alpha = |x: i32, y: i32| px[(y * w + x) as usize] >> 24;
-        assert!(alpha(w / 2, h / 2) < 5, "the element is not covered");
-        assert!(alpha(w / 2, (GLOW + LINE / 2.0) as i32) > 150, "the top edge is drawn");
+    fn labels_speak_the_users_language() {
+        assert_eq!(
+            label(&aiming("click", Some("Send")), false),
+            "Clicking \u{201c}Send\u{201d}"
+        );
+        assert_eq!(label(&aiming("click", Some("إرسال")), false), "ينقر على «إرسال»");
+        assert_eq!(label(&aiming("type", Some("Search")), true), "يكتب في «Search»");
+        assert_eq!(label(&aiming("type", None), false), "Typing");
+        assert_eq!(label(&aiming("click", None), true), "ينقر");
+        let long = "x".repeat(200);
+        assert!(label(&aiming("click", Some(&long)), false).chars().count() < 70);
     }
 }
