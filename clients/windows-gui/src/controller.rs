@@ -3,9 +3,10 @@
 //! any OS.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
+use freefall_client_core::activity::{Activity, StopHandle};
 use freefall_client_core::confirm;
 use freefall_client_core::consent::{self, Gate};
 use freefall_client_core::protocol::Mode;
@@ -16,6 +17,7 @@ use crate::bridge::{self, Bridge};
 use crate::msg::{self, FromUi, ToUi};
 use crate::settings::{self, KeyStore, Settings};
 use crate::task;
+use crate::timeline::{self, Timeline};
 
 /// Runs one task: `freefall_windows::run_real` in the app.
 pub type RunFn = Arc<dyn Fn(&Args, Ui, &mut dyn FnMut(String)) -> Result<(), String> + Send + Sync>;
@@ -35,6 +37,8 @@ pub struct Controller {
     settings_path: Option<PathBuf>,
     consent_path: Option<PathBuf>,
     busy: Arc<AtomicBool>,
+    /// The running task's Stop, if a task runs.
+    stop: Arc<Mutex<Option<StopHandle>>>,
     run: RunFn,
     set_env: EnvFn,
 }
@@ -54,6 +58,7 @@ impl Controller {
             settings_path,
             consent_path,
             busy: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(Mutex::new(None)),
             run,
             set_env,
         }
@@ -110,6 +115,7 @@ impl Controller {
                 self.bridge.send(self.settings_msg());
             }
             FromUi::Hide => return Effect::Hide,
+            FromUi::Stop => self.stop_task(),
         }
         Effect::None
     }
@@ -134,6 +140,15 @@ impl Controller {
             self.keys.set(s.provider().key_env, &key)?;
         }
         settings::save(self.settings_path.as_deref(), &s)
+    }
+
+    /// Stop the running task as Esc twice does, and deny the question it
+    /// waits on, if any. Nothing to stop: nothing happens.
+    pub fn stop_task(&self) {
+        if let Some(h) = self.stop.lock().ok().and_then(|s| s.clone()) {
+            h.request_stop();
+            self.bridge.deny_all();
+        }
     }
 
     fn fail(&self, why: String) {
@@ -161,27 +176,39 @@ impl Controller {
         }
         (self.set_env)(s.brain_env(self.keys.as_ref()));
         self.bridge.send(ToUi::Busy { busy: true });
-        let (b, run, busy, consent_path) = (
+        let stop = StopHandle::new();
+        if let Ok(mut s) = self.stop.lock() {
+            *s = Some(stop.clone());
+        }
+        let (b, run, busy, consent_path, stop_slot) = (
             self.bridge.clone(),
             self.run.clone(),
             self.busy.clone(),
             self.consent_path.clone(),
+            self.stop.clone(),
         );
         std::thread::spawn(move || {
+            // The live timeline: one card per step, as the task runs.
+            let mut tl = Timeline::new(timeline::default_max_turns(a.mode));
+            let tb = b.clone();
             let ui = Ui {
                 consent: Gate::new(consent_path, false, bridge::consent_ask(b.clone()))
                     .sharing(freefall_windows::disclosure(&a)),
                 confirmer: Some(bridge::confirmer(b.clone())),
                 drive_consent: a.mode == Mode::Drive && drive_ok,
-                activity: None,
-                stop: None,
+                activity: Some(Box::new(move |act: &Activity| {
+                    for m in tl.on(act) {
+                        tb.send(m);
+                    }
+                })),
+                stop: Some(stop),
             };
+            // The end-of-run lines (ids, results, released keys) go to the raw log.
             let lb = b.clone();
             let mut out = move |line: String| {
-                let (kind, text) = task::line_kind(&line);
                 lb.send(ToUi::Line {
-                    kind: kind.into(),
-                    text,
+                    kind: "raw".into(),
+                    text: line,
                 });
             };
             let result = run(&a, ui, &mut out);
@@ -189,6 +216,9 @@ impl Controller {
                 ok: result.is_ok(),
                 error: result.err(),
             });
+            if let Ok(mut s) = stop_slot.lock() {
+                *s = None;
+            }
             busy.store(false, Ordering::SeqCst);
             b.send(ToUi::Busy { busy: false });
         });
@@ -323,8 +353,8 @@ mod tests {
         assert!(matches!(wait_done(&h), ToUi::Done { ok: true, .. }));
         answerer.join().unwrap();
         assert!(h.sent.lock().unwrap().contains(&ToUi::Line {
-            kind: "say".into(),
-            text: "sent".into()
+            kind: "raw".into(),
+            text: "say: sent".into()
         }));
         let env = h.env.lock().unwrap();
         assert!(env.contains(&(
@@ -361,5 +391,53 @@ mod tests {
         assert_eq!(h.c.handle(r#"{"t":"hide"}"#), Effect::Hide);
         assert_eq!(h.c.handle("{"), Effect::None);
         assert!(matches!(&h.sent.lock().unwrap()[0], ToUi::Line { kind, .. } if kind == "error"));
+    }
+
+    #[test]
+    fn the_pages_stop_reaches_the_task_and_the_timeline_reaches_the_page() {
+        use freefall_client_core::activity::Step;
+        let run: RunFn = Arc::new(|_a: &Args, mut ui: Ui, _out: &mut dyn FnMut(String)| {
+            let sink = ui.activity.as_mut().expect("the app gets activity");
+            sink(&Activity::Batch {
+                steps: vec![Step {
+                    cmd_id: "c1".into(),
+                    line: "press ctrl+s".into(),
+                    element: None,
+                }],
+            });
+            let stop = ui.stop.clone().expect("the app can stop the task");
+            for _ in 0..400 {
+                if stop.is_requested() {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err("Stop never arrived".into())
+        });
+        let h = harness("stop", run);
+        h.keys.set("OPENROUTER_API_KEY", "FAKE_KEY_OPENROUTER").unwrap();
+        h.c.handle(r#"{"t":"run","text":"save","mode":"plan"}"#);
+        for _ in 0..400 {
+            if h.sent.lock().unwrap().iter().any(|m| matches!(m, ToUi::Step { .. })) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        {
+            let sent = h.sent.lock().unwrap();
+            assert!(sent.contains(&ToUi::Progress { step: 1, max: 6 }), "{sent:?}");
+            assert!(
+                sent.iter()
+                    .any(|m| matches!(m, ToUi::Step { card } if card.verb == "press"))
+            );
+        }
+        h.c.handle(r#"{"t":"stop"}"#);
+        assert!(
+            matches!(wait_done(&h), ToUi::Done { ok: true, .. }),
+            "the task saw the Stop"
+        );
+        // After the task, Stop has nothing to stop.
+        h.c.handle(r#"{"t":"stop"}"#);
+        let _ = std::fs::remove_dir_all(&h.dir);
     }
 }

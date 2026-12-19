@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::timeline::Card;
+
 /// From the page.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -33,6 +35,8 @@ pub enum FromUi {
     ForgetKey { provider: String },
     /// Hide the window to the tray.
     Hide,
+    /// The Stop button: stop the running task as Esc twice does.
+    Stop,
 }
 
 /// One model service the page offers.
@@ -54,11 +58,40 @@ pub enum ToUi {
         providers: Vec<ProviderInfo>,
         drive_notice: String,
     },
-    /// A line of the run. `kind`: say (the agent's reply), result, stop,
-    /// error or log.
+    /// A line of the run. `kind`: say (the agent's reply), error, or raw
+    /// (the end-of-run lines, shown only in the raw log).
     Line {
         kind: String,
         text: String,
+    },
+    /// A new planner turn: step `step` of at most `max`.
+    Progress {
+        step: u32,
+        max: u32,
+    },
+    /// One step of the task, as a card.
+    Step {
+        card: Card,
+    },
+    /// The safety gate's verdict on a step: allow, confirm or block.
+    StepSafety {
+        cmd_id: String,
+        outcome: Option<String>,
+        reason: Option<String>,
+    },
+    /// A step ran (ok) or did not (error says why).
+    StepResult {
+        cmd_id: String,
+        ok: bool,
+        error: Option<String>,
+    },
+    /// The brain's state (Thinking, Working, Waiting for you...).
+    Status {
+        label: String,
+    },
+    /// Something the page words itself: takeover, stopped_app, stopped_escape.
+    Notice {
+        kind: String,
     },
     /// A question the run waits on. `kind`: confirm (a risky step) or
     /// consent (sharing the screen). `seconds`: when it denies by itself.
@@ -119,6 +152,7 @@ mod tests {
                 text: "y".into()
             }
         );
+        assert_eq!(parse(r#"{"t":"stop"}"#).unwrap(), FromUi::Stop);
         assert!(parse(r#"{"t":"rm -rf"}"#).is_err());
         assert!(parse("not json").is_err());
     }

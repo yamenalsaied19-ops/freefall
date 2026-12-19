@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::activity::{Activity, ActivitySink, Step, StopHandle, StopSource};
+use crate::activity::{Activity, ActivitySink, Step, StepElement, StopHandle, StopSource};
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
@@ -239,6 +239,22 @@ impl<T: Transport> Client<T> {
         if let Some(sink) = self.activity.as_mut() {
             sink(&a);
         }
+    }
+
+    /// The element a step refers to, from a table this client sent (for the
+    /// timeline only; running the step re-reads it).
+    fn step_element(&self, r: &ElementRef) -> Option<StepElement> {
+        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table)?;
+        let el = table.iter().find(|e| e.n == Some(r.n))?;
+        let name = [&el.title, &el.label, &el.placeholder]
+            .into_iter()
+            .flatten()
+            .find(|s| !s.trim().is_empty())
+            .cloned();
+        Some(StepElement {
+            role: el.role.clone(),
+            name,
+        })
     }
 
     /// The app asked to stop: act as Esc twice, once. True when it did.
@@ -493,16 +509,16 @@ impl<T: Transport> Client<T> {
                 });
             }
             BrainEvent::Commands(c) => {
-                self.report(Activity::Batch {
-                    steps: c
-                        .cmds
-                        .iter()
-                        .map(|c| Step {
-                            cmd_id: c.cmd_id.clone(),
-                            line: c.line.clone(),
-                        })
-                        .collect(),
-                });
+                let steps = c
+                    .cmds
+                    .iter()
+                    .map(|c| Step {
+                        cmd_id: c.cmd_id.clone(),
+                        line: c.line.clone(),
+                        element: c.element.as_ref().and_then(|r| self.step_element(r)),
+                    })
+                    .collect();
+                self.report(Activity::Batch { steps });
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }

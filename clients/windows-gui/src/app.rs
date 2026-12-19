@@ -10,16 +10,21 @@ use std::sync::{Arc, Mutex};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::platform::windows::WindowExtWindows;
 use tao::window::{Icon as WindowIcon, WindowBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon as TrayImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, IsWindow, MB_ICONERROR, MB_OK, MessageBoxW, SetForegroundWindow,
+};
 use windows::core::PCWSTR;
 use wry::{WebContext, WebViewBuilder};
 
 use crate::INDEX_HTML;
 use crate::bridge::Bridge;
 use crate::controller::{Controller, Effect, EnvFn, RunFn};
+use crate::focus::FocusKeeper;
 use crate::keys::CredKeys;
 use crate::msg::{self, ToUi};
 use crate::startup;
@@ -158,6 +163,7 @@ pub fn run() -> ! {
     let quit = MenuItem::new("Quit Freefall", true, None);
     let (open_id, quit_id) = (open.id().clone(), quit.id().clone());
     let mut tray: Option<TrayIcon> = None;
+    let mut focus = FocusKeeper::default();
 
     event_loop.run(move |event, _, control_flow| {
         let _ = &web_context;
@@ -181,11 +187,31 @@ pub fn run() -> ! {
             }
             Event::UserEvent(Ev::Ui(m)) => {
                 let _ = webview.evaluate_script(&msg::script(&m));
-                // A question needs the user: bring the window up.
-                if matches!(m, ToUi::Ask { .. }) {
-                    window.set_visible(true);
-                    window.set_minimized(false);
-                    window.set_focus();
+                match m {
+                    // A question needs the user: bring the window up, and
+                    // remember which app had focus (Drive types into it).
+                    ToUi::Ask { .. } => {
+                        // SAFETY: reads the foreground window's handle only.
+                        let fg = unsafe { GetForegroundWindow() };
+                        focus.before_question(fg.0 as isize, window.hwnd());
+                        window.set_visible(true);
+                        window.set_minimized(false);
+                        window.set_focus();
+                    }
+                    // Answered or timed out: that app gets focus back, so
+                    // the next key does not land in Freefall's window.
+                    ToUi::AskClosed { .. } => {
+                        if let Some(h) = focus.after_question() {
+                            let h = HWND(h as *mut core::ffi::c_void);
+                            // SAFETY: the handle is checked to still be a window.
+                            unsafe {
+                                if IsWindow(Some(h)).as_bool() {
+                                    let _ = SetForegroundWindow(h);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
             Event::UserEvent(Ev::Hide) => window.set_visible(false),

@@ -50,6 +50,31 @@
   .log { align-self: stretch; color: var(--muted); font-size: 12px; white-space: pre-wrap; unicode-bidi: plaintext; padding: 0 4px; }
   .log.err { color: var(--danger); }
   .log.stop { color: var(--warn); font-weight: 600; }
+  /* Timeline */
+  .progress { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .status { font-size: 12px; color: var(--muted); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button.stop { background: var(--danger); color: #fff; border-color: var(--danger); padding: 4px 10px; display: none; }
+  button.stop.show { display: inline-block; }
+  .card { align-self: stretch; display: flex; gap: 8px; align-items: flex-start; padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .card .ic { width: 22px; text-align: center; flex: none; font-size: 15px; line-height: 20px; }
+  .card .main { flex: 1; min-width: 0; }
+  .card .what { font-weight: 600; }
+  .card .on, .card .detail { unicode-bidi: plaintext; word-break: break-word; }
+  .card .detail { color: var(--muted); font-size: 12px; font-family: Consolas, "Segoe UI", monospace; white-space: pre-wrap; }
+  .card .badges { display: flex; gap: 4px; flex: none; }
+  .badge { font-size: 11px; border-radius: 999px; padding: 1px 7px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .badge.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
+  .badge.bad { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 50%, transparent); }
+  .badge.ask { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+  .card.quiet { padding: 2px 10px; border-style: dashed; font-size: 12px; color: var(--muted); }
+  .card.quiet .what { font-weight: 400; }
+  .card .err { color: var(--danger); font-size: 12px; unicode-bidi: plaintext; }
+  .notice { align-self: center; font-size: 12px; font-weight: 600; color: var(--warn); }
+  details.raw { align-self: stretch; font-size: 11px; color: var(--muted); }
+  details.raw summary { cursor: pointer; }
+  details.raw pre { margin: 4px 0 0; white-space: pre-wrap; word-break: break-word; font-family: Consolas, monospace; unicode-bidi: plaintext; max-height: 220px; overflow-y: auto; }
+  .why { background: var(--bg); border-radius: 6px; padding: 8px 10px; font-size: 13px; display: none; }
+  .why.show { display: block; }
   .hint { color: var(--muted); text-align: center; font-size: 13px; margin: auto 20px; }
   .hint b { color: var(--text); }
   footer { background: var(--panel); border-top: 1px solid var(--line); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -90,6 +115,9 @@
 <header>
   <span class="dot" id="dot"></span>
   <span class="title" data-t="title">Freefall</span>
+  <span class="status" id="status"></span>
+  <span class="progress" id="progress"></span>
+  <button class="stop" id="stopBtn" data-t="stop">Stop</button>
   <button class="icon" id="lang" title="English / العربية">ع</button>
   <button class="icon" id="settingsBtn" data-t-title="settings" title="Settings">⚙</button>
   <button class="icon" id="hideBtn" data-t-title="hide" title="Hide to tray">—</button>
@@ -119,6 +147,7 @@
     <h2 id="askTitle"></h2>
     <div class="body" id="askBody"></div>
     <div class="what" id="askWhat" dir="auto"></div>
+    <div class="why" id="askWhy"></div>
     <div class="count" id="askCount"></div>
     <div class="row">
       <button id="askNo"></button>
@@ -189,6 +218,17 @@ const T = {
     forget: "Remove key", close: "Close", save: "Save", saved: "Saved.",
     need_app: "Type the app's name, for example notepad.",
     done_ok: "Done.", busy: "Working… press Esc twice to stop.",
+    stop: "Stop", step: (n, m) => `Step ${n} / ${m}`, raw: "Raw log",
+    v_click: "Click", v_double_click: "Double-click", v_right_click: "Right-click", v_move: "Move the pointer",
+    v_drag: "Drag", v_scroll: "Scroll", v_type: "Type", v_press: "Press", v_hold: "Hold", v_release: "Release",
+    v_wait: "Wait", v_open: "Open", v_focus: "Select", v_note: "Note", v_other: "Step",
+    d_up: "up", d_down: "down", d_left: "left", d_right: "right", at: (x, y) => `at ${x}, ${y}`, ms: n => `${(n / 1000).toFixed(1)} s`,
+    s_allow: "allowed", s_confirm: "asked you", s_block: "blocked", r_ok: "done", r_bad: "failed",
+    n_takeover: "You took over: Freefall stopped this step and looks again.",
+    n_stopped_app: "Stopped from the app.", n_stopped_escape: "Stopped: Esc pressed twice.",
+    why_unknown: "Freefall cannot tell which field is selected, so this key could go anywhere in the app. Allow it only if you know where it will land.",
+    why_return: "Return in this field may send or submit. Allow it only if that is what you want.",
+    l_Thinking: "Thinking", l_Working: "Working", "l_Waiting for you": "Waiting for you", l_Listening: "Ready", l_Paused: "Paused",
   },
   ar: {
     title: "Freefall", settings: "الإعدادات", hide: "إخفاء إلى شريط المهام",
@@ -209,6 +249,17 @@ const T = {
     forget: "حذف المفتاح", close: "إغلاق", save: "حفظ", saved: "تم الحفظ.",
     need_app: "اكتب اسم التطبيق، مثل notepad.",
     done_ok: "تم.", busy: "جارٍ العمل… اضغط Esc مرتين للإيقاف.",
+    stop: "إيقاف", step: (n, m) => `الخطوة ${n} / ${m}`, raw: "السجل الخام",
+    v_click: "نقر", v_double_click: "نقر مزدوج", v_right_click: "نقر بالزر الأيمن", v_move: "تحريك المؤشر",
+    v_drag: "سحب", v_scroll: "تمرير", v_type: "كتابة", v_press: "ضغط", v_hold: "ضغط مستمر", v_release: "إفلات",
+    v_wait: "انتظار", v_open: "فتح", v_focus: "تحديد", v_note: "ملاحظة", v_other: "خطوة",
+    d_up: "لأعلى", d_down: "لأسفل", d_left: "لليسار", d_right: "لليمين", at: (x, y) => `عند ${x}، ${y}`, ms: n => `${(n / 1000).toFixed(1)} ث`,
+    s_allow: "مسموح", s_confirm: "طُلب إذنك", s_block: "محظور", r_ok: "تم", r_bad: "فشل",
+    n_takeover: "توليت التحكم: أوقف Freefall هذه الخطوة وسيعيد النظر.",
+    n_stopped_app: "تم الإيقاف من التطبيق.", n_stopped_escape: "تم الإيقاف: ضُغط Esc مرتين.",
+    why_unknown: "لا يستطيع Freefall معرفة الحقل المحدد، لذا قد يذهب هذا المفتاح إلى أي مكان في التطبيق. اسمح به فقط إذا كنت تعرف أين سيقع.",
+    why_return: "قد يؤدي مفتاح Enter في هذا الحقل إلى الإرسال. اسمح به فقط إذا كان هذا ما تريده.",
+    l_Thinking: "يفكر", l_Working: "يعمل", "l_Waiting for you": "بانتظارك", l_Listening: "جاهز", l_Paused: "متوقف مؤقتاً",
   },
 };
 function saved() { try { return localStorage.getItem("ff_lang"); } catch (_) { return null; } }
@@ -250,7 +301,66 @@ function setBusy(b) {
   state.busy = b;
   $("dot").classList.toggle("busy", b);
   $("send").disabled = b;
+  $("stopBtn").classList.toggle("show", b);
+  if (b) { cards = {}; raw = null; $("progress").textContent = ""; }
+  else { $("status").textContent = ""; }
 }
+
+// ---- Timeline: one card per step, badges as verdicts and results arrive
+const ICONS = { click: "🖱", double_click: "🖱", right_click: "🖱", move: "➜", drag: "✥", scroll: "↕", type: "⌨",
+  press: "⌨", hold: "✋", release: "✋", wait: "⏱", open: "↗", focus: "◎", note: "•", other: "•" };
+const ROLES = { ar: { button: "زر", edit: "حقل", "text field": "حقل نص", field: "حقل", link: "رابط", tab: "تبويب",
+  checkbox: "مربع اختيار", "check box": "مربع اختيار", "menu item": "عنصر قائمة", menuitem: "عنصر قائمة",
+  "list item": "عنصر قائمة", combobox: "قائمة منسدلة", "combo box": "قائمة منسدلة", document: "مستند" } };
+let cards = {}, raw = null;
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function push(node) { const hint = $("hint"); if (hint) hint.remove(); const chat = $("chat"); chat.appendChild(node); chat.scrollTop = chat.scrollHeight; }
+function roleName(r) { return (lang === "ar" && ROLES.ar[r.toLowerCase()]) || r; }
+function cardText(c) {
+  // Everything from the run is text, never markup.
+  let on = "";
+  if (c.name || c.role) on = [c.role ? roleName(c.role) : "", c.name ? `“${c.name}”` : ""].filter(Boolean).join(" ");
+  else if (c.open) on = c.open;
+  let detail = "";
+  if (c.text != null) detail = c.masked ? c.text : `“${c.text}”`;
+  else if (c.keys) detail = c.keys.split("+").map(k => k.length === 1 ? k.toUpperCase() : k[0].toUpperCase() + k.slice(1)).join("+");
+  else if (c.dir) detail = t("d_" + c.dir);
+  else if (c.ms != null) detail = t("ms")(c.ms);
+  if (!on && c.at && !c.dir) on = t("at")(c.at[0], c.at[1]);
+  return { what: t("v_" + c.verb) || t("v_other"), on, detail };
+}
+function addCard(c) {
+  const box = el("div", "card" + (c.quiet ? " quiet" : ""));
+  box.dataset.cmd = c.cmd_id;
+  const x = cardText(c);
+  const main = el("div", "main");
+  const head = el("div");
+  head.appendChild(el("span", "what", x.what));
+  if (c.name) {
+    // The element's own name in its own direction: an English name in an Arabic line keeps its quotes right.
+    if (c.role) head.append(" ", el("span", "on", roleName(c.role)));
+    const name = el("bdi", "on", `“${c.name}”`); name.dir = "auto"; head.append(" ", name);
+  } else if (x.on) { const on = el("bdi", "on", x.on); on.dir = "auto"; head.append(" ", on); }
+  main.appendChild(head);
+  if (x.detail) { const d = el("div", "detail", x.detail); d.dir = "auto"; main.appendChild(d); }
+  box.append(el("span", "ic", ICONS[c.verb] || "•"), main, el("span", "badges"));
+  cards[c.cmd_id] = { box, card: c };
+  push(box);
+  rawLine(c.cmd_id + "  " + c.raw);
+}
+function badge(id, cls, text) {
+  const c = cards[id]; if (!c) return;
+  const b = c.box.querySelector(".badges");
+  b.querySelectorAll(".badge." + cls.split(" ")[0]).forEach(n => n.remove());
+  b.appendChild(el("span", "badge " + cls, text));
+}
+function rawLine(text) {
+  if (!raw) { raw = el("details", "raw"); raw.appendChild(el("summary", null, t("raw"))); raw.appendChild(el("pre")); push(raw); }
+  const pre = raw.querySelector("pre"); pre.textContent += (pre.textContent ? "\n" : "") + text;
+  $("chat").appendChild(raw); // keep the raw log last
+}
+function notice(kind) { push(el("div", "notice", t("n_" + kind) || kind)); }
+$("stopBtn").onclick = () => post({ t: "stop" });
 
 function send(driveOk) {
   const text = $("text").value.trim();
@@ -283,6 +393,9 @@ function openAsk(m) {
   $("askTitle").textContent = t(confirm ? "confirm_title" : "consent_title");
   $("askBody").textContent = confirm ? t("confirm_body") : "";
   $("askWhat").textContent = m.text;
+  const why = !confirm ? "" : /the focused element is unknown/.test(m.text) ? t("why_unknown") : /where Return may send/.test(m.text) ? t("why_return") : "";
+  $("askWhy").textContent = why;
+  $("askWhy").classList.toggle("show", !!why);
   $("askYes").textContent = t(confirm ? "allow" : "consent_yes");
   $("askNo").textContent = t(confirm ? "deny" : "consent_no");
   const tick = () => { $("askCount").textContent = t("seconds")(Math.max(0, ask ? ask.left : 0)); };
@@ -342,7 +455,20 @@ window.ff = function (m) {
       if (m.ok) $("key").value = "";
       break;
     }
-    case "line": add(m.kind, m.text); break;
+    case "line": if (m.kind === "raw") rawLine(m.text); else add(m.kind, m.text); break;
+    case "progress": $("progress").textContent = t("step")(m.step, m.max); break;
+    case "step": addCard(m.card); break;
+    case "step_safety":
+      if (m.outcome) badge(m.cmd_id, "s " + (m.outcome === "allow" ? "ok" : m.outcome === "block" ? "bad" : "ask"), t("s_" + m.outcome) || m.outcome);
+      break;
+    case "step_result": {
+      badge(m.cmd_id, "r " + (m.ok ? "ok" : "bad"), t(m.ok ? "r_ok" : "r_bad"));
+      const c = cards[m.cmd_id];
+      if (c && !m.ok && m.error) { c.box.querySelectorAll(".err").forEach(n => n.remove()); const e = el("div", "err", m.error); e.dir = "auto"; c.box.querySelector(".main").appendChild(e); }
+      break;
+    }
+    case "status": $("status").textContent = t("l_" + m.label) || m.label; break;
+    case "notice": notice(m.kind); break;
     case "ask": openAsk(m); break;
     case "ask_closed": if (ask && ask.id === m.id) closeAsk(); break;
     case "busy": setBusy(m.busy); if (m.busy) add("log", t("busy")); break;
