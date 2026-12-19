@@ -5,6 +5,17 @@
 /// The default, when Settings has none.
 pub const DEFAULT: &str = "Ctrl+Alt+Space";
 
+/// Tried in order when Settings has none and the one before is taken by
+/// another app: the first that registers is the hotkey.
+pub const FALLBACKS: [&str; 3] = [DEFAULT, "Ctrl+Alt+F", "Ctrl+Shift+Space"];
+
+/// The combos to try for the hotkey setting `text`: just that one when the
+/// user chose it (their choice is never silently replaced), else FALLBACKS.
+pub fn candidates(text: &str) -> Vec<&str> {
+    let t = text.trim();
+    if t.is_empty() { FALLBACKS.to_vec() } else { vec![t] }
+}
+
 /// RegisterHotKey modifiers.
 pub const MOD_ALT: u32 = 0x0001;
 pub const MOD_CONTROL: u32 = 0x0002;
@@ -76,6 +87,15 @@ pub fn parse(text: &str) -> Result<Hotkey, String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_empty_setting_falls_back_in_order_and_a_chosen_one_does_not() {
+        assert_eq!(candidates(""), vec!["Ctrl+Alt+Space", "Ctrl+Alt+F", "Ctrl+Shift+Space"]);
+        assert_eq!(candidates("  Ctrl+Win+K "), vec!["Ctrl+Win+K"]);
+        for c in FALLBACKS {
+            assert!(parse(c).is_ok(), "{c}");
+        }
+    }
     use super::*;
 
     #[test]

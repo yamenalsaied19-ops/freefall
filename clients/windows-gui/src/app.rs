@@ -193,23 +193,32 @@ impl HotkeyThread {
                     unsafe {
                         let _ = UnregisterHotKey(None, HOTKEY_ID);
                     }
-                    let shown = if text.trim().is_empty() {
-                        hotkey::DEFAULT
-                    } else {
-                        text.trim()
-                    };
-                    let (ok, error) = match hotkey::parse(text) {
-                        // SAFETY: as above.
-                        Ok(k) => match unsafe { RegisterHotKey(None, HOTKEY_ID, HOT_KEY_MODIFIERS(k.mods), k.vk) } {
-                            Ok(()) => (true, None),
-                            Err(e) => (false, Some(e.message())),
-                        },
-                        Err(e) => (false, Some(e)),
-                    };
+                    // The first candidate that registers wins; when none do,
+                    // report the first (the one the user expects).
+                    let tries = hotkey::candidates(text);
+                    let mut result = None;
+                    for (i, combo) in tries.iter().enumerate() {
+                        let outcome = match hotkey::parse(combo) {
+                            // SAFETY: as above.
+                            Ok(k) => unsafe { RegisterHotKey(None, HOTKEY_ID, HOT_KEY_MODIFIERS(k.mods), k.vk) }
+                                .map_err(|e| e.message()),
+                            Err(e) => Err(e),
+                        };
+                        match outcome {
+                            Ok(()) => {
+                                result = Some((i, *combo, true, None));
+                                break;
+                            }
+                            Err(e) if result.is_none() => result = Some((i, *combo, false, Some(e))),
+                            Err(_) => {}
+                        }
+                    }
+                    let (i, combo, ok, error) = result.unwrap_or((0, hotkey::DEFAULT, false, None));
                     send(Ev::Ui(ToUi::Hotkey {
-                        combo: shown.into(),
+                        combo: combo.into(),
                         ok,
                         error,
+                        taken: (ok && i > 0).then(|| tries[0].to_string()),
                     }));
                 };
                 register(&shared.lock().map(|c| c.clone()).unwrap_or_default());
@@ -489,6 +498,12 @@ pub fn run() -> ! {
     };
     let hotkeys = HotkeyThread::start(prefs.hotkey.clone(), send.clone());
     let mut ring = Ring::new();
+    let mut sounds_on = prefs.sounds;
+    let chime = move |on: bool, s: crate::sounds::Sound| {
+        if on {
+            crate::sounds::play(s);
+        }
+    };
     if hotkeys.is_none()
         && let Ok(mut s) = hotkey_status.lock()
     {
@@ -496,6 +511,7 @@ pub fn run() -> ! {
             combo: prefs.hotkey.clone(),
             ok: false,
             error: Some("the hotkey thread did not start".into()),
+            taken: None,
         });
     }
 
@@ -534,6 +550,7 @@ pub fn run() -> ! {
                         }
                         pill_state.apply(&window, &webview);
                     }
+                    ToUi::Done { ok: true, .. } => chime(sounds_on, crate::sounds::Sound::Done),
                     ToUi::Hotkey { .. } => {
                         if let Ok(mut s) = hotkey_status.lock() {
                             *s = Some(m);
@@ -542,6 +559,7 @@ pub fn run() -> ! {
                     // A question needs the user: bring the window up, and
                     // remember which app had focus (Drive types into it).
                     ToUi::Ask { .. } => {
+                        chime(sounds_on, crate::sounds::Sound::NeedsYou);
                         // SAFETY: reads the foreground window's handle only.
                         let fg = unsafe { GetForegroundWindow() };
                         focus.before_question(fg.0 as isize, window.hwnd());
@@ -605,6 +623,7 @@ pub fn run() -> ! {
             }
             Event::UserEvent(Ev::Prefs(p)) => {
                 pill_state.always_on_top = p.always_on_top;
+                sounds_on = p.sounds;
                 if pill_state.saved.is_none() {
                     window.set_always_on_top(p.always_on_top);
                 }

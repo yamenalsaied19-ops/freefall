@@ -44,6 +44,13 @@ pub enum FromUi {
         trusted_apps: Vec<String>,
         #[serde(default)]
         send_sites: Vec<String>,
+        /// None (an older page) keeps what is saved.
+        #[serde(default)]
+        cursor_speed: Option<crate::settings::CursorSpeed>,
+        #[serde(default)]
+        sounds: Option<bool>,
+        #[serde(default)]
+        talk_key: Option<String>,
     },
     /// Remove the stored key of `provider`.
     ForgetKey { provider: String },
@@ -94,6 +101,11 @@ pub enum ToUi {
         send_sites: Vec<String>,
         /// The built-in AI-chat sites Smart Auto may send to.
         ai_sites: Vec<String>,
+        cursor_speed: crate::settings::CursorSpeed,
+        sounds: bool,
+        talk_key: String,
+        /// The talk-key choices, in order.
+        talk_keys: Vec<String>,
     },
     /// A line of the run. `kind`: say (the agent's reply), error, or raw
     /// (the end-of-run lines, shown only in the raw log).
@@ -188,6 +200,8 @@ pub enum ToUi {
         combo: String,
         ok: bool,
         error: Option<String>,
+        /// The default was taken, so this is a fallback: tell the user once.
+        taken: Option<String>,
     },
     Done {
         ok: bool,

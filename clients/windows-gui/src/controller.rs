@@ -55,6 +55,8 @@ pub struct Prefs {
     pub always_on_top: bool,
     /// The hotkey text; empty is Ctrl+Alt+Space.
     pub hotkey: String,
+    pub sounds: bool,
+    pub talk_key: String,
 }
 
 /// What the window itself must do after a message.
@@ -184,16 +186,33 @@ impl Controller {
                 trust,
                 trusted_apps,
                 send_sites,
+                cursor_speed,
+                sounds,
+                talk_key,
             } => {
-                // The trust lists are checked first: a bad entry saves nothing.
+                // The trust lists and talk key are checked first: a bad
+                // entry saves nothing.
                 let lists = crate::trust::clean_apps(&trusted_apps)
-                    .and_then(|apps| Ok((apps, crate::trust::clean_sites(&send_sites)?)));
+                    .and_then(|apps| Ok((apps, crate::trust::clean_sites(&send_sites)?)))
+                    .and_then(|l| match &talk_key {
+                        Some(k) => crate::ptt::parse(k).map(|_| l),
+                        None => Ok(l),
+                    });
                 let r = lists.and_then(|(apps, sites)| {
                     self.save(&provider, &model, &key, max_turns, &hotkey, always_on_top)?;
                     let mut s = self.settings();
                     s.trust = trust;
                     s.trusted_apps = apps;
                     s.send_sites = sites;
+                    if let Some(c) = cursor_speed {
+                        s.cursor_speed = c;
+                    }
+                    if let Some(on) = sounds {
+                        s.sounds = on;
+                    }
+                    if let Some(k) = talk_key {
+                        s.talk_key = k.trim().to_string();
+                    }
                     settings::save(self.settings_path.as_deref(), &s)
                 });
                 let saved = r.is_ok();
@@ -238,6 +257,8 @@ impl Controller {
         Prefs {
             always_on_top: s.always_on_top,
             hotkey: s.hotkey,
+            sounds: s.sounds,
+            talk_key: s.talk_key,
         }
     }
 
@@ -255,16 +276,18 @@ impl Controller {
             presets: crate::presets::presets(),
             max_turns: s.max_turns,
             max_turns_limit: settings::MAX_TURNS,
-            hotkey: if s.hotkey.is_empty() {
-                crate::hotkey::DEFAULT.into()
-            } else {
-                s.hotkey.clone()
-            },
+            // Empty while the user has chosen none, so a save keeps the
+            // fallback list (the page shows the default as a placeholder).
+            hotkey: s.hotkey.clone(),
             always_on_top: s.always_on_top,
             trust: s.trust,
             trusted_apps: s.trusted_apps.clone(),
             send_sites: s.send_sites.clone(),
             ai_sites: crate::trust::AI_CHAT_SITES.iter().map(|s| s.to_string()).collect(),
+            cursor_speed: s.cursor_speed,
+            sounds: s.sounds,
+            talk_key: s.talk_key.clone(),
+            talk_keys: crate::ptt::KEYS.iter().map(|(k, _)| k.to_string()).collect(),
         }
     }
 
@@ -718,7 +741,9 @@ mod tests {
             e,
             Effect::Prefs(Prefs {
                 always_on_top: true,
-                hotkey: "Ctrl+Shift+F".into()
+                hotkey: "Ctrl+Shift+F".into(),
+                sounds: true,
+                talk_key: String::new(),
             })
         );
         let e =

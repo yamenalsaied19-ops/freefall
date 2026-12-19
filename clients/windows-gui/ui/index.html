@@ -330,6 +330,7 @@ const T = {
     l_Thinking: "Thinking", l_Working: "Working", "l_Waiting for you": "Waiting for you", l_Listening: "Ready", l_Paused: "Paused",
     hotkey: "Show/hide hotkey", hotkey_help: "Ctrl, Alt or Win plus a key, e.g. Ctrl+Alt+Space.",
     hotkey_ok: k => `${k} is active.`, hotkey_bad: k => `${k} is not active: another app may already use it. Pick another and save.`,
+    hotkey_taken: (old, k) => `${old} is taken by another app, so Freefall's hotkey is ${k}. You can change it in Settings.`,
     on_top: "Keep Freefall above other windows", pill_start: "Driving… Esc twice stops",
     "l_Starting engine": "Starting engine…", "l_Opening app": "Opening the app…",
     trust: "Autonomy", trust_careful: "Careful", trust_smart: "Smart Auto",
@@ -389,6 +390,7 @@ const T = {
     l_Thinking: "يفكر", l_Working: "يعمل", "l_Waiting for you": "بانتظارك", l_Listening: "جاهز", l_Paused: "متوقف مؤقتاً",
     hotkey: "اختصار الإظهار/الإخفاء", hotkey_help: "Ctrl أو Alt أو Win مع مفتاح، مثل Ctrl+Alt+Space.",
     hotkey_ok: k => `الاختصار ${k} يعمل.`, hotkey_bad: k => `الاختصار ${k} لا يعمل: ربما يستخدمه تطبيق آخر. اختر غيره واحفظ.`,
+    hotkey_taken: (old, k) => `يستخدم تطبيق آخر ${old}، لذا اختصار Freefall هو ${k}. يمكنك تغييره من الإعدادات.`,
     on_top: "إبقاء Freefall فوق النوافذ الأخرى", pill_start: "يتحكم الآن… اضغط Esc مرتين للإيقاف",
     "l_Starting engine": "جاري تشغيل المحرك…", "l_Opening app": "جاري فتح التطبيق…",
     trust: "الاستقلالية", trust_careful: "حذر", trust_smart: "تلقائي ذكي",
@@ -694,7 +696,7 @@ window.ff = function (m) {
     case "settings":
       state.providers = m.providers; state.provider = m.provider; state.model = m.model; state.driveNotice = m.drive_notice;
       state.presets = m.presets || []; state.maxTurns = m.max_turns; state.maxTurnsLimit = m.max_turns_limit;
-      state.hotkey = m.hotkey || "Ctrl+Alt+Space"; state.onTop = !!m.always_on_top;
+      state.hotkey = m.hotkey || ""; state.onTop = !!m.always_on_top;
       state.trust = m.trust || "careful"; state.trustedApps = m.trusted_apps || []; state.sendSites = m.send_sites || []; state.aiSites = m.ai_sites || [];
       if ($("setOv").classList.contains("show")) {
         const v = $("prov").value; fillSettings(); $("prov").value = v;
@@ -729,7 +731,10 @@ window.ff = function (m) {
       else if (m.status === "unverified") push(el("div", "verified no", t("unverified")));
       break;
     case "model": models[m.role] = m.model; renderModel(); break;
-    case "hotkey": state.hk = m; renderHotkey(); break;
+    case "hotkey":
+      state.hk = m; renderHotkey();
+      if (m.taken) push(el("div", "notice", t("hotkey_taken")(m.taken, m.combo)));
+      break;
     case "notice": notice(m.kind); break;
     case "apps": apps = m.apps || []; renderApps(); break;
     case "launched":

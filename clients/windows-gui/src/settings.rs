@@ -80,6 +80,17 @@ pub struct Settings {
     /// How fast Drive's pointer glides to its target.
     #[serde(default)]
     pub cursor_speed: CursorSpeed,
+    /// Four short sounds (listening, heard, needs you, done). Silent anyway
+    /// while Focus Assist, a full-screen app or a presentation is on.
+    #[serde(default = "yes")]
+    pub sounds: bool,
+    /// The hold-to-talk key; empty is Right Ctrl (`ptt.rs`).
+    #[serde(default)]
+    pub talk_key: String,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Drive's gliding cursor: Relaxed is easy to follow, Fast barely slows a task.
@@ -134,6 +145,8 @@ impl Default for Settings {
             trusted_apps: Vec::new(),
             send_sites: Vec::new(),
             cursor_speed: CursorSpeed::Normal,
+            sounds: true,
+            talk_key: String::new(),
         }
     }
 }
