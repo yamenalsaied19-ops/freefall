@@ -111,7 +111,16 @@ impl Settings {
                 "FREEFALL_MAX_TURNS".to_string(),
                 self.max_turns.min(MAX_TURNS).to_string(),
             ));
+        } else {
+            env.push((
+                "FREEFALL_DRIVE_MAX_TURNS".to_string(),
+                crate::task::DRIVE_TURNS.to_string(),
+            ));
         }
+        // The brain's own time limit (120 s by default) ends a run a little
+        // before the app's, so a long Drive task ends cleanly, not "timed out".
+        let seconds = crate::task::seconds_for(crate::task::budget_turns(self.max_turns.min(MAX_TURNS)));
+        env.push(("FREEFALL_MAX_SECONDS".to_string(), (seconds - 15).to_string()));
         if let Some(key) = keys.get(p.key_env) {
             env.push((p.key_env.to_string(), key));
         }
@@ -241,7 +250,11 @@ mod tests {
         };
         assert_eq!(
             s.brain_env(&keys),
-            [("FREEFALL_PROVIDER".into(), "gemini:gemini-3.1-flash-lite".into())]
+            [
+                ("FREEFALL_PROVIDER".into(), "gemini:gemini-3.1-flash-lite".into()),
+                ("FREEFALL_DRIVE_MAX_TURNS".into(), "24".into()),
+                ("FREEFALL_MAX_SECONDS".into(), "705".into()),
+            ]
         );
         keys.set("GEMINI_API_KEY", "FAKE_KEY_GEMINI").unwrap();
         let env = s.brain_env(&keys);

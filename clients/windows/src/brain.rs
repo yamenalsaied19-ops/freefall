@@ -34,6 +34,29 @@ pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
     python.is_file().then_some(python)
 }
 
+/// The brain's Python for the client at `exe`: the one bundled next to it,
+/// else the installed one under `program_files` (`%ProgramFiles%`), so a
+/// client run from a build folder (`target\release\freefall-gui.exe`)
+/// still finds Freefall's installed brain. This is the Python
+/// `freefall-brain.cmd` runs; it is started directly (not through cmd.exe)
+/// so the client owns the process, gives it no window and can stop it.
+pub fn locate_python(exe: &Path, program_files: Option<&Path>) -> Option<PathBuf> {
+    bundled_python(exe).or_else(|| {
+        let python = program_files?
+            .join("Freefall")
+            .join("brain")
+            .join("python")
+            .join("python.exe");
+        python.is_file().then_some(python)
+    })
+}
+
+/// [`locate_python`] with this computer's `%ProgramFiles%`.
+pub fn find_python(exe: &Path) -> Option<PathBuf> {
+    let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    locate_python(exe, pf.as_deref())
+}
+
 /// The brain command `freefall-brain.cmd` runs, on `addr`.
 /// `token`: the owner token the brain proves to this client.
 pub fn command(python: &Path, addr: SocketAddr, token: &str) -> Command {
@@ -58,8 +81,22 @@ pub fn command(python: &Path, addr: SocketAddr, token: &str) -> Command {
     for (name, value) in extra_env() {
         cmd.env(name, value);
     }
+    no_window(&mut cmd);
     cmd
 }
+
+/// The brain runs with no console window: from the app (a windowed
+/// program) a console would pop up, and closing it would kill the brain.
+/// Its output is piped to the client anyway.
+#[cfg(windows)]
+fn no_window(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn no_window(_: &mut Command) {}
 
 /// Variables the brain this process starts gets on top of its environment:
 /// the Freefall app sets the planner (`FREEFALL_PROVIDER`) and its key from
@@ -73,7 +110,7 @@ pub fn set_extra_env(vars: Vec<(String, String)>) {
     }
 }
 
-fn extra_env() -> Vec<(String, String)> {
+pub fn extra_env() -> Vec<(String, String)> {
     EXTRA_ENV.lock().map(|env| env.clone()).unwrap_or_default()
 }
 
@@ -253,7 +290,7 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
             ..unverified()
         });
     }
-    let Some(python) = bundled_python(exe) else {
+    let Some(python) = find_python(exe) else {
         return Ok(unverified());
     };
     match owner::place(addr, &|a| owner::listener(a, PROBE_WAIT))? {
@@ -271,6 +308,144 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
                 owner_token: Some(token),
             })
         }
+    }
+}
+
+/// How the [`Keeper`] starts a brain on `addr` proving `token`; None when
+/// there is no brain to start (Freefall is not installed).
+pub type Spawn = Box<dyn Fn(SocketAddr, &str) -> Option<Command> + Send>;
+
+/// Where a task's brain is: the URL and, for a brain the app started, the
+/// token it proves (None: a Freefall brain someone else runs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ready {
+    pub url: String,
+    pub owner_token: Option<String>,
+}
+
+struct Running {
+    brain: StartedBrain,
+    addr: SocketAddr,
+    token: String,
+    /// The settings it started with; new settings need a new brain.
+    env: Vec<(String, String)>,
+}
+
+/// The app's brain (the "engine"): started on the first task when none
+/// listens, kept for the next tasks so each one starts at once, started
+/// again when Settings change it or it died, and stopped with the app.
+/// The brain also exits by itself when the app does (its stdin closes).
+pub struct Keeper {
+    url: String,
+    spawn: Spawn,
+    wait: Duration,
+    running: Option<Running>,
+    /// Restarts after a crash with no good task in between.
+    crashes: u32,
+}
+
+/// How many times in a row a crashed brain is started again at once.
+pub const MAX_CRASH_RESTARTS: u32 = 1;
+
+impl Keeper {
+    pub fn new(url: &str, spawn: Spawn, wait: Duration) -> Keeper {
+        Keeper {
+            url: url.to_string(),
+            spawn,
+            wait,
+            running: None,
+            crashes: 0,
+        }
+    }
+
+    /// The installed brain for the client at `exe` (see [`find_python`]).
+    pub fn installed(url: &str, exe: &Path) -> Keeper {
+        let python = find_python(exe);
+        Keeper::new(
+            url,
+            Box::new(move |addr, token| python.as_deref().map(|p| command(p, addr, token))),
+            START_WAIT,
+        )
+    }
+
+    /// A brain ready for a task. `starting` is called before a brain is
+    /// started (the app shows "Starting engine…"). The error is short; the
+    /// brain's own output follows it on the next lines.
+    pub fn ensure(&mut self, starting: &mut dyn FnMut()) -> Result<Ready, String> {
+        let env = extra_env();
+        if let Some(r) = self.running.as_mut() {
+            if r.brain.exited().is_some() {
+                // Died since the last task: start it again below.
+                self.running = None;
+                self.crashes += 1;
+            } else if r.env != env || !listening(r.addr) {
+                // New settings (provider, key, limits), or it stopped answering.
+                self.stop();
+            } else {
+                return Ok(Ready {
+                    url: owner::url(r.addr),
+                    owner_token: Some(r.token.clone()),
+                });
+            }
+        }
+        let addr = freefall_client_core::transport::loopback_addr(&self.url)?;
+        let addr = match owner::place(addr, &|a| owner::listener(a, PROBE_WAIT))? {
+            // A Freefall brain someone else runs (freefall-brain.cmd): use it.
+            Place::Use(_) => {
+                return Ok(Ready {
+                    url: self.url.clone(),
+                    owner_token: None,
+                });
+            }
+            Place::Start { addr, .. } => addr,
+        };
+        let token = owner::random_hex()?;
+        let Some(cmd) = (self.spawn)(addr, &token) else {
+            return Err(format!(
+                "cannot reach the brain: nothing listens on {addr} and Freefall's engine is not installed here. {START_HINT}"
+            ));
+        };
+        starting();
+        let brain = StartedBrain::start(cmd, addr, self.wait)?;
+        self.running = Some(Running {
+            brain,
+            addr,
+            token: token.clone(),
+            env,
+        });
+        Ok(Ready {
+            url: owner::url(addr),
+            owner_token: Some(token),
+        })
+    }
+
+    /// After a task: whether the brain died during it, and why. A good task
+    /// resets the crash count.
+    pub fn after_task(&mut self) -> Option<String> {
+        let why = self.running.as_mut().and_then(|r| r.brain.exited());
+        if why.is_some() {
+            self.running = None;
+            self.crashes += 1;
+        } else {
+            self.crashes = 0;
+        }
+        why
+    }
+
+    /// Whether a brain that died should be started again right away (once
+    /// in a row; after that only the next task starts one).
+    pub fn should_restart(&self) -> bool {
+        self.running.is_none() && (1..=MAX_CRASH_RESTARTS).contains(&self.crashes)
+    }
+
+    /// Whether this keeper runs a brain now.
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Stop the brain this keeper started (Quit). Safe to repeat.
+    pub fn stop(&mut self) {
+        self.running = None;
     }
 }
 
@@ -467,5 +642,95 @@ mod tests {
             why,
             "the brain exited (exit code 4) during the run. Its output:\nbrain: error: boom"
         );
+    }
+
+    #[cfg(unix)]
+    fn stand_in(started: Arc<Mutex<u32>>) -> Spawn {
+        Box::new(move |addr, _token| {
+            *started.lock().unwrap() += 1;
+            Some(sh(&format!(
+                "exec python3 -c 'import socket, time; s = socket.socket(); \
+                 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((\"127.0.0.1\", {})); s.listen(); time.sleep(60)'",
+                addr.port()
+            )))
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_keeper_starts_one_brain_and_keeps_it_for_the_next_tasks() {
+        let addr = free_addr();
+        let started = Arc::new(Mutex::new(0));
+        let mut k = Keeper::new(&owner::url(addr), stand_in(started.clone()), Duration::from_secs(20));
+        let mut shown = 0;
+        let first = k.ensure(&mut || shown += 1).unwrap();
+        assert!(first.owner_token.is_some());
+        assert_eq!(shown, 1, "the app says the engine is starting");
+        let again = k.ensure(&mut || shown += 1).unwrap();
+        assert_eq!(again, first, "the same brain, at once");
+        assert_eq!((*started.lock().unwrap(), shown), (1, 1));
+        assert_eq!(k.after_task(), None);
+        k.stop();
+        assert!(!listening(addr), "Quit stops it");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_keeper_restarts_the_brain_for_new_settings() {
+        let addr = free_addr();
+        let started = Arc::new(Mutex::new(0));
+        let mut k = Keeper::new(&owner::url(addr), stand_in(started.clone()), Duration::from_secs(20));
+        let a = k.ensure(&mut || {}).unwrap();
+        k.running.as_mut().unwrap().env = vec![("FREEFALL_PROVIDER".into(), "old".into())];
+        let b = k.ensure(&mut || {}).unwrap();
+        assert_ne!(a.owner_token, b.owner_token);
+        assert_eq!(*started.lock().unwrap(), 2);
+        k.stop();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_brain_that_died_is_started_again_once() {
+        let addr = free_addr();
+        let started = Arc::new(Mutex::new(0));
+        let mut k = Keeper::new(&owner::url(addr), stand_in(started.clone()), Duration::from_secs(20));
+        k.ensure(&mut || {}).unwrap();
+        // It dies during a task.
+        let _ = k.running.as_mut().unwrap().brain.child.kill();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let why = loop {
+            if let Some(why) = k.after_task() {
+                break why;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(why.contains("during the run"), "{why}");
+        assert!(k.should_restart(), "once, right away");
+        k.ensure(&mut || {}).unwrap();
+        assert_eq!(*started.lock().unwrap(), 2);
+        assert!(k.is_running());
+        k.stop();
+    }
+
+    #[test]
+    fn without_an_installed_engine_the_error_says_what_to_do() {
+        let mut k = Keeper::new(&owner::url(free_addr()), Box::new(|_, _| None), START_WAIT);
+        let err = k.ensure(&mut || panic!("nothing starts")).unwrap_err();
+        assert!(err.starts_with("cannot reach the brain:"), "{err}");
+        assert!(err.contains("freefall-brain.cmd"), "{err}");
+    }
+
+    #[test]
+    fn the_installed_python_is_found_from_a_build_folder() {
+        let root = std::env::temp_dir().join(format!("freefall-pf-{}", std::process::id()));
+        let python = root.join("Freefall").join("brain").join("python");
+        std::fs::create_dir_all(&python).unwrap();
+        let exe = Path::new("target").join("release").join("freefall-gui.exe");
+        assert_eq!(locate_python(&exe, Some(&root)), None);
+        std::fs::write(python.join("python.exe"), b"").unwrap();
+        assert_eq!(locate_python(&exe, Some(&root)), Some(python.join("python.exe")));
+        assert_eq!(locate_python(&exe, None), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

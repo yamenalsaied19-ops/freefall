@@ -17,6 +17,7 @@ use crate::bridge::{self, Bridge};
 use crate::msg::{self, AppInfo, FromUi, ToUi};
 use crate::settings::{self, KeyStore, Settings};
 use crate::task;
+use crate::tidy;
 use crate::timeline::{self, Timeline};
 
 /// Runs one task: `freefall_windows::run_real` in the app.
@@ -71,6 +72,39 @@ pub struct Controller {
     apps: AppsFn,
     launch: LaunchFn,
     pill: Option<PillFn>,
+    /// How long an app opened for "In one app" may take to show a window.
+    open_wait: std::time::Duration,
+}
+
+/// The status label while an app opens (the page says it in its language).
+pub const OPENING: &str = "Opening app";
+const OPEN_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The end of a task: one short line, in the user's language when the page
+/// knows this failure; the detail (window lists, the brain's output) in the raw log.
+fn finish(b: &Bridge, result: Result<(), String>) {
+    let Err(e) = result else {
+        b.send(ToUi::Done {
+            ok: true,
+            error: None,
+            code: None,
+            arg: None,
+        });
+        return;
+    };
+    let t = tidy::tidy(&e);
+    if let Some(raw) = t.raw {
+        b.send(ToUi::Line {
+            kind: "raw".into(),
+            text: raw,
+        });
+    }
+    b.send(ToUi::Done {
+        ok: false,
+        error: Some(t.short),
+        code: t.code,
+        arg: t.arg,
+    });
 }
 
 impl Controller {
@@ -93,6 +127,7 @@ impl Controller {
             apps: os.apps,
             launch: os.launch,
             pill: os.pill,
+            open_wait: task::OPEN_WAIT,
         }
     }
 
@@ -231,10 +266,7 @@ impl Controller {
     }
 
     fn fail(&self, why: String) {
-        self.bridge.send(ToUi::Done {
-            ok: false,
-            error: Some(why),
-        });
+        finish(&self.bridge, Err(why));
     }
 
     fn run_task(&self, text: &str, mode: &str, app: &str, drive_ok: bool) {
@@ -262,13 +294,16 @@ impl Controller {
         if let Ok(mut s) = self.stop.lock() {
             *s = Some(stop.clone());
         }
-        let (b, run, busy, consent_path, stop_slot) = (
+        let (b, run, busy, consent_path, stop_slot, apps, launch) = (
             self.bridge.clone(),
             self.run.clone(),
             self.busy.clone(),
             self.consent_path.clone(),
             self.stop.clone(),
+            self.apps.clone(),
+            self.launch.clone(),
         );
+        let open_wait = self.open_wait;
         std::thread::spawn(move || {
             // The live timeline: one card per step, as the task runs.
             let max = if max_turns > 0 {
@@ -300,11 +335,18 @@ impl Controller {
                     text: line,
                 });
             };
-            let result = run(&a, ui, &mut out);
-            b.send(ToUi::Done {
-                ok: result.is_ok(),
-                error: result.err(),
-            });
+            // "In one app" with the app closed: open it, then run.
+            let opened = match (a.mode, a.private.as_deref()) {
+                (Mode::Background, Some(name)) => {
+                    task::open_if_closed(name, apps.as_ref(), launch.as_ref(), open_wait, OPEN_POLL, &mut || {
+                        b.send(ToUi::Status { label: OPENING.into() })
+                    })
+                    .map(|_| ())
+                }
+                _ => Ok(()),
+            };
+            let result = opened.and_then(|()| run(&a, ui, &mut out));
+            finish(&b, result);
             if let Ok(mut s) = stop_slot.lock() {
                 *s = None;
             }
@@ -415,11 +457,11 @@ mod tests {
     fn no_key_no_run_and_drive_needs_the_dialog() {
         let h = harness("refuse", never_runs());
         h.c.handle(r#"{"t":"run","text":"hi","mode":"plan"}"#);
-        assert!(matches!(wait_done(&h), ToUi::Done { ok: false, error: Some(e) } if e.contains("API key")));
+        assert!(matches!(wait_done(&h), ToUi::Done { ok: false, error: Some(e), .. } if e.contains("API key")));
         h.keys.set("OPENROUTER_API_KEY", "FAKE_KEY_OPENROUTER").unwrap();
         h.sent.lock().unwrap().clear();
         h.c.handle(r#"{"t":"run","text":"hi","mode":"drive"}"#);
-        assert!(matches!(wait_done(&h), ToUi::Done { ok: false, error: Some(e) } if e.contains("Drive dialog")));
+        assert!(matches!(wait_done(&h), ToUi::Done { ok: false, error: Some(e), .. } if e.contains("Drive dialog")));
         let _ = std::fs::remove_dir_all(&h.dir);
     }
 
@@ -486,7 +528,7 @@ mod tests {
         h.c.handle(r#"{"t":"run","text":"one","mode":"plan"}"#);
         assert!(h.c.busy());
         h.c.handle(r#"{"t":"run","text":"two","mode":"plan"}"#);
-        assert!(matches!(wait_done(&h), ToUi::Done { ok: false, error: Some(e) } if e.contains("already running")));
+        assert!(matches!(wait_done(&h), ToUi::Done { ok: false, error: Some(e), .. } if e.contains("already running")));
         drop(held);
         let _ = std::fs::remove_dir_all(&h.dir);
     }
@@ -662,6 +704,105 @@ mod tests {
             drive: true
         }));
         assert_eq!(made.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn in_one_app_a_closed_app_is_opened_and_the_task_runs() {
+        use std::sync::atomic::AtomicBool;
+        let ran = Arc::new(AtomicBool::new(false));
+        let r = ran.clone();
+        let run: RunFn = Arc::new(move |a: &Args, _ui: Ui, _out: &mut dyn FnMut(String)| {
+            assert_eq!(a.private.as_deref(), Some("notepad"));
+            r.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        let mut h = harness("open-closed", run);
+        let launched = Arc::new(AtomicBool::new(false));
+        let (l1, l2) = (launched.clone(), launched.clone());
+        h.c.apps = Arc::new(move || {
+            if l1.load(Ordering::SeqCst) {
+                vec![AppInfo {
+                    name: "Notepad".into(),
+                    title: String::new(),
+                    windows: 1,
+                }]
+            } else {
+                Vec::new()
+            }
+        });
+        h.c.launch = Arc::new(move |_| {
+            l2.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        h.keys.set("OPENROUTER_API_KEY", "FAKE_KEY_OPENROUTER").unwrap();
+        h.c.handle(r#"{"t":"run","text":"كتوب مرحبا","mode":"app","app":"notepad"}"#);
+        assert!(matches!(wait_done(&h), ToUi::Done { ok: true, .. }));
+        assert!(launched.load(Ordering::SeqCst) && ran.load(Ordering::SeqCst));
+        assert!(h.sent.lock().unwrap().contains(&ToUi::Status { label: OPENING.into() }));
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn an_app_that_never_opens_is_one_clean_line() {
+        let mut h = harness("never-opens", never_runs());
+        h.c.apps = Arc::new(Vec::new);
+        h.c.open_wait = Duration::from_millis(30);
+        h.keys.set("OPENROUTER_API_KEY", "FAKE_KEY_OPENROUTER").unwrap();
+        h.c.handle(r#"{"t":"run","text":"x","mode":"app","app":"notepad"}"#);
+        match wait_done(&h) {
+            ToUi::Done {
+                ok: false,
+                error: Some(e),
+                code: Some("app_not_started"),
+                arg: Some(a),
+            } => {
+                assert_eq!(a, "notepad");
+                assert!(!e.contains('\n'), "{e}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn a_window_dump_goes_to_the_raw_log_not_the_chat() {
+        let run: RunFn = Arc::new(|_: &Args, _: Ui, _: &mut dyn FnMut(String)| {
+            Err("no visible window of an app named \"notepad\"; start it first. Windows considered (titles can name your files; edit them before sharing this):\n  a explorer.exe\n  b explorer.exe".into())
+        });
+        let h = harness("dump", run);
+        h.keys.set("OPENROUTER_API_KEY", "FAKE_KEY_OPENROUTER").unwrap();
+        h.c.handle(r#"{"t":"run","text":"x","mode":"app","app":"notepad"}"#);
+        match wait_done(&h) {
+            ToUi::Done {
+                ok: false,
+                error: Some(e),
+                code: Some("app_missing"),
+                ..
+            } => assert!(!e.contains("explorer"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            h.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|m| matches!(m, ToUi::Line { kind, text } if kind == "raw" && text.contains("b explorer.exe")))
+        );
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn drive_gets_more_turns_and_time_by_default() {
+        let h = harness("drive-turns", never_runs());
+        h.keys.set("OPENROUTER_API_KEY", "FAKE_KEY_OPENROUTER").unwrap();
+        let env = Settings::default().brain_env(h.keys.as_ref());
+        assert!(env.contains(&("FREEFALL_DRIVE_MAX_TURNS".into(), task::DRIVE_TURNS.to_string())));
+        assert!(env.contains(&(
+            "FREEFALL_MAX_SECONDS".into(),
+            (task::seconds_for(task::DRIVE_TURNS) - 15).to_string()
+        )));
+        const { assert!(task::DRIVE_TURNS >= 20) };
         let _ = std::fs::remove_dir_all(&h.dir);
     }
 }

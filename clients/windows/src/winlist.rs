@@ -239,7 +239,7 @@ const TERMINAL: &str = "WindowsTerminal";
 
 /// Names Private mode never binds, whatever is on screen: each one draws
 /// windows that belong to other programs.
-fn refusal(name: &str) -> Option<String> {
+pub fn refusal(name: &str) -> Option<String> {
     // Windows Terminal holds many tabs, each running its own program, so
     // binding it could show or type into the wrong tab (public #919).
     if exe_matches(name, TERMINAL) {

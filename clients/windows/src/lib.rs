@@ -119,12 +119,26 @@ impl Ui {
 /// A real run, with the bundled brain started first when none listens
 /// (public #1213), before anything is shared.
 pub fn run_real(a: &Args, ui: Ui, print: impl FnMut(String)) -> Result<(), String> {
+    run_real_on(a, ui, print, None)
+}
+
+/// [`run_real`] on a brain the app keeps ([`brain::Keeper`]): its URL and
+/// token. If that brain has gone by now, the run starts its own as usual.
+pub fn run_real_on(a: &Args, ui: Ui, print: impl FnMut(String), kept: Option<brain::Ready>) -> Result<(), String> {
     // Refuse Drive before starting a brain or touching anything.
     if a.mode == Mode::Drive && !(ui.drive_consent && ui.confirmer.is_some()) {
         return Err(runner::DRIVE_REFUSED.into());
     }
     let exe = std::env::current_exe().unwrap_or_default();
-    let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
+    let (url, launcher) = match kept {
+        Some(r) => (r.url, r.owner_token),
+        None => (a.brain.clone(), freefall_client_core::owner::from_env(&a.brain)),
+    };
+    let a = &Args {
+        brain: url,
+        ..a.clone()
+    };
+    let ensured = brain::ensure_with(&a.brain, &exe, brain::START_WAIT, launcher)?;
     let mut started = ensured.started;
     if let Some(b) = &started {
         for note in b.notes() {

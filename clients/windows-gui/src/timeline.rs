@@ -191,10 +191,14 @@ pub fn card(step: &Step, secret_focus: bool) -> Card {
     c
 }
 
-/// The default turn limits of the brain (config.py: DRIVE_MAX_TURNS and
-/// DEFAULT_MAX_TURNS), used until the app sets its own.
+/// The turn limits when the user set none: Drive's as the app sets it
+/// (FREEFALL_DRIVE_MAX_TURNS), the others the brain's DEFAULT_MAX_TURNS.
 pub fn default_max_turns(mode: Mode) -> u32 {
-    if mode == Mode::Drive { 10 } else { 6 }
+    if mode == Mode::Drive {
+        crate::task::DRIVE_TURNS
+    } else {
+        6
+    }
 }
 
 /// One task's timeline: the step count and which field has focus.

@@ -158,7 +158,14 @@ pub enum ToUi {
     },
     Done {
         ok: bool,
+        /// One short line (English); the page prefers its own words for `code`.
         error: Option<String>,
+        /// The page's sentence for this failure (`e_<code>`), if it has one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<&'static str>,
+        /// The app the sentence names.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arg: Option<String>,
     },
     Saved {
         ok: bool,

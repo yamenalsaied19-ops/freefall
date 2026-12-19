@@ -33,12 +33,14 @@ use wry::{WebContext, WebViewBuilder};
 use crate::INDEX_HTML;
 use crate::bridge::Bridge;
 use crate::controller::{AppsFn, Controller, Effect, EnvFn, LaunchFn, Os, PillFn, Prefs, RunFn};
+use crate::engine;
 use crate::focus::FocusKeeper;
 use crate::hotkey;
 use crate::keys::CredKeys;
 use crate::msg::{self, AppInfo, FromUi, ToUi};
 use crate::pill::{self, Edge, Layout, Slot};
 use crate::startup;
+use freefall_windows::brain::Keeper;
 
 enum Ev {
     Ui(ToUi),
@@ -332,11 +334,25 @@ pub fn run() -> ! {
         Arc::new(move |m: ToUi| send(Ev::Ui(m)))
     };
     let bridge = Bridge::new(to_ui);
-    let run: RunFn = Arc::new(
-        |a: &freefall_client_core::runner::Args, ui: freefall_windows::Ui, out: &mut dyn FnMut(String)| {
-            freefall_windows::run_real(a, ui, out)
-        },
-    );
+    // The engine (brain): started on the first task, kept for the next
+    // ones, restarted when Settings change or it crashed, stopped on Quit.
+    // Found next to the app or in %ProgramFiles%\Freefall when the app runs
+    // from a build folder.
+    let exe = std::env::current_exe().unwrap_or_default();
+    let keeper: engine::Kept = Arc::new(Mutex::new(Keeper::installed(
+        freefall_client_core::protocol::DEFAULT_BRAIN_URL,
+        &exe,
+    )));
+    let run: RunFn = {
+        let keeper = keeper.clone();
+        Arc::new(
+            move |a: &freefall_client_core::runner::Args, ui: freefall_windows::Ui, out: &mut dyn FnMut(String)| {
+                engine::run(&keeper, a, ui, out, &|a, ui, out, kept| {
+                    freefall_windows::run_real_on(a, ui, out, kept)
+                })
+            },
+        )
+    };
     let set_env: EnvFn = Arc::new(freefall_windows::brain::set_extra_env);
     let apps: AppsFn = Arc::new(|| {
         freefall_windows::win::open_apps()
@@ -567,6 +583,7 @@ pub fn run() -> ! {
                     window.set_focus();
                 } else if e.id == quit_id {
                     bridge.deny_all();
+                    engine::shutdown(&keeper);
                     tray.take();
                     *control_flow = ControlFlow::Exit;
                 }

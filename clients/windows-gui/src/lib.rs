@@ -9,6 +9,7 @@
 
 pub mod bridge;
 pub mod controller;
+pub mod engine;
 pub mod focus;
 pub mod hotkey;
 pub mod msg;
@@ -17,6 +18,7 @@ pub mod presets;
 pub mod settings;
 pub mod startup;
 pub mod task;
+pub mod tidy;
 pub mod timeline;
 
 #[cfg(windows)]
