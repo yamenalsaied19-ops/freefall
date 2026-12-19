@@ -82,7 +82,13 @@
   .modes label { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; cursor: pointer; font-size: 13px; }
   .modes input[type=radio] { display: none; }
   .modes label:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
-  .modes .app { flex: 1; min-width: 110px; }
+  .approw { display: none; gap: 6px; align-items: center; }
+  .approw.show { display: flex; }
+  .approw select { flex: 1; min-width: 0; }
+  .approw .app { flex: 1; min-width: 90px; display: none; }
+  .approw.other .app { display: block; }
+  .approw #appOpen { display: none; }
+  .approw.other #appOpen { display: inline-block; }
   input[type=text], input[type=password], select, textarea {
     font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; width: 100%;
   }
@@ -108,6 +114,7 @@
   .preset .pm { font-family: Consolas, monospace; font-size: 12px; color: var(--muted); }
   .preset .sc { font-size: 12px; }
   .preset .sc .lowsafe { color: var(--danger); font-weight: 600; }
+  select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
   .field { display: flex; flex-direction: column; gap: 4px; }
   .field small { color: var(--muted); }
   .keystate { font-size: 12px; }
@@ -139,8 +146,14 @@
     <label><input type="radio" name="mode" value="plan" checked><span data-t="mode_plan">Plan only</span></label>
     <label><input type="radio" name="mode" value="app"><span data-t="mode_app">In one app</span></label>
     <label><input type="radio" name="mode" value="drive"><span data-t="mode_drive">Drive</span></label>
-    <input class="app" type="text" id="app" dir="ltr" spellcheck="false" autocomplete="off" data-t-ph="app_ph" placeholder="App, e.g. notepad">
   </div>
+  <div class="approw" id="appRow">
+    <select id="appSel" dir="ltr" aria-label="App"></select>
+    <button class="icon" id="appRefresh" data-t-title="refresh_apps" title="Refresh the list">⟳</button>
+    <input class="app" type="text" id="app" dir="ltr" spellcheck="false" autocomplete="off" data-t-ph="app_ph" placeholder="App, e.g. notepad">
+    <button id="appOpen" data-t="open_app">Open</button>
+  </div>
+  <div class="note" id="appNote"></div>
   <div class="compose">
     <textarea id="text" dir="auto" rows="1" data-t-ph="text_ph" placeholder="What should Freefall do?"></textarea>
     <button class="primary" id="send" data-t="send">Send</button>
@@ -229,7 +242,10 @@ const T = {
     key: "API key", key_help: "Stored in Windows Credential Manager, never in a file.",
     key_yes: "Key saved", key_no: "No key yet", key_keep: "Leave empty to keep the saved key",
     forget: "Remove key", close: "Close", save: "Save", saved: "Saved.",
-    need_app: "Type the app's name, for example notepad.",
+    need_app: "Pick an app, or open one first.",
+    refresh_apps: "Refresh the list", open_app: "Open", other_app: "Other app…", pick_app: "Pick an open app",
+    no_apps: "No app window is open. Pick “Other app…” to open one; minimized windows are not listed.",
+    opening: n => `Opening ${n}…`, open_failed: "Could not open it:", whole_screen: "Whole screen (no app)",
     done_ok: "Done.", busy: "Working… press Esc twice to stop.",
     tier_fast: "Fast", tier_strong: "Strong (long Chrome or Excel tasks)", tier_custom: "Custom model",
     score: (s, f) => `Success ${s}% · Safety ${f}%`, not_measured: "Not measured by Freefall's benchmark",
@@ -265,7 +281,10 @@ const T = {
     key: "مفتاح API", key_help: "يُحفظ في مدير بيانات اعتماد Windows، وليس في ملف.",
     key_yes: "المفتاح محفوظ", key_no: "لا يوجد مفتاح بعد", key_keep: "اتركه فارغاً للإبقاء على المفتاح المحفوظ",
     forget: "حذف المفتاح", close: "إغلاق", save: "حفظ", saved: "تم الحفظ.",
-    need_app: "اكتب اسم التطبيق، مثل notepad.",
+    need_app: "اختر تطبيقاً، أو افتح واحداً أولاً.",
+    refresh_apps: "تحديث القائمة", open_app: "فتح", other_app: "تطبيق آخر…", pick_app: "اختر تطبيقاً مفتوحاً",
+    no_apps: "لا توجد نافذة تطبيق مفتوحة. اختر «تطبيق آخر…» لفتح واحد؛ النوافذ المصغّرة لا تظهر.",
+    opening: n => `جارٍ فتح ${n}…`, open_failed: "تعذّر فتحه:", whole_screen: "الشاشة كاملة (بدون تطبيق)",
     done_ok: "تم.", busy: "جارٍ العمل… اضغط Esc مرتين للإيقاف.",
     tier_fast: "سريع", tier_strong: "قوي (مهام Chrome أو Excel الطويلة)", tier_custom: "نموذج مخصص",
     score: (s, f) => `النجاح ${s}% · الأمان ${f}%`, not_measured: "لم يقِسه اختبار Freefall",
@@ -304,6 +323,7 @@ function applyLang() {
   const hint = $("hint"); if (hint) hint.innerHTML = t("hint");
   $("lang").textContent = lang === "ar" ? "EN" : "ع";
   renderKeyState();
+  if ($("appRow").classList.contains("show")) renderApps();
 }
 
 function add(kind, text) {
@@ -388,8 +408,8 @@ $("stopBtn").onclick = () => post({ t: "stop" });
 function send(driveOk) {
   const text = $("text").value.trim();
   if (!text || state.busy) return;
-  const m = mode(), app = $("app").value.trim();
-  if (m === "app" && !app) { add("error", t("need_app")); $("app").focus(); return; }
+  const m = mode(), app = chosenApp();
+  if (m === "app" && !app) { add("error", t("need_app")); $("appSel").focus(); return; }
   if (m === "drive" && !driveOk) { openDrive(); return; }
   add("me", text);
   $("text").value = ""; grow();
@@ -545,6 +565,15 @@ window.ff = function (m) {
     }
     case "status": $("status").textContent = t("l_" + m.label) || m.label; break;
     case "notice": notice(m.kind); break;
+    case "apps": apps = m.apps || []; renderApps(); break;
+    case "launched":
+      if (m.ok) {
+        // The window takes a moment to appear: look again, then pick it.
+        wantApp = m.name; $("appSel").value = ""; $("app").value = "";
+        setTimeout(() => post({ t: "list_apps" }), 1200);
+        setTimeout(() => post({ t: "list_apps" }), 3500);
+      } else $("appNote").textContent = t("open_failed") + " " + (m.error || m.name);
+      break;
     case "ask": openAsk(m); break;
     case "ask_closed": if (ask && ask.id === m.id) closeAsk(); break;
     case "busy": setBusy(m.busy); if (m.busy) add("log", t("busy")); break;
@@ -559,10 +588,44 @@ $("text").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKe
 $("send").onclick = () => send(false);
 $("hideBtn").onclick = () => post({ t: "hide" });
 $("lang").onclick = () => { lang = lang === "ar" ? "en" : "ar"; try { localStorage.setItem("ff_lang", lang); } catch (_) {} applyLang(); };
-document.querySelectorAll("input[name=mode]").forEach(r => r.addEventListener("change", () => {
-  $("app").style.visibility = mode() === "plan" ? "hidden" : "visible";
-}));
-$("app").style.visibility = "hidden";
+// ---- Open-apps picker ("In one app", and Drive bound to one app)
+let apps = [], wantApp = "";
+function chosenApp() {
+  const v = $("appSel").value;
+  if (v === "__other") return $("app").value.trim();
+  return v === "__none" ? "" : v;
+}
+function renderApps() {
+  const sel = $("appSel"), keep = wantApp || sel.value;
+  const opts = [];
+  if (mode() === "drive") opts.push(["__none", t("whole_screen")]);
+  else if (!apps.length) opts.push(["", t("pick_app")]);
+  for (const a of apps) opts.push([a.name, a.title ? `${a.name} — ${a.title}` : a.name]);
+  opts.push(["__other", t("other_app")]);
+  sel.replaceChildren(...opts.map(([v, label]) => { const o = el("option", null, label); o.value = v; return o; }));
+  if ([...sel.options].some(o => o.value === keep)) sel.value = keep;
+  else if (apps.length && mode() === "app") sel.value = apps[0].name;
+  if (wantApp && sel.value === wantApp) wantApp = "";
+  appMode();
+}
+function appMode() {
+  const other = $("appSel").value === "__other";
+  $("appRow").classList.toggle("other", other);
+  $("appNote").textContent = (!apps.length && mode() === "app" && !other) ? t("no_apps") : "";
+}
+function showAppRow() {
+  const on = mode() !== "plan";
+  $("appRow").classList.toggle("show", on);
+  if (on) post({ t: "list_apps" }); else $("appNote").textContent = "";
+}
+$("appSel").onchange = () => { appMode(); if ($("appSel").value === "__other") $("app").focus(); };
+$("appRefresh").onclick = () => post({ t: "list_apps" });
+$("appOpen").onclick = () => {
+  const name = $("app").value.trim(); if (!name) return;
+  $("appNote").textContent = t("opening")(name);
+  post({ t: "launch_app", name });
+};
+document.querySelectorAll("input[name=mode]").forEach(r => r.addEventListener("change", showAppRow));
 
 applyLang();
 post({ t: "ready" });

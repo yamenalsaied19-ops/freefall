@@ -14,7 +14,7 @@ use freefall_client_core::runner::Args;
 use freefall_windows::Ui;
 
 use crate::bridge::{self, Bridge};
-use crate::msg::{self, FromUi, ToUi};
+use crate::msg::{self, AppInfo, FromUi, ToUi};
 use crate::settings::{self, KeyStore, Settings};
 use crate::task;
 use crate::timeline::{self, Timeline};
@@ -23,6 +23,18 @@ use crate::timeline::{self, Timeline};
 pub type RunFn = Arc<dyn Fn(&Args, Ui, &mut dyn FnMut(String)) -> Result<(), String> + Send + Sync>;
 /// Hands the brain its settings: `freefall_windows::brain::set_extra_env` in the app.
 pub type EnvFn = Arc<dyn Fn(Vec<(String, String)>) + Send + Sync>;
+/// The apps "In one app" can use now: `freefall_windows::win::open_apps` in the app.
+pub type AppsFn = Arc<dyn Fn() -> Vec<AppInfo> + Send + Sync>;
+/// Starts an app by program name (ShellExecute "open" in the app).
+pub type LaunchFn = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// The OS hooks the controller uses, passed in so it stays testable.
+pub struct Os {
+    pub run: RunFn,
+    pub set_env: EnvFn,
+    pub apps: AppsFn,
+    pub launch: LaunchFn,
+}
 
 /// What the window itself must do after a message.
 #[derive(Debug, PartialEq)]
@@ -41,6 +53,8 @@ pub struct Controller {
     stop: Arc<Mutex<Option<StopHandle>>>,
     run: RunFn,
     set_env: EnvFn,
+    apps: AppsFn,
+    launch: LaunchFn,
 }
 
 impl Controller {
@@ -49,8 +63,7 @@ impl Controller {
         keys: Arc<dyn KeyStore>,
         settings_path: Option<PathBuf>,
         consent_path: Option<PathBuf>,
-        run: RunFn,
-        set_env: EnvFn,
+        os: Os,
     ) -> Self {
         Controller {
             bridge,
@@ -59,8 +72,10 @@ impl Controller {
             consent_path,
             busy: Arc::new(AtomicBool::new(false)),
             stop: Arc::new(Mutex::new(None)),
-            run,
-            set_env,
+            run: os.run,
+            set_env: os.set_env,
+            apps: os.apps,
+            launch: os.launch,
         }
     }
 
@@ -121,6 +136,16 @@ impl Controller {
             }
             FromUi::Hide => return Effect::Hide,
             FromUi::Stop => self.stop_task(),
+            FromUi::ListApps => self.bridge.send(ToUi::Apps { apps: (self.apps)() }),
+            FromUi::LaunchApp { name } => {
+                let name = name.trim().trim_end_matches(".exe").to_string();
+                let r = task::valid_app_name(&name).and_then(|_| (self.launch)(&name));
+                self.bridge.send(ToUi::Launched {
+                    name,
+                    ok: r.is_ok(),
+                    error: r.err(),
+                });
+            }
         }
         Effect::None
     }
@@ -268,8 +293,24 @@ mod tests {
             keys.clone(),
             Some(dir.join("gui.json")),
             Some(dir.join("consent.json")),
-            run,
-            Arc::new(move |v| *e.lock().unwrap() = v),
+            Os {
+                run,
+                set_env: Arc::new(move |v| *e.lock().unwrap() = v),
+                apps: Arc::new(|| {
+                    vec![AppInfo {
+                        name: "notepad".into(),
+                        title: "Untitled - Notepad".into(),
+                        windows: 1,
+                    }]
+                }),
+                launch: Arc::new(|name| {
+                    if name == "notepad" {
+                        Ok(())
+                    } else {
+                        Err(format!("cannot open {name}"))
+                    }
+                }),
+            },
         );
         H {
             c,
@@ -491,6 +532,26 @@ mod tests {
                 .iter()
                 .any(|m| matches!(m, ToUi::Saved { ok: false, .. }))
         );
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn the_picker_lists_apps_and_launches_only_program_names() {
+        let h = harness("apps", never_runs());
+        h.c.handle(r#"{"t":"list_apps"}"#);
+        h.c.handle(r#"{"t":"launch_app","name":"notepad.exe"}"#);
+        h.c.handle(r#"{"t":"launch_app","name":"cmd /c del *"}"#);
+        let sent = h.sent.lock().unwrap();
+        assert!(matches!(&sent[0], ToUi::Apps { apps } if apps[0].name == "notepad"));
+        assert_eq!(
+            sent[1],
+            ToUi::Launched {
+                name: "notepad".into(),
+                ok: true,
+                error: None
+            }
+        );
+        assert!(matches!(&sent[2], ToUi::Launched { ok: false, error: Some(e), .. } if e.contains("program name")));
         let _ = std::fs::remove_dir_all(&h.dir);
     }
 }

@@ -25,6 +25,23 @@ pub fn client_mode(mode: &str) -> Result<Mode, String> {
     }
 }
 
+/// An app name as `--private` and the launcher take it: a program name
+/// (`notepad`, `msedge`, `CalculatorApp`), never a path or a command line.
+pub fn valid_app_name(app: &str) -> Result<(), String> {
+    let ok = !app.is_empty()
+        && app.chars().count() <= 64
+        && app
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
+        && !app.starts_with('.')
+        && !app.contains("..");
+    if ok {
+        Ok(())
+    } else {
+        Err("the app name is its program name, for example notepad or msedge".into())
+    }
+}
+
 /// The client arguments for one task.
 pub fn args(text: &str, mode: &str, app: &str, max_turns: u32) -> Result<Args, String> {
     let text = text.trim();
@@ -36,12 +53,8 @@ pub fn args(text: &str, mode: &str, app: &str, max_turns: u32) -> Result<Args, S
     if mode == Mode::Background && app.is_empty() {
         return Err("\"In one app\" needs the app's name, for example notepad".into());
     }
-    if !app.is_empty()
-        && !app
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
-    {
-        return Err("the app name is its program name, for example notepad or msedge".into());
+    if !app.is_empty() {
+        valid_app_name(app)?;
     }
     let mut v = vec![
         "--text".to_string(),
@@ -94,5 +107,24 @@ mod tests {
         assert_eq!(seconds_for(20), 600);
         assert_eq!(seconds_for(30), 900);
         assert_eq!(args("hi", "drive", "", 20).unwrap().seconds, 600);
+    }
+
+    #[test]
+    fn app_names_are_program_names_only() {
+        for ok in ["notepad", "msedge", "CalculatorApp", "WINWORD", "my-app_2"] {
+            assert!(valid_app_name(ok).is_ok(), "{ok}");
+        }
+        let long = "x".repeat(65);
+        for bad in [
+            "",
+            "..\\evil",
+            "C:\\x.exe",
+            "cmd /c del",
+            "a&b",
+            long.as_str(),
+            ".hidden",
+        ] {
+            assert!(valid_app_name(bad).is_err(), "{bad}");
+        }
     }
 }

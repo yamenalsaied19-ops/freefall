@@ -265,6 +265,63 @@ fn refusal(name: &str) -> Option<String> {
     None
 }
 
+/// One app the picker offers for "In one app": the name `--private` takes
+/// (the executable's file stem), its topmost window's title, and how many
+/// of its windows are on screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppChoice {
+    pub name: String,
+    pub title: String,
+    pub windows: u32,
+}
+
+/// Programs the picker never offers: Freefall itself.
+const NOT_OFFERED: [&str; 3] = ["freefall-gui", "freefall-windows", "msedgewebview2"];
+
+/// The apps `--private` can bind right now, topmost first, one per
+/// executable: the same rules as [`find_target`] (on screen, process
+/// readable, Store apps by their own process), minus the shell's desktop
+/// and taskbar, the names Private mode refuses, and Freefall itself.
+pub fn app_choices(
+    raws: &[RawWindow],
+    start_time: &dyn Fn(u32) -> Option<u64>,
+    image: &dyn Fn(u32) -> Option<String>,
+    title: &dyn Fn(isize) -> String,
+) -> Vec<AppChoice> {
+    let mut out: Vec<AppChoice> = Vec::new();
+    for w in raws.iter().filter(|w| w.on_screen() && !is_shell_window(&w.class)) {
+        let (pid, _) = owner(w);
+        if start_time(pid).is_none() {
+            continue;
+        }
+        let Some(path) = image(pid) else { continue };
+        let file = path.rsplit(['\\', '/']).next().unwrap_or(&path);
+        let name = file
+            .strip_suffix(".exe")
+            .or_else(|| file.strip_suffix(".EXE"))
+            .unwrap_or(file)
+            .to_string();
+        if name.is_empty()
+            || refusal(&name).is_some()
+            || is_frame_host_image(&path)
+            || NOT_OFFERED.iter().any(|n| name.eq_ignore_ascii_case(n))
+        {
+            continue;
+        }
+        if let Some(c) = out.iter_mut().find(|c| c.name.eq_ignore_ascii_case(&name)) {
+            c.windows += 1;
+            continue;
+        }
+        let t: String = title(w.hwnd).chars().take(MAX_TITLE).collect();
+        out.push(AppChoice {
+            name,
+            title: t,
+            windows: 1,
+        });
+    }
+    out
+}
+
 /// The most windows a no-match report lists.
 const MAX_CONSIDERED: usize = 40;
 /// The most characters of a window title a no-match report shows.
@@ -848,5 +905,74 @@ mod layout_tests {
         assert_eq!(stale_monitor_keys(&old, &new), vec![-1, -2]);
         let shorter = vec![m(1, [0, 0, 100, 100])];
         assert_eq!(stale_monitor_keys(&old, &shorter), vec![-2]);
+    }
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+
+    fn raw(hwnd: isize, pid: u32, bounds: [i32; 4]) -> RawWindow {
+        RawWindow {
+            hwnd,
+            pid,
+            visible: true,
+            bounds,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_picker_offers_what_private_mode_can_bind_once_per_app() {
+        let mut minimized = raw(4, 13, [0, 0, 100, 100]);
+        minimized.iconic = true;
+        let mut taskbar = raw(5, 14, [0, 0, 100, 40]);
+        taskbar.class = "Shell_TrayWnd".into();
+        let store_app = 40;
+        let mut frame = raw(9, 50, [0, 0, 300, 300]);
+        frame.class = FRAME_HOST_CLASS.into();
+        frame.frame_host = true;
+        frame.hosted = vec![(CORE_WINDOW_CLASS.into(), store_app, 91)];
+        let raws = [
+            raw(1, 10, [0, 0, 500, 400]),
+            raw(2, 11, [0, 0, 500, 400]),
+            raw(3, 10, [0, 0, 300, 200]),
+            minimized,
+            taskbar,
+            raw(6, 15, [0, 0, 400, 300]),
+            raw(7, 16, [0, 0, 400, 300]),
+            raw(8, 99, [0, 0, 400, 300]),
+            frame,
+        ];
+        let start = |pid: u32| (pid != 99).then_some(1);
+        let image = |pid: u32| {
+            Some(
+                match pid {
+                    10 => r"C:\Windows\System32\notepad.exe",
+                    11 => r"C:\Program Files\Microsoft\Edge\msedge.exe",
+                    13 => r"C:\x\EXCEL.EXE",
+                    14 => r"C:\Windows\explorer.exe",
+                    15 => r"C:\x\WindowsTerminal.exe",
+                    16 => r"C:\Program Files\Freefall\bin\freefall-gui.exe",
+                    40 => r"C:\x\CalculatorApp.exe",
+                    _ => return None,
+                }
+                .to_string(),
+            )
+        };
+        let title = |h: isize| format!("window {h}");
+        let apps = app_choices(&raws, &start, &image, &title);
+        let names: Vec<&str> = apps.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["notepad", "msedge", "CalculatorApp"], "{apps:?}");
+        assert_eq!(
+            (apps[0].title.as_str(), apps[0].windows),
+            ("window 1", 2),
+            "topmost title, both windows"
+        );
+        // Every name offered is one find_target binds.
+        let infos = window_infos(&raws, &start);
+        for a in &apps {
+            assert!(find_target(&infos, &a.name, &image).is_ok(), "{}", a.name);
+        }
     }
 }

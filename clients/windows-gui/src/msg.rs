@@ -40,6 +40,18 @@ pub enum FromUi {
     Hide,
     /// The Stop button: stop the running task as Esc twice does.
     Stop,
+    /// List the apps "In one app" can use now.
+    ListApps,
+    /// Start an app by its program name (the picker's Open button).
+    LaunchApp { name: String },
+}
+
+/// One app the picker offers.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AppInfo {
+    pub name: String,
+    pub title: String,
+    pub windows: u32,
 }
 
 /// One model service the page offers.
@@ -99,6 +111,16 @@ pub enum ToUi {
     /// Something the page words itself: takeover, stopped_app, stopped_escape.
     Notice {
         kind: String,
+    },
+    /// The apps "In one app" can use now, topmost first.
+    Apps {
+        apps: Vec<AppInfo>,
+    },
+    /// The result of starting an app.
+    Launched {
+        name: String,
+        ok: bool,
+        error: Option<String>,
     },
     /// A question the run waits on. `kind`: confirm (a risky step) or
     /// consent (sharing the screen). `seconds`: when it denies by itself.
