@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use freefall_client_core::activity::{Activity, BeforeInput, StopHandle};
+use freefall_client_core::activity::{Activity, AimSink, BeforeInput, StopHandle};
 use freefall_client_core::confirm;
 use freefall_client_core::consent::{self, Gate};
 use freefall_client_core::protocol::Mode;
@@ -31,6 +31,8 @@ pub type LaunchFn = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 /// Makes the Drive pill's before-input hook on the task's thread.
 pub type PillFn = Arc<dyn Fn() -> BeforeInput + Send + Sync>;
+/// Makes the aim ring's sink on the task's thread (Drive and In one app).
+pub type AimFn = Arc<dyn Fn() -> AimSink + Send + Sync>;
 
 /// The OS hooks the controller uses, passed in so it stays testable.
 pub struct Os {
@@ -40,6 +42,8 @@ pub struct Os {
     pub launch: LaunchFn,
     /// The pill's hook for Drive tasks; None: no pill.
     pub pill: Option<PillFn>,
+    /// The aim ring for tasks that act (Drive, In one app); None: no ring.
+    pub aim: Option<AimFn>,
 }
 
 /// Window preferences the app applies (at start and after a save).
@@ -72,6 +76,7 @@ pub struct Controller {
     apps: AppsFn,
     launch: LaunchFn,
     pill: Option<PillFn>,
+    aim: Option<AimFn>,
     /// How long an app opened for "In one app" may take to show a window.
     open_wait: std::time::Duration,
 }
@@ -127,6 +132,7 @@ impl Controller {
             apps: os.apps,
             launch: os.launch,
             pill: os.pill,
+            aim: os.aim,
             open_wait: task::OPEN_WAIT,
         }
     }
@@ -289,6 +295,12 @@ impl Controller {
         let drive = a.mode == Mode::Drive;
         self.bridge.send(ToUi::Busy { busy: true, drive });
         let pill = if drive { self.pill.clone() } else { None };
+        // Plan only never acts, so it never aims.
+        let aim = if matches!(a.mode, Mode::Drive | Mode::Background) {
+            self.aim.clone()
+        } else {
+            None
+        };
         let max_turns = s.max_turns.min(settings::MAX_TURNS);
         let stop = StopHandle::new();
         if let Ok(mut s) = self.stop.lock() {
@@ -326,6 +338,7 @@ impl Controller {
                 stop: Some(stop),
                 // Drive only: the pill moves out of the pointer's way.
                 before_input: pill.map(|make| make()),
+                aim: aim.map(|make| make()),
             };
             // The end-of-run lines (ids, results, released keys) go to the raw log.
             let lb = b.clone();
@@ -387,6 +400,7 @@ mod tests {
             Some(dir.join("consent.json")),
             Os {
                 pill: None,
+                aim: None,
                 run,
                 set_env: Arc::new(move |v| *e.lock().unwrap() = v),
                 apps: Arc::new(|| {

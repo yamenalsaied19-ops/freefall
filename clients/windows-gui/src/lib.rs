@@ -7,6 +7,7 @@
 //! (`msg`, `settings`, `bridge`, `task`, `controller`). `app` and `keys` only
 //! call Windows and are compiled on Windows.
 
+pub mod aim;
 pub mod bridge;
 pub mod controller;
 pub mod engine;
@@ -25,6 +26,8 @@ pub mod timeline;
 pub mod app;
 #[cfg(windows)]
 pub mod keys;
+#[cfg(windows)]
+pub mod ring;
 
 /// The chat page.
 pub const INDEX_HTML: &str = include_str!("../ui/index.html");

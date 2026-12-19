@@ -49,6 +49,16 @@ impl Brain {
     fn idle(&mut self) -> bool {
         self.0.recv(Duration::from_millis(20)).unwrap().is_none()
     }
+    /// The next `kind` event if one has arrived; other events are skipped.
+    fn try_expect(&mut self, kind: &str) -> Option<Value> {
+        while let Some(Incoming::Text(t)) = self.0.recv(Duration::from_millis(5)).unwrap() {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["type"] == json!(kind) {
+                return Some(v["data"].clone());
+            }
+        }
+        None
+    }
 }
 
 fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles) {
@@ -1383,6 +1393,110 @@ fn background_never_calls_the_pointer_hook() {
         &mut brain,
         &mut c,
         json!([{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "background"}]),
+    );
+    assert!(!called.get());
+}
+
+/// Pump until the brain gets this batch's results (the aim lead holds a
+/// step back, as a wait does).
+fn command_until_done(brain: &mut Brain, c: &mut Client<MemTransport>, cmds: Value) -> Vec<Value> {
+    brain.say("computer.commands", json!({ "cmds": cmds }));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        c.pump(Duration::from_millis(20)).unwrap();
+        if let Some(r) = brain.try_expect("computer.command.results") {
+            return r["results"].as_array().unwrap().clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "no results");
+    }
+}
+
+#[test]
+fn drive_shows_the_aim_and_acts_only_after_the_lead() {
+    use freefall_client_core::activity::{AIM_LEAD, Aim};
+    let (mut c, mut brain, h) = drive_session();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (s, posted) = (seen.clone(), h.posted.clone());
+    c.set_aim(Box::new(move |a: &Aim| {
+        s.borrow_mut()
+            .push((*a, posted.borrow().len(), std::time::Instant::now()));
+    }));
+    let before = h.posted.borrow().len();
+    let r = command_until_done(
+        &mut brain,
+        &mut c,
+        json!([cmd("c1", "click 10 20"), cmd("c2", "press a")]),
+    );
+    assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1, "keys have no aim and never wait");
+    assert!(matches!(seen[0].0, Aim::Point { .. }), "{:?}", seen[0].0);
+    assert_eq!(seen[0].1, before, "shown before anything is posted");
+    assert!(seen[0].2.elapsed() >= AIM_LEAD, "the click waited out the lead");
+}
+
+#[test]
+fn a_takeover_during_the_aim_lead_cancels_the_step_before_it_posts() {
+    use freefall_client_core::activity::Aim;
+    let (mut c, mut brain, h) = drive_session();
+    c.set_aim(Box::new(|_: &Aim| {}));
+    // Nothing on the first poll; the user clicks on the next one, inside the lead.
+    c.set_user_monitor(monitor(vec![vec![], vec![CLICK]]));
+    let before = h.posted.borrow().len();
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", "click 10 20")]}));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let nack = loop {
+        c.pump(Duration::from_millis(20)).unwrap();
+        if let Some(n) = brain.try_expect("computer.input.nack") {
+            break n;
+        }
+        assert!(std::time::Instant::now() < deadline, "no nack");
+    };
+    assert_eq!(nack["cmd_ids"], json!(["c1"]));
+    assert_eq!(h.posted.borrow().len(), before, "the click never went out");
+}
+
+#[test]
+fn an_element_step_aims_at_the_elements_frame_on_screen() {
+    use freefall_client_core::activity::Aim;
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    h.tree.borrow_mut().push(button("Search", [600, 300, 80, 30], true));
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let s = seen.clone();
+    c.set_aim(Box::new(move |a: &Aim| s.borrow_mut().push(*a)));
+    let r = command_until_done(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "press #1", "frame_seq": 1, "mode": "background", "element": {"table": "t1", "n": 1}}]),
+    );
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    let seen = seen.borrow();
+    let Aim::Rect { x, y, w, h } = seen[0] else {
+        panic!("{:?}", seen[0])
+    };
+    // The button's frame-pixel rectangle (1280x800 frame) on the screen
+    // region the frame shows ([92, 92, 816, 516]).
+    let (sx, sy) = (816.0 / 1280.0, 516.0 / 800.0);
+    let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+    assert!(near(x, 92.0 + 600.0 * sx) && near(y, 92.0 + 300.0 * sy), "{x} {y}");
+    assert!(near(w, 80.0 * sx) && near(h, 30.0 * sy), "{w} {h}");
+}
+
+#[test]
+fn dry_run_never_aims() {
+    use freefall_client_core::activity::Aim;
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    let called = std::rc::Rc::new(std::cell::Cell::new(false));
+    let k = called.clone();
+    c.set_aim(Box::new(move |_: &Aim| k.set(true)));
+    command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "dry-run"}]),
     );
     assert!(!called.get());
 }

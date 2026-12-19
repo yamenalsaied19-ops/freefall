@@ -32,13 +32,14 @@ use wry::{WebContext, WebViewBuilder};
 
 use crate::INDEX_HTML;
 use crate::bridge::Bridge;
-use crate::controller::{AppsFn, Controller, Effect, EnvFn, LaunchFn, Os, PillFn, Prefs, RunFn};
+use crate::controller::{AimFn, AppsFn, Controller, Effect, EnvFn, LaunchFn, Os, PillFn, Prefs, RunFn};
 use crate::engine;
 use crate::focus::FocusKeeper;
 use crate::hotkey;
 use crate::keys::CredKeys;
 use crate::msg::{self, AppInfo, FromUi, ToUi};
 use crate::pill::{self, Edge, Layout, Slot};
+use crate::ring::Ring;
 use crate::startup;
 use freefall_windows::brain::Keeper;
 
@@ -53,6 +54,10 @@ enum Ev {
     Hotkey,
     /// Drive is about to point at the pill: move it, then answer.
     PillAway(mpsc::Sender<()>),
+    /// A step is about to act there: show the aim ring.
+    Aim(freefall_client_core::activity::Aim),
+    /// Hide the ring shown as this generation (a newer one stays).
+    AimHide(u64),
 }
 
 /// How long Drive waits for the pill to move out of the way.
@@ -383,6 +388,15 @@ pub fn run() -> ! {
             )
         })
     };
+    // The aim ring: the task's thread tells the window where the next step
+    // acts; the ring shows on this thread (never blocking the task).
+    let aim_hook: AimFn = {
+        let send = send.clone();
+        Arc::new(move || {
+            let send = send.clone();
+            Box::new(move |a: &freefall_client_core::activity::Aim| send(Ev::Aim(*a)))
+        })
+    };
     let (settings_path, consent_path) = Controller::default_paths();
     let controller = Arc::new(Controller::new(
         bridge.clone(),
@@ -395,6 +409,7 @@ pub fn run() -> ! {
             apps,
             launch,
             pill: Some(pill_hook),
+            aim: Some(aim_hook),
         },
     ));
     let prefs = controller.prefs();
@@ -459,6 +474,7 @@ pub fn run() -> ! {
         always_on_top: prefs.always_on_top,
     };
     let hotkeys = HotkeyThread::start(prefs.hotkey.clone(), send.clone());
+    let mut ring = Ring::new();
     if hotkeys.is_none()
         && let Ok(mut s) = hotkey_status.lock()
     {
@@ -495,6 +511,9 @@ pub fn run() -> ! {
                     // Left out of captures while a task runs; the pill in Drive.
                     ToUi::Busy { busy, drive } => {
                         exclude_from_capture(&window, busy);
+                        if !busy && let Some(r) = ring.as_mut() {
+                            r.hide(None);
+                        }
                         pill_state.layout.drive_running = busy && drive;
                         if !busy {
                             pill_state.layout.asking = false;
@@ -537,6 +556,20 @@ pub fn run() -> ! {
                 }
             }
             Event::UserEvent(Ev::Hide) => window.set_visible(false),
+            Event::UserEvent(Ev::Aim(a)) => {
+                if let Some(generation) = ring.as_mut().and_then(|r| r.show(&a)) {
+                    let send = send.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(crate::aim::SHOW_MS));
+                        send(Ev::AimHide(generation));
+                    });
+                }
+            }
+            Event::UserEvent(Ev::AimHide(generation)) => {
+                if let Some(r) = ring.as_mut() {
+                    r.hide(Some(generation));
+                }
+            }
             Event::UserEvent(Ev::PillAway(done)) => {
                 if pill_state.saved.is_some() {
                     pill_state.edge = pill_state.edge.other();

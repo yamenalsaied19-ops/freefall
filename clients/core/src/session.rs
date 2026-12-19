@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::activity::{Activity, ActivitySink, BeforeInput, ChecklistEntry, Step, StepElement, StopHandle, StopSource};
+use crate::activity::{
+    AIM_LEAD, Activity, ActivitySink, Aim, AimSink, BeforeInput, ChecklistEntry, Step, StepElement, StopHandle,
+    StopSource,
+};
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
@@ -154,6 +157,9 @@ pub struct Client<T: Transport> {
     activity: Option<ActivitySink>,
     /// Told where Drive input will point, just before it goes out.
     before_input: Option<BeforeInput>,
+    /// The app's aim ring, and the step whose aim is showing.
+    aim: Option<AimSink>,
+    aimed: Option<String>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -194,6 +200,8 @@ impl<T: Transport> Client<T> {
             stop: StopHandle::new(),
             activity: None,
             before_input: None,
+            aim: None,
+            aimed: None,
             monitor: None,
             confirmer: None,
             log: Vec::new(),
@@ -239,6 +247,44 @@ impl<T: Transport> Client<T> {
     }
 
     /// Who is told where Drive input will point before it goes out.
+    /// Show where each pointer or element step acts, [`AIM_LEAD`] before it does.
+    pub fn set_aim(&mut self, sink: AimSink) {
+        self.aim = Some(sink);
+    }
+
+    /// Where `c` will act, in global coordinates: the element's frame for an
+    /// element line, else the last point the pointer moves to. None for keys,
+    /// waits, dry-run and Guide (nothing acts), and anything that would fail
+    /// anyway (running it reports why).
+    fn aim_for(&self, c: &WireCommand) -> Option<Aim> {
+        if !matches!(self.cfg.mode, Mode::Drive | Mode::Background) || self.stopped {
+            return None;
+        }
+        let line = lines::parse(&c.line).ok()?;
+        if !line.posts_input() || matches!(line, Line::Open { .. } | Line::Release { .. }) {
+            return None;
+        }
+        if line.is_element() {
+            let r = c.element.as_ref()?;
+            let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table)?;
+            let el = table.iter().find(|e| e.n == Some(r.n))?;
+            let m = self.frames.back()?.1;
+            let (sx, sy) = (m.region[2] / f64::from(m.frame[0]), m.region[3] / f64::from(m.frame[1]));
+            return Some(Aim::Rect {
+                x: m.region[0] + el.x as f64 * sx,
+                y: m.region[1] + el.y as f64 * sy,
+                w: el.w as f64 * sx,
+                h: el.h as f64 * sy,
+            });
+        }
+        let seq = c.frame_seq.or(c.seq)?;
+        let mapping = self.frames.iter().find(|(s, _)| *s == seq)?.1;
+        plan::plan(&line, &mapping).ok()?.iter().rev().find_map(|e| match e {
+            plan::PlannedEvent::MouseMove { x, y } => Some(Aim::Point { x: *x, y: *y }),
+            _ => None,
+        })
+    }
+
     pub fn set_before_input(&mut self, hook: BeforeInput) {
         self.before_input = Some(hook);
     }
@@ -621,6 +667,26 @@ impl<T: Transport> Client<T> {
             {
                 let now = Instant::now();
                 if now < *self.wake.get_or_insert(now + Duration::from_millis(ms)) {
+                    break;
+                }
+                self.wake = None;
+            }
+            // The aim ring: shown first, then the step waits AIM_LEAD in the
+            // queue (as a wait does), so the user's takeover or Esc twice in
+            // that moment cancels it before anything is posted.
+            if self.aim.is_some() && self.aimed.as_deref() != Some(c.cmd_id.as_str()) {
+                if let Some(aim) = self.aim_for(&c) {
+                    if let Some(show) = self.aim.as_mut() {
+                        show(&aim);
+                    }
+                    self.aimed = Some(c.cmd_id.clone());
+                    self.wake = Some(Instant::now() + AIM_LEAD);
+                    break;
+                }
+            } else if self.aimed.as_deref() == Some(c.cmd_id.as_str())
+                && let Some(w) = self.wake
+            {
+                if Instant::now() < w {
                     break;
                 }
                 self.wake = None;

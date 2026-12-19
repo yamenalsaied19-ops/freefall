@@ -98,6 +98,26 @@ pub struct ChecklistEntry {
 /// Receives activity on the session's thread; it must not block.
 pub type ActivitySink = Box<dyn FnMut(&Activity)>;
 
+/// Where the agent is about to act, in global screen coordinates: the
+/// point the pointer goes to (Drive), or the element it acts on (In one app
+/// and element lines).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Aim {
+    Point { x: f64, y: f64 },
+    Rect { x: f64, y: f64, w: f64, h: f64 },
+}
+
+/// Told where the agent is about to act, [`AIM_LEAD`] before it does (the
+/// app draws its aim ring there). It must not block. The step then waits
+/// out the lead in the queue, so a takeover or Esc twice in that moment
+/// cancels it before anything is posted.
+pub type AimSink = Box<dyn FnMut(&Aim)>;
+
+/// How long the aim shows before a pointer or element step acts: long
+/// enough to see, and to grab the mouse to stop it. Keys have no aim and
+/// never wait.
+pub const AIM_LEAD: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// Called on the session's thread just before Drive input goes out, with
 /// every point (global coordinates) the pointer will move to. The app moves
 /// its own window out of the way here, so a click never lands on it. It

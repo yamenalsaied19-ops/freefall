@@ -79,6 +79,7 @@ mod tests {
             })),
             stop: None,
             before_input: None,
+            aim: None,
         }
     }
 
