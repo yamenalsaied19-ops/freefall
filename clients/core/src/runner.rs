@@ -191,6 +191,9 @@ pub struct RunHooks {
     /// A push to talk to send instead of `--text` (PCM16, 24 kHz, mono).
     /// The brain transcribes it; the task's title is what it heard.
     pub speech: Option<Vec<i16>>,
+    /// The engine this app needs (`engine.rs`): any other is refused
+    /// before a frame or a task. None: no check (the terminal client).
+    pub expect_engine: Option<crate::engine::Expect>,
 }
 
 impl RunHooks {
@@ -210,6 +213,7 @@ impl RunHooks {
             aim: None,
             glide_ms: 0,
             speech: None,
+            expect_engine: None,
         }
     }
 }
@@ -293,6 +297,10 @@ pub fn run_with_output(
     }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
+    output(crate::engine::describe(&created));
+    if let Some(want) = &hooks.expect_engine {
+        crate::engine::check(&created, want)?;
+    }
     if verified {
         output("brain verified: it is the brain this launch started".into());
     } else {

@@ -15,7 +15,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import __version__, build_id, draw, instant
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -527,6 +527,11 @@ class Session:
             voice_local=voice_stays_local(self.cfg),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
+            # The app refuses an engine from another build (build_id.py).
+            engine_version=__version__,
+            build_id=build_id.build_id(),
+            capabilities=list(build_id.CAPABILITIES),
+            engine_source=build_id.engine_source(),
         )
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:

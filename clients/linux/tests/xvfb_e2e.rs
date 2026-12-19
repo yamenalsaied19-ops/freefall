@@ -241,6 +241,7 @@ fn xvfb_end_to_end() {
             aim: None,
             glide_ms: 0,
             speech: None,
+            expect_engine: None,
         };
         let out = runner::run_with(freefall_linux::CLIENT_NAME, &args, real.backends, hooks).unwrap();
         drop(brain.stdin.take());

@@ -1565,6 +1565,8 @@ def build_parser() -> argparse.ArgumentParser:
         "FREEFALL_DECIDER / FREEFALL_STT or --decider / --stt), never just because its key is set",
     )
     serve.set_defaults(func=cmd_serve)
+    bid = sub.add_parser("build-id", help="print this engine's build id (the app refuses a different one)")
+    bid.set_defaults(func=cmd_build_id)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
     speech.add_argument(
@@ -1866,6 +1868,15 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+
+
+def cmd_build_id(args):
+    """One line: the build id the Windows app compares with its own
+    (scripts/dev-windows.ps1 reads it)."""
+    from . import build_id
+
+    print(build_id.build_id(), flush=True)
+    return 0
 
 
 def cmd_speech_model(args):

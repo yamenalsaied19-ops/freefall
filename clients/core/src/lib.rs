@@ -8,9 +8,11 @@
 
 pub mod activity;
 pub mod backend;
+pub mod build_id;
 pub mod confirm;
 pub mod consent;
 pub mod disclosure;
+pub mod engine;
 pub mod fakes;
 pub mod lines;
 pub mod media;
@@ -21,6 +23,7 @@ pub use freefall_protocol as protocol;
 pub mod runner;
 pub mod safety;
 pub mod session;
+pub mod sha256;
 pub mod transport;
 
 pub use session::{Client, ClientConfig};

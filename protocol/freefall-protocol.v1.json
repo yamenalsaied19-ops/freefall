@@ -387,7 +387,11 @@
         "stt": {"type": ["string", "null"], "description": "speech-to-text spec; the app names its company in the disclosure unless voice_local"},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"},
-        "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"freefall owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}
+        "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"freefall owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."},
+        "engine_version": {"type": "string", "description": "The engine's package version."},
+        "build_id": {"type": "string", "pattern": "^[0-9a-f]{12}$", "description": "Hash of the engine's Python package (clients/core/src/build_id.rs, freefall/build_id.py). An app that knows its own build id refuses a different one."},
+        "capabilities": {"type": "array", "items": {"type": "string"}, "description": "What this engine can do, e.g. instant.ar, resolve.win_roles, progress, speech.audio_in."},
+        "engine_source": {"enum": ["dev", "installed"], "description": "dev: the repo installed in editable mode; installed: a packaged engine."}
       },
       "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local", "stt": "off", "voice_local": false}]
     },

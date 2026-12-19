@@ -39,7 +39,8 @@ use crate::engine;
 use crate::focus::FocusKeeper;
 use crate::hotkey;
 use crate::island::{self, FromIsland};
-use crate::island_win::{self, IslandWin};
+use crate::island_model::Model;
+use crate::island_win::{self, Action, BarWin, NativeIsland};
 use crate::keys::CredKeys;
 use crate::msg::{self, AppInfo, FromUi, ToUi};
 use crate::pill::{self, Edge, Layout, Slot};
@@ -67,10 +68,21 @@ enum Ev {
     Show,
     /// The talk key: start, cancel or send a push to talk.
     Talk(crate::ptt::Act),
-    /// A message from the island page (or the chat page's language).
+    /// A message from the command bar's page (or the chat page's language).
     Island(FromIsland),
     /// Every few seconds: hide the idle island during full-screen apps.
     IslandTick,
+    /// Input from the native island (clicks, keys, its timer).
+    IslandIn(island_win::Input),
+    /// Two seconds after launch: is the island really on screen?
+    IslandWatch,
+}
+
+/// Windows' display language is Arabic.
+fn arabic_ui() -> bool {
+    // SAFETY: a plain query.
+    let lang = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+    lang & 0x3ff == 0x01
 }
 
 /// A message from either page: the island's own go to the app, the rest
@@ -267,6 +279,14 @@ impl HotkeyThread {
                         }
                     }
                     let (i, combo, ok, error) = result.unwrap_or((0, hotkey::DEFAULT, false, None));
+                    freefall_windows::diag::line(
+                        "hotkey",
+                        &match (&error, ok) {
+                            (_, true) if i > 0 => format!("{combo} active ({} was taken)", tries[0]),
+                            (_, true) => format!("{combo} active"),
+                            (e, false) => format!("{combo} not active: {}", e.as_deref().unwrap_or("unknown")),
+                        },
+                    );
                     send(Ev::Ui(Box::new(ToUi::Hotkey {
                         combo: combo.into(),
                         ok,
@@ -376,6 +396,19 @@ fn launch_app(name: &str) -> Result<(), String> {
 }
 
 pub fn run() -> ! {
+    use freefall_windows::diag;
+    if let Some(dir) = diag::default_dir(std::env::var_os("LOCALAPPDATA")) {
+        diag::init(&dir);
+    }
+    diag::line(
+        "app",
+        &format!(
+            "start version={} build_id={} exe={}",
+            env!("CARGO_PKG_VERSION"),
+            crate::build::BUILD_ID,
+            std::env::current_exe().unwrap_or_default().display()
+        ),
+    );
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy: Arc<Mutex<EventLoopProxy<Ev>>> = Arc::new(Mutex::new(event_loop.create_proxy()));
     let send = {
@@ -393,6 +426,9 @@ pub fn run() -> ! {
         .with_inner_size(LogicalSize::new(440.0, 680.0))
         .with_min_inner_size(LogicalSize::new(360.0, 460.0))
         .with_window_icon(WindowIcon::from_rgba(rgba.clone(), w, h).ok())
+        // The drawer: hidden at launch (the tray and the island open it),
+        // except on first run.
+        .with_visible(false)
         .build(&event_loop)
         .unwrap_or_else(|e| fail(&format!("Freefall cannot open its window: {e}")));
 
@@ -473,6 +509,7 @@ pub fn run() -> ! {
         crate::trust::Where { app: Some(app), host }
     });
     let (settings_path, consent_path) = Controller::default_paths();
+    let first_run = settings_path.as_ref().is_none_or(|p| !p.exists());
     let controller = Arc::new(Controller::new(
         bridge.clone(),
         Arc::new(CredKeys),
@@ -487,6 +524,7 @@ pub fn run() -> ! {
                 let mut child = freefall_windows::brain::tool(&python, &["speech-model", action, crate::voice::MODEL])
                     .spawn()
                     .map_err(|e| format!("speech model: {e}"))?;
+                freefall_windows::brain::contain(&child);
                 if let Some(out) = child.stdout.take() {
                     for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
                         line(&l);
@@ -543,22 +581,45 @@ pub fn run() -> ! {
             })
     };
 
-    // The island: Freefall's state at a glance, and the command bar. Without
-    // it (Windows refused the window) the chat window works as before.
-    let mut island = IslandWin::new(&event_loop, &mut web_context, ISLAND_HTML, make_ipc());
-    if island.is_some() {
+    // The island: drawn natively, shown now. Without it (Windows refused
+    // the window or Direct2D) the chat window opens and works as before.
+    let mut island = match NativeIsland::new(Model::new(arabic_ui(), prefs.island_idle), {
+        let send = send.clone();
+        move |i| send(Ev::IslandIn(i))
+    }) {
+        Ok(i) => Some(i),
+        Err(e) => {
+            diag::line("island", &format!("not created: {e}; the chat window opens instead"));
+            None
+        }
+    };
+    if let Some(i) = island.as_mut() {
+        i.refresh(&slot);
+    }
+    // The command bar: its own page and window, opened by the hotkey.
+    let mut bar = match BarWin::new(&event_loop, &mut web_context, ISLAND_HTML, make_ipc()) {
+        Ok(b) => Some(b),
+        Err(e) => {
+            diag::line("bar", &format!("not created: {e}"));
+            None
+        }
+    };
+    if island.is_none() || first_run {
+        window.set_visible(true);
+    }
+    {
         let send = send.clone();
         std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            send(Ev::IslandWatch);
             loop {
                 std::thread::sleep(Duration::from_secs(2));
                 send(Ev::IslandTick);
             }
         });
     }
-    let mut island_asking = false;
-    // The chat page's language, delivered once the island page is up.
-    let mut island_lang: Option<String> = None;
-    let mut island_up = false;
+    // Start the engine and check it is this app's build.
+    controller.check_engine();
     {
         let send = send.clone();
         TrayIconEvent::set_event_handler(Some(move |e| send(Ev::Tray(e))));
@@ -589,8 +650,19 @@ pub fn run() -> ! {
     let talk_vk = |name: &str| crate::ptt::parse(name).unwrap_or(0xA3);
     {
         let send = send.clone();
-        if let Err(e) = crate::talk::start(talk_vk(&prefs.talk_key), move |a| send(Ev::Talk(a))) {
-            eprintln!("{e}");
+        match crate::talk::start(talk_vk(&prefs.talk_key), move |a| send(Ev::Talk(a))) {
+            Ok(()) => diag::line(
+                "talk",
+                &format!(
+                    "hold-to-talk key ready ({})",
+                    if prefs.talk_key.is_empty() {
+                        crate::ptt::DEFAULT
+                    } else {
+                        &prefs.talk_key
+                    }
+                ),
+            ),
+            Err(e) => diag::line("talk", &e),
         }
     }
     let chime = move |on: bool, s: crate::sounds::Sound| {
@@ -632,8 +704,11 @@ pub fn run() -> ! {
             Event::UserEvent(Ev::Ui(m)) => {
                 let m = *m;
                 let _ = webview.evaluate_script(&msg::script(&m));
-                if let Some(i) = &island {
-                    i.script(&m);
+                if let Some(b) = &bar {
+                    b.script(&m);
+                }
+                if let Some(i) = island.as_mut() {
+                    i.on(&m, &pill_state.slot);
                 }
                 match m {
                     // Left out of captures while a task runs; the pill in Drive.
@@ -660,12 +735,11 @@ pub fn run() -> ! {
                     // remember which app had focus (Drive types into it).
                     // A confirmation: the island asks, on top, without taking
                     // the keyboard from the app Drive works in.
+                    // The hotkey focuses it with Deny selected (the keyboard path).
                     ToUi::Ask { ref kind, .. } if island.is_some() && kind == "confirm" => {
                         chime(sounds_on, crate::sounds::Sound::NeedsYou);
-                        island_asking = true;
-                        if let Some(i) = island.as_mut() {
-                            i.close_bar(&pill_state.slot);
-                            i.set_quiet(false, &pill_state.slot);
+                        if let Some(b) = bar.as_mut() {
+                            b.hide();
                         }
                     }
                     ToUi::Ask { .. } => {
@@ -682,7 +756,6 @@ pub fn run() -> ! {
                     // Answered or timed out: that app gets focus back, so
                     // the next key does not land in Freefall's window.
                     ToUi::AskClosed { .. } => {
-                        island_asking = false;
                         pill_state.layout.asking = false;
                         pill_state.apply(&window, &webview);
                         if let Some(h) = focus.after_question() {
@@ -708,11 +781,11 @@ pub fn run() -> ! {
             // Esc twice (not a voice) stops a running one.
             Event::UserEvent(Ev::Talk(act)) => {
                 use crate::ptt::Act;
-                let say = |on: bool| {
+                let mut say = |on: bool| {
                     let m = ToUi::Listening { on };
                     let _ = webview.evaluate_script(&msg::script(&m));
-                    if let Some(i) = &island {
-                        i.script(&m);
+                    if let Some(i) = island.as_mut() {
+                        i.on(&m, &pill_state.slot);
                     }
                 };
                 match act {
@@ -784,7 +857,7 @@ pub fn run() -> ! {
             Event::UserEvent(Ev::PillAway(done)) => {
                 if let Some(i) = island.as_mut() {
                     i.edge = i.edge.other();
-                    i.place(&pill_state.slot);
+                    i.refresh(&pill_state.slot);
                 } else if pill_state.saved.is_some() {
                     pill_state.edge = pill_state.edge.other();
                     pill_state.place(&window);
@@ -801,45 +874,55 @@ pub fn run() -> ! {
                 if let Some(h) = &hotkeys {
                     h.set(&p.hotkey);
                 }
+                if let Some(i) = island.as_mut() {
+                    i.model.idle = p.island_idle;
+                    i.refresh(&pill_state.slot);
+                }
             }
             // The pill stays as it is: showing or hiding the full window
             // in the middle of Drive would cover what the agent works on.
             // With the island, the hotkey opens or closes the command bar
             // (not while Drive works: the bar would take its keyboard).
+            // With the island: a question open → the keyboard path (Deny
+            // selected); otherwise the hotkey opens or closes the command
+            // bar (not while Drive works: the bar would take its keyboard).
             Event::UserEvent(Ev::Hotkey) if island.is_some() => {
-                if let Some(i) = island.as_mut()
-                    && !(busy && pill_state.layout.drive_running)
-                {
-                    if i.bar {
-                        i.raw(r#"window.ff({"t":"bar","on":false})"#);
-                        i.close_bar(&pill_state.slot);
-                    } else if !island_asking {
-                        i.open_bar(&[hwnd(&window)], &pill_state.slot);
+                let asking = island.as_ref().is_some_and(|i| i.model.asking().is_some());
+                if asking {
+                    if let Some(i) = island.as_mut() {
+                        i.focus_ask(&pill_state.slot);
                     }
+                } else if let Some(b) = bar.as_mut() {
+                    if b.open {
+                        b.raw(r#"window.ff({"t":"bar","on":false})"#);
+                        b.hide();
+                    } else if !(busy && pill_state.layout.drive_running) {
+                        b.show(&[hwnd(&window)]);
+                    }
+                } else if window.is_visible() && !window.is_minimized() {
+                    window.set_visible(false);
+                } else {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.set_focus();
                 }
             }
             Event::UserEvent(Ev::Island(m)) => match m {
-                FromIsland::IslandSize { w, h, r } => {
-                    if let Some(i) = island.as_mut() {
-                        i.resize(w, h, r, &pill_state.slot);
-                        if !island_up {
-                            island_up = true;
-                            if let Some(l) = &island_lang {
-                                i.raw(&format!(r#"window.ff({{"t":"lang","lang":"{l}"}})"#));
-                            }
-                        }
+                FromIsland::IslandSize { w, h, .. } => {
+                    if let Some(b) = bar.as_mut() {
+                        b.resize(w, h);
                     }
                 }
                 FromIsland::BarClose => {
-                    if let Some(i) = island.as_mut() {
-                        i.close_bar(&pill_state.slot);
+                    if let Some(b) = bar.as_mut() {
+                        b.hide();
                     }
                 }
                 // Focus goes back to the app the user was in first: Drive
                 // and "type here" act there.
                 FromIsland::BarRun { text, mode, drive_ok } => {
-                    if let Some(i) = island.as_mut() {
-                        i.close_bar(&pill_state.slot);
+                    if let Some(b) = bar.as_mut() {
+                        b.hide();
                     }
                     if let Some(body) = island::run_body(&text, &mode, drive_ok) {
                         handle_ipc(&body, &controller, &send);
@@ -852,18 +935,58 @@ pub fn run() -> ! {
                 }
                 // Checked by island::parse: "ar" or "en" only.
                 FromIsland::Lang { lang } => {
-                    if let Some(i) = &island
-                        && island_up
-                    {
-                        i.raw(&format!(r#"window.ff({{"t":"lang","lang":"{lang}"}})"#));
+                    if let Some(i) = island.as_mut() {
+                        i.set_arabic(lang == "ar", &pill_state.slot);
                     }
-                    island_lang = Some(lang);
+                    if let Some(b) = &bar {
+                        b.raw(&format!(r#"window.ff({{"t":"lang","lang":"{lang}"}})"#));
+                    }
                 }
             },
+            Event::UserEvent(Ev::IslandIn(input)) => {
+                let action = island.as_mut().and_then(|i| i.input(input, &pill_state.slot));
+                match action {
+                    Some(Action::Answer(id, text)) => {
+                        let body = serde_json::json!({"t": "answer", "id": id, "text": text}).to_string();
+                        handle_ipc(&body, &controller, &send);
+                    }
+                    Some(Action::Stop) => handle_ipc(r#"{"t":"stop"}"#, &controller, &send),
+                    Some(Action::OpenDrawer) => {
+                        window.set_visible(true);
+                        window.set_minimized(false);
+                        window.set_focus();
+                    }
+                    None => {}
+                }
+            }
             Event::UserEvent(Ev::IslandTick) => {
                 if let Some(i) = island.as_mut() {
-                    let idle = !busy && !i.bar && !island_asking && recording.is_none();
-                    i.set_quiet(idle && island_win::quiet_time(), &pill_state.slot);
+                    let now_idle = !busy && i.model.asking().is_none() && recording.is_none();
+                    i.set_quiet(now_idle && island_win::quiet_time(), &pill_state.slot);
+                }
+            }
+            // The watchdog: the island must really be on screen. One retry
+            // with a new window; then the chat window opens and says why.
+            Event::UserEvent(Ev::IslandWatch) => {
+                if let Some(i) = island.as_mut() {
+                    match i.check() {
+                        None => diag::line("watchdog", if i.quiet() { "island hidden on purpose (quiet time)" } else { "island on screen" }),
+                        Some(why) => {
+                            diag::line("watchdog", &format!("island not on screen: {why}; making a new window"));
+                            let retry = i.recreate(&pill_state.slot).err().or_else(|| i.check());
+                            if let Some(why) = retry {
+                                diag::line("watchdog", &format!("island still not on screen: {why}; opening the chat window"));
+                                let m = ToUi::Line {
+                                    kind: "error".into(),
+                                    text: format!("Freefall's island could not appear ({why}). The chat window stays open. Details are in the log."),
+                                };
+                                let _ = webview.evaluate_script(&msg::script(&m));
+                                window.set_visible(true);
+                            } else {
+                                diag::line("watchdog", "island on screen after the retry");
+                            }
+                        }
+                    }
                 }
             }
             Event::UserEvent(Ev::Hotkey) if pill_state.saved.is_none() => {

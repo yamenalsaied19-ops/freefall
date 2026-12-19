@@ -51,11 +51,152 @@ pub fn locate_python(exe: &Path, program_files: Option<&Path>) -> Option<PathBuf
     })
 }
 
-/// [`locate_python`] with this computer's `%ProgramFiles%`.
+/// Where the engine's Python came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineSource {
+    /// `FREEFALL_ENGINE` named it.
+    Override,
+    /// The repo this app was built in (`<repo>\.venv`).
+    Dev,
+    /// Bundled beside the app.
+    Bundled,
+    /// `%ProgramFiles%\Freefall`.
+    Installed,
+}
+
+impl EngineSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EngineSource::Override => "override",
+            EngineSource::Dev => "dev",
+            EngineSource::Bundled => "bundled",
+            EngineSource::Installed => "installed",
+        }
+    }
+}
+
+/// Names the engine's `python.exe` outright (scripts\dev-windows.ps1 sets it).
+pub const ENGINE_ENV: &str = "FREEFALL_ENGINE";
+
+/// The repo an app built from source lives in: `exe` is under
+/// `<repo>\clients\target\`, and `<repo>` holds `pyproject.toml` and
+/// `src\freefall`.
+pub fn dev_repo(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors().find_map(|a| {
+        let clients = a.parent()?;
+        let repo = clients.parent()?;
+        (a.file_name()? == "target"
+            && clients.file_name()? == "clients"
+            && repo.join("pyproject.toml").is_file()
+            && repo.join("src").join("freefall").is_dir())
+        .then(|| repo.to_path_buf())
+    })
+}
+
+/// The engine's Python, in this order: `FREEFALL_ENGINE`; the repo's
+/// `.venv` when the app was built in a repo; bundled beside the app;
+/// `%ProgramFiles%\Freefall`. Each answer says where it came from.
+pub fn locate_engine(
+    exe: &Path,
+    program_files: Option<&Path>,
+    named: Option<&Path>,
+) -> Option<(PathBuf, EngineSource)> {
+    if let Some(p) = named.filter(|p| p.is_file()) {
+        return Some((p.to_path_buf(), EngineSource::Override));
+    }
+    if let Some(repo) = dev_repo(exe) {
+        let python = repo.join(".venv").join("Scripts").join("python.exe");
+        if python.is_file() {
+            return Some((python, EngineSource::Dev));
+        }
+    }
+    if let Some(p) = bundled_python(exe) {
+        return Some((p, EngineSource::Bundled));
+    }
+    locate_python(exe, program_files).map(|p| (p, EngineSource::Installed))
+}
+
+/// [`locate_engine`] on this computer, logged (path and why).
 pub fn find_python(exe: &Path) -> Option<PathBuf> {
     let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
-    locate_python(exe, pf.as_deref())
+    let named = std::env::var_os(ENGINE_ENV).map(PathBuf::from);
+    if let Some(n) = &named
+        && !n.is_file()
+    {
+        crate::diag::line(
+            "engine",
+            &format!("{ENGINE_ENV}={} is not a file; ignored", n.display()),
+        );
+    }
+    if let Some(repo) = dev_repo(exe)
+        && !repo.join(".venv").join("Scripts").join("python.exe").is_file()
+    {
+        crate::diag::line(
+            "engine",
+            &format!(
+                "built in {} but its .venv has no python.exe: run scripts\\dev-windows.ps1",
+                repo.display()
+            ),
+        );
+    }
+    let found = locate_engine(exe, pf.as_deref(), named.as_deref());
+    match &found {
+        Some((p, s)) => crate::diag::line("engine", &format!("python {} (source {})", p.display(), s.as_str())),
+        None => crate::diag::line("engine", "no engine found"),
+    }
+    found.map(|(p, _)| p)
 }
+
+/// Put `child` in this app's job: Windows ends it (and anything it starts)
+/// when the app's last handle to the job closes, which is when the app
+/// exits for any reason, a crash or a Task Manager kill included.
+#[cfg(windows)]
+pub fn contain(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+    // One job for the app's life; its handle is never closed by hand.
+    static JOB: OnceLock<Option<isize>> = OnceLock::new();
+    let job = JOB.get_or_init(|| {
+        // SAFETY: creates an unnamed job and sets one limit on it.
+        unsafe {
+            let job = CreateJobObjectW(None, windows::core::PCWSTR::null()).ok()?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+            .ok()?;
+            Some(job.0 as isize)
+        }
+    });
+    let outcome = match job {
+        // SAFETY: both handles are live: the job's for the app's life, the
+        // child's while `child` is borrowed.
+        Some(j) => {
+            unsafe { AssignProcessToJobObject(HANDLE(*j as *mut core::ffi::c_void), HANDLE(child.as_raw_handle())) }
+                .map_err(|e| e.message())
+        }
+        None => Err("no job".to_string()),
+    };
+    match outcome {
+        Ok(()) => crate::diag::line(
+            "engine",
+            &format!("pid {} in the app's job (ends with the app)", child.id()),
+        ),
+        Err(e) => crate::diag::line("engine", &format!("pid {} not in a job: {e}", child.id())),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn contain(_child: &std::process::Child) {}
 
 /// The brain command `freefall-brain.cmd` runs, on `addr`.
 /// `token`: the owner token the brain proves to this client.
@@ -161,6 +302,7 @@ impl StartedBrain {
         if let Some(err) = child.stderr.take() {
             readers.push(read_lines(err, output.clone()));
         }
+        contain(&child);
         let mut brain = StartedBrain { child, output, readers };
         let start = Instant::now();
         loop {
@@ -731,6 +873,54 @@ mod tests {
         let err = k.ensure(&mut || panic!("nothing starts")).unwrap_err();
         assert!(err.starts_with("cannot reach the brain:"), "{err}");
         assert!(err.contains("freefall-brain.cmd"), "{err}");
+    }
+
+    #[test]
+    fn the_engine_is_found_in_order_override_repo_bundled_installed() {
+        let root = std::env::temp_dir().join(format!("freefall-dev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let exe = repo
+            .join("clients")
+            .join("target")
+            .join("release")
+            .join("freefall-gui.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(repo.join("src").join("freefall")).unwrap();
+        let pf = root.join("pf");
+        let installed = pf.join("Freefall").join("brain").join("python");
+        std::fs::create_dir_all(&installed).unwrap();
+        std::fs::write(installed.join("python.exe"), b"").unwrap();
+        // Not a repo yet (no pyproject.toml): the installed engine.
+        assert_eq!(dev_repo(&exe), None);
+        assert_eq!(
+            locate_engine(&exe, Some(&pf), None),
+            Some((installed.join("python.exe"), EngineSource::Installed))
+        );
+        std::fs::write(repo.join("pyproject.toml"), b"").unwrap();
+        assert_eq!(dev_repo(&exe), Some(repo.clone()));
+        // A repo without .venv still falls through (the log says why).
+        assert_eq!(locate_engine(&exe, Some(&pf), None).unwrap().1, EngineSource::Installed);
+        let venv = repo.join(".venv").join("Scripts");
+        std::fs::create_dir_all(&venv).unwrap();
+        std::fs::write(venv.join("python.exe"), b"").unwrap();
+        assert_eq!(
+            locate_engine(&exe, Some(&pf), None),
+            Some((venv.join("python.exe"), EngineSource::Dev)),
+            "the repo's own engine, never the stale installed one"
+        );
+        let named = root.join("named.exe");
+        assert_eq!(
+            locate_engine(&exe, Some(&pf), Some(&named)).unwrap().1,
+            EngineSource::Dev,
+            "a missing override is ignored"
+        );
+        std::fs::write(&named, b"").unwrap();
+        assert_eq!(
+            locate_engine(&exe, Some(&pf), Some(&named)),
+            Some((named.clone(), EngineSource::Override))
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

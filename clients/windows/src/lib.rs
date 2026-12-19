@@ -22,6 +22,7 @@
 
 pub mod background;
 pub mod brain;
+pub mod diag;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
@@ -103,6 +104,8 @@ pub struct Ui {
     pub glide_ms: u64,
     /// A push to talk to send instead of the text (PCM16, 24 kHz, mono).
     pub speech: Option<Vec<i16>>,
+    /// The engine this app needs; any other is refused (`engine.rs`).
+    pub expect_engine: Option<freefall_client_core::engine::Expect>,
 }
 
 impl Ui {
@@ -121,6 +124,7 @@ impl Ui {
             aim: None,
             glide_ms: 0,
             speech: None,
+            expect_engine: None,
         }
     }
 }
@@ -167,6 +171,7 @@ pub fn run_real_on(a: &Args, ui: Ui, print: impl FnMut(String), kept: Option<bra
         let backends = fakes::backends(None).0;
         let hooks = RunHooks {
             owner_token,
+            expect_engine: ui.expect_engine,
             ..RunHooks::fake()
         };
         runner::run_with_output(CLIENT_NAME, a, backends, hooks, print)
@@ -215,6 +220,7 @@ fn real(a: &Args, owner_token: Option<String>, ui: Ui, output: impl FnMut(String
         aim: ui.aim,
         glide_ms: ui.glide_ms,
         speech: ui.speech,
+        expect_engine: ui.expect_engine,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -234,6 +240,7 @@ fn real(_: &Args, owner_token: Option<String>, ui: Ui, _: impl FnMut(String)) ->
         aim: ui.aim,
         glide_ms: ui.glide_ms,
         speech: ui.speech,
+        expect_engine: ui.expect_engine,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -289,6 +296,7 @@ mod tests {
                     aim: None,
                     glide_ms: 0,
                     speech: None,
+                    expect_engine: None,
                 },
                 |_| {}
             )

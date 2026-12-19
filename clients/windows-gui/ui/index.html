@@ -270,6 +270,14 @@
       <label class="check"><input type="checkbox" id="voiceLocal"><span data-t="voice_local">Keep my voice on this computer</span></label>
       <div class="inline"><button id="voiceDl" type="button" data-t="voice_dl">Download on-device speech</button> <small id="voiceState"></small></div>
     </div>
+    <div class="field inline">
+      <label for="islandIdle" data-t="island_idle">Island when idle</label>
+      <select id="islandIdle">
+        <option value="always" data-t="idle_always">Always</option>
+        <option value="hover" data-t="idle_hover">On hover</option>
+        <option value="hidden" data-t="idle_hidden">Hidden</option>
+      </select>
+    </div>
     <label class="field check"><input type="checkbox" id="sounds"><span data-t="sounds">Play soft sounds</span></label>
     <div class="field inline">
       <label for="cursorSpeed" data-t="cursor_speed">Drive cursor speed</label>
@@ -359,6 +367,7 @@ const T = {
     gemini_tip: "Recommended: Google Gemini. It understands Arabic, by voice too, and costs little. With a Gemini key, hold-to-talk uses it.",
     voice: "Voice", talk_key: "Hold to talk:", voice_local: "Keep my voice on this computer (on-device speech only)",
     voice_dl: "Download on-device speech (one time, about 800 MB)", sounds: "Play soft sounds (quiet during Focus Assist)",
+    island_idle: "Island when idle:", idle_always: "Always", idle_hover: "On hover", idle_hidden: "Hidden",
     cursor_speed: "Drive cursor speed:", speed_relaxed: "Relaxed", speed_normal: "Normal", speed_fast: "Fast",
     voice_gemini: k => `Hold ${k}, speak, let go. Google Gemini transcribes it.`,
     voice_on_device: k => `Hold ${k}, speak, let go. Transcribed on this computer.`,
@@ -428,6 +437,7 @@ const T = {
     gemini_tip: "ننصح بـ Google Gemini: يفهم العربية، بالصوت أيضًا، وتكلفته قليلة. مع مفتاح Gemini يستخدمه التحدث بالضغط.",
     voice: "الصوت", talk_key: "اضغط مطولًا للتحدث:", voice_local: "إبقاء صوتي على هذا الحاسوب (تفريغ محلي فقط)",
     voice_dl: "تنزيل التعرف على الكلام محليًا (مرة واحدة، نحو 800 ميغابايت)", sounds: "تشغيل أصوات خفيفة (صامتة أثناء التركيز)",
+    island_idle: "الجزيرة عند الخمول:", idle_always: "دائمًا", idle_hover: "عند المرور", idle_hidden: "مخفية",
     cursor_speed: "سرعة المؤشر في القيادة:", speed_relaxed: "هادئة", speed_normal: "عادية", speed_fast: "سريعة",
     voice_gemini: k => `اضغط ${k} مطولًا وتكلم ثم اترك. يفرّغ Google Gemini الكلام.`,
     voice_on_device: k => `اضغط ${k} مطولًا وتكلم ثم اترك. يُفرَّغ الكلام على هذا الحاسوب.`,
@@ -675,6 +685,7 @@ function fillSettings() {
   $("talkKey").value = state.talkKey || "Right Ctrl";
   $("voiceLocal").checked = !!state.voiceLocal; $("sounds").checked = state.sounds !== false;
   $("cursorSpeed").value = state.cursorSpeed || "normal";
+  $("islandIdle").value = state.islandIdle || "always";
   renderVoice();
   document.querySelectorAll("input[name=trust]").forEach(r => r.checked = r.value === (state.trust || "careful"));
   $("trustApps").value = (state.trustedApps || []).join(", ");
@@ -740,7 +751,7 @@ $("setSave").onclick = () => post({ t: "save_settings", provider: $("prov").valu
   trusted_apps: $("trustApps").value.split(/[,،\s]+/).filter(Boolean),
   send_sites: $("sendSites").value.split(/[,،\s]+/).filter(Boolean),
   talk_key: $("talkKey").value, voice_local: $("voiceLocal").checked, sounds: $("sounds").checked,
-  cursor_speed: $("cursorSpeed").value });
+  cursor_speed: $("cursorSpeed").value, island_idle: $("islandIdle").value });
 $("voiceDl").onclick = () => { $("voiceDl").disabled = true; post({ t: "speech_model", install: true }); };
 // Which speech-to-text hold-to-talk uses, and the on-device model's state.
 function renderVoice() {
@@ -763,7 +774,7 @@ window.ff = function (m) {
       state.presets = m.presets || []; state.maxTurns = m.max_turns; state.maxTurnsLimit = m.max_turns_limit;
       state.hotkey = m.hotkey || ""; state.onTop = !!m.always_on_top;
       state.talkKey = m.talk_key || ""; state.talkKeys = m.talk_keys || []; state.voiceLocal = !!m.voice_local;
-      state.voice = m.voice || "local"; state.sounds = m.sounds !== false; state.cursorSpeed = m.cursor_speed || "normal";
+      state.voice = m.voice || "local"; state.sounds = m.sounds !== false; state.cursorSpeed = m.cursor_speed || "normal"; state.islandIdle = m.island_idle || "always";
       state.trust = m.trust || "careful"; state.trustedApps = m.trusted_apps || []; state.sendSites = m.send_sites || []; state.aiSites = m.ai_sites || [];
       if ($("setOv").classList.contains("show")) {
         const v = $("prov").value; fillSettings(); $("prov").value = v;
@@ -809,6 +820,7 @@ window.ff = function (m) {
       break;
     case "spoken": state.spoken = true; send(false); break;
     case "heard": add("me", m.text); break;
+    case "engine": if (!m.ok) add("error", m.text); break;
     case "speech_model": state.vm = m; renderVoice(); break;
     case "apps": apps = m.apps || []; renderApps(); break;
     case "launched":

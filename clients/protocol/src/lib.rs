@@ -345,7 +345,7 @@ pub struct AxResult {
 
 // ------------------------------------------------------------------ brain -> client
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct SessionCreated {
     pub session: String,
     pub brain: String,
@@ -364,6 +364,19 @@ pub struct SessionCreated {
     /// the brain holds no token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_proof: Option<String>,
+    /// The engine's package version. Absent from older brains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_version: Option<String>,
+    /// Hash of the engine's Python package (`build_id.rs`): equal ids mean
+    /// the same source. Absent from older brains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_id: Option<String>,
+    /// What this engine can do (`instant.ar`, `progress`, ...). Absent from older brains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
+    /// "dev" (the repo, installed in editable mode) or "installed".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_source: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

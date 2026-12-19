@@ -65,6 +65,8 @@ pub enum FromUi {
         talk_key: Option<String>,
         #[serde(default)]
         voice_local: Option<bool>,
+        #[serde(default)]
+        island_idle: Option<crate::island_model::IdleMode>,
     },
     /// Remove the stored key of `provider`.
     ForgetKey { provider: String },
@@ -121,6 +123,7 @@ pub enum ToUi {
         /// The talk-key choices, in order.
         talk_keys: Vec<String>,
         voice_local: bool,
+        island_idle: crate::island_model::IdleMode,
         /// What push to talk uses now: "gemini" or "local".
         voice: String,
     },
@@ -232,6 +235,12 @@ pub enum ToUi {
     },
     /// The on-device speech model's state.
     SpeechModel(crate::voice::State),
+    /// The engine check at start (`engine.rs` in core): ok, or the
+    /// sentence that says what does not match and how to fix it.
+    Engine {
+        ok: bool,
+        text: String,
+    },
     Done {
         ok: bool,
         /// One short line (English); the page prefers its own words for `code`.

@@ -16,7 +16,9 @@
     --bad: #ff5d5d;
     --radius: 22px;
   }
-  html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  /* The command bar's own window (Windows 11 rounds its corners). */
+  html, body { margin: 0; background: #16181D; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  body[data-s=bar] #island { border-radius: 0; border: 0; animation: none; }
   body { font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--ink); }
   [dir=rtl] body, body[dir=rtl] { font-family: "Segoe UI Variable Text", "Segoe UI", Tahoma, system-ui, sans-serif; }
   /* The window is exactly this box: the app follows its size. */

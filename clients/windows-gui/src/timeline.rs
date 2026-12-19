@@ -19,7 +19,7 @@ use crate::msg::ToUi;
 pub const TEXT_CHARS: usize = 60;
 
 /// One step, ready to draw. `verb` is a key the page translates.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct Card {
     pub cmd_id: String,
     pub verb: &'static str,

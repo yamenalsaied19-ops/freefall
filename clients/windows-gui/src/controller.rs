@@ -62,6 +62,7 @@ pub struct Prefs {
     pub hotkey: String,
     pub sounds: bool,
     pub talk_key: String,
+    pub island_idle: crate::island_model::IdleMode,
 }
 
 /// What the window itself must do after a message.
@@ -114,6 +115,10 @@ const OPEN_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 /// The end of a task: one short line, in the user's language when the page
 /// knows this failure; the detail (window lists, the brain's output) in the raw log.
 fn finish(b: &Bridge, result: Result<(), String>) {
+    match &result {
+        Ok(()) => freefall_windows::diag::line("task", "end ok"),
+        Err(e) => freefall_windows::diag::line("task", &format!("end error: {}", e.lines().next().unwrap_or(""))),
+    }
     let Err(e) = result else {
         b.send(ToUi::Done {
             ok: true,
@@ -139,6 +144,52 @@ fn finish(b: &Bridge, result: Result<(), String>) {
 }
 
 impl Controller {
+    /// At launch: start the engine and check it is this app's build. The
+    /// log gets `engine source=… build_id=…`; a mismatch tells the user
+    /// at once (the island and the chat window), not on their first task.
+    pub fn check_engine(&self) {
+        let (run, b) = (self.run.clone(), self.bridge.clone());
+        (self.set_env)(self.settings().brain_env(self.keys.as_ref()));
+        std::thread::spawn(move || {
+            let a = Args {
+                text: None,
+                ..freefall_client_core::runner::parse_args(&[]).unwrap_or_else(|_| unreachable!("no flags"))
+            };
+            let ui = Ui {
+                consent: Gate::new(None, true, Box::new(|_| None)),
+                confirmer: None,
+                drive_consent: false,
+                activity: None,
+                stop: None,
+                before_input: None,
+                aim: None,
+                glide_ms: 0,
+                speech: None,
+                expect_engine: crate::build::expect(),
+            };
+            let mut seen = None;
+            let r = run(&a, ui, &mut |l: String| {
+                if l.starts_with("engine source=") {
+                    seen = Some(l);
+                }
+            });
+            let line = seen.unwrap_or_else(|| "engine source=unknown".into());
+            match r {
+                Ok(()) => {
+                    freefall_windows::diag::line(
+                        "engine",
+                        &format!("{line} ok (app build_id={})", crate::build::BUILD_ID),
+                    );
+                    b.send(ToUi::Engine { ok: true, text: line });
+                }
+                Err(e) => {
+                    freefall_windows::diag::line("engine", &format!("{line} refused: {e}"));
+                    b.send(ToUi::Engine { ok: false, text: e });
+                }
+            }
+        });
+    }
+
     pub fn new(
         bridge: Arc<Bridge>,
         keys: Arc<dyn KeyStore>,
@@ -280,6 +331,7 @@ impl Controller {
                 sounds,
                 talk_key,
                 voice_local,
+                island_idle,
             } => {
                 // The trust lists and talk key are checked first: a bad
                 // entry saves nothing.
@@ -306,6 +358,9 @@ impl Controller {
                     }
                     if let Some(v) = voice_local {
                         s.voice_local = v;
+                    }
+                    if let Some(v) = island_idle {
+                        s.island_idle = v;
                     }
                     settings::save(self.settings_path.as_deref(), &s)
                 });
@@ -353,6 +408,7 @@ impl Controller {
             hotkey: s.hotkey,
             sounds: s.sounds,
             talk_key: s.talk_key,
+            island_idle: s.island_idle,
         }
     }
 
@@ -383,6 +439,7 @@ impl Controller {
             talk_key: s.talk_key.clone(),
             talk_keys: crate::ptt::KEYS.iter().map(|(k, _)| k.to_string()).collect(),
             voice_local: s.voice_local,
+            island_idle: s.island_idle,
             voice: if s.stt(self.keys.as_ref()).0 == settings::GEMINI_STT {
                 "gemini".into()
             } else {
@@ -439,6 +496,7 @@ impl Controller {
         (self.set_env)(s.brain_env(self.keys.as_ref()));
         let drive = a.mode == Mode::Drive;
         let spoken = speech.is_some();
+        freefall_windows::diag::line("task", &format!("start mode={} spoken={spoken}", a.mode.as_str()));
         self.bridge.send(ToUi::Busy { busy: true, drive });
         let pill = if drive { self.pill.clone() } else { None };
         // Plan only never acts, so it never aims.
@@ -511,6 +569,7 @@ impl Controller {
                 aim: aim.map(|make| make()),
                 glide_ms: s.glide_ms(),
                 speech,
+                expect_engine: crate::build::expect(),
             };
             // The end-of-run lines (ids, results, released keys) go to the raw log.
             let lb = b.clone();
@@ -627,6 +686,52 @@ mod tests {
 
     fn never_runs() -> RunFn {
         Arc::new(|_, _, _| panic!("must not run"))
+    }
+
+    fn wait_engine(h: &H) -> ToUi {
+        for _ in 0..400 {
+            if let Some(m) = h
+                .sent
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|m| matches!(m, ToUi::Engine { .. }))
+                .cloned()
+            {
+                return m;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("no engine check result");
+    }
+
+    #[test]
+    fn the_launch_check_runs_without_a_task_and_reports_a_mismatch() {
+        let run: RunFn = Arc::new(|a: &Args, ui: Ui, out: &mut dyn FnMut(String)| {
+            assert!(a.text.is_none(), "a connection check only: no task, no frame");
+            assert!(ui.expect_engine.is_some(), "this build knows its build id");
+            out("engine source=installed build_id=0123456789ab version=0.2.0".into());
+            Err("Freefall's engine (build 0123456789ab) does not match this app.".into())
+        });
+        let h = harness("engine-bad", run);
+        h.c.check_engine();
+        match wait_engine(&h) {
+            ToUi::Engine { ok: false, text } => assert!(text.contains("does not match"), "{text}"),
+            m => panic!("{m:?}"),
+        }
+        let ok: RunFn = Arc::new(|_, _, out: &mut dyn FnMut(String)| {
+            out("engine source=dev build_id=e032ac2d18c8 version=0.3.0".into());
+            Ok(())
+        });
+        let h = harness("engine-ok", ok);
+        h.c.check_engine();
+        assert_eq!(
+            wait_engine(&h),
+            ToUi::Engine {
+                ok: true,
+                text: "engine source=dev build_id=e032ac2d18c8 version=0.3.0".into()
+            }
+        );
     }
 
     #[test]
@@ -850,6 +955,7 @@ mod tests {
                 hotkey: "Ctrl+Shift+F".into(),
                 sounds: true,
                 talk_key: String::new(),
+                island_idle: crate::island_model::IdleMode::Always,
             })
         );
         let e =

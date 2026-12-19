@@ -9,11 +9,13 @@
 
 pub mod aim;
 pub mod bridge;
+pub mod build;
 pub mod controller;
 pub mod engine;
 pub mod focus;
 pub mod hotkey;
 pub mod island;
+pub mod island_model;
 pub mod msg;
 pub mod pill;
 pub mod presets;

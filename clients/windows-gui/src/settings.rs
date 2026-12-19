@@ -91,6 +91,9 @@ pub struct Settings {
     /// in Settings), even when a Gemini key is stored.
     #[serde(default)]
     pub voice_local: bool,
+    /// What the idle island shows: always, on hover, or nothing.
+    #[serde(default)]
+    pub island_idle: crate::island_model::IdleMode,
 }
 
 /// Push to talk with a Gemini key: good with Arabic, and inexpensive.
@@ -159,6 +162,7 @@ impl Default for Settings {
             sounds: true,
             talk_key: String::new(),
             voice_local: false,
+            island_idle: crate::island_model::IdleMode::Always,
         }
     }
 }
