@@ -1417,9 +1417,9 @@ fn drive_shows_the_aim_and_acts_only_after_the_lead() {
     let (mut c, mut brain, h) = drive_session();
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let (s, posted) = (seen.clone(), h.posted.clone());
-    c.set_aim(Box::new(move |a: &Aim| {
+    c.set_aim(Box::new(move |a: &freefall_client_core::activity::Aiming| {
         s.borrow_mut()
-            .push((*a, posted.borrow().len(), std::time::Instant::now()));
+            .push((a.at, posted.borrow().len(), std::time::Instant::now()));
     }));
     let before = h.posted.borrow().len();
     let r = command_until_done(
@@ -1437,9 +1437,8 @@ fn drive_shows_the_aim_and_acts_only_after_the_lead() {
 
 #[test]
 fn a_takeover_during_the_aim_lead_cancels_the_step_before_it_posts() {
-    use freefall_client_core::activity::Aim;
     let (mut c, mut brain, h) = drive_session();
-    c.set_aim(Box::new(|_: &Aim| {}));
+    c.set_aim(Box::new(|_: &freefall_client_core::activity::Aiming| {}));
     // Nothing on the first poll; the user clicks on the next one, inside the lead.
     c.set_user_monitor(monitor(vec![vec![], vec![CLICK]]));
     let before = h.posted.borrow().len();
@@ -1465,7 +1464,9 @@ fn an_element_step_aims_at_the_elements_frame_on_screen() {
     while !brain.idle() {}
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let s = seen.clone();
-    c.set_aim(Box::new(move |a: &Aim| s.borrow_mut().push(*a)));
+    c.set_aim(Box::new(move |a: &freefall_client_core::activity::Aiming| {
+        s.borrow_mut().push(a.clone())
+    }));
     let r = command_until_done(
         &mut brain,
         &mut c,
@@ -1473,7 +1474,12 @@ fn an_element_step_aims_at_the_elements_frame_on_screen() {
     );
     assert_eq!(r[0]["ok"], json!(true), "{r:?}");
     let seen = seen.borrow();
-    let Aim::Rect { x, y, w, h } = seen[0] else {
+    assert_eq!(
+        (seen[0].verb, seen[0].name.as_deref()),
+        ("click", Some("Search")),
+        "the label's words"
+    );
+    let Aim::Rect { x, y, w, h } = seen[0].at else {
         panic!("{:?}", seen[0])
     };
     // The button's frame-pixel rectangle (1280x800 frame) on the screen
@@ -1486,13 +1492,12 @@ fn an_element_step_aims_at_the_elements_frame_on_screen() {
 
 #[test]
 fn dry_run_never_aims() {
-    use freefall_client_core::activity::Aim;
     let (mut c, mut brain, _) = session(Mode::DryRun, false);
     c.capture_once().unwrap();
     while !brain.idle() {}
     let called = std::rc::Rc::new(std::cell::Cell::new(false));
     let k = called.clone();
-    c.set_aim(Box::new(move |_: &Aim| k.set(true)));
+    c.set_aim(Box::new(move |_: &freefall_client_core::activity::Aiming| k.set(true)));
     command(
         &mut brain,
         &mut c,
@@ -1576,4 +1581,39 @@ fn state_is_throttled_and_resent_only_on_change_or_heartbeat() {
     std::thread::sleep(Duration::from_millis(520));
     c.publish_state().unwrap();
     assert_eq!(brain.expect("client.state")["pointer"], json!({"x": 50.0, "y": 1.0}));
+}
+
+#[test]
+fn drive_glides_the_pointer_to_its_target_when_asked() {
+    let (mut c, mut brain, h) = drive_session();
+    *h.pointer.borrow_mut() = Some((5.0, 5.0));
+    c.set_glide_ms(120);
+    let before = h.posted.borrow().len();
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "click 600 400")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    let moves = h.posted.borrow()[before..]
+        .iter()
+        .filter(|(_, e)| matches!(e, freefall_client_core::plan::PlannedEvent::MouseMove { .. }))
+        .count();
+    assert!(moves >= 5, "a path of moves, not one jump: {moves}");
+}
+
+#[test]
+fn open_runs_only_plain_names_and_https_addresses() {
+    use freefall_client_core::session::open_target_ok;
+    for ok in ["chrome", "notepad", "Microsoft Edge", "https://gemini.google.com/app"] {
+        assert!(open_target_ok(ok), "{ok}");
+    }
+    for bad in [
+        "C:\\Windows\\System32\\cmd.exe",
+        "cmd /c del",
+        "..\\x",
+        ".hidden",
+        "file:///C:/x",
+        "http://example.com",
+        "ms-settings:privacy",
+        "",
+    ] {
+        assert!(!open_target_ok(bad), "{bad}");
+    }
 }

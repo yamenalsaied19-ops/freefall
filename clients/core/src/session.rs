@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::activity::{
-    AIM_LEAD, Activity, ActivitySink, Aim, AimSink, BeforeInput, ChecklistEntry, Step, StepElement, StopHandle,
+    AIM_LEAD, Activity, ActivitySink, Aim, AimSink, Aiming, BeforeInput, ChecklistEntry, Step, StepElement, StopHandle,
     StopSource,
 };
 use crate::backend::{AxAction, Backends};
@@ -134,6 +134,25 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
     }
 }
 
+/// What `open` may start: an https address (the brain checked it), or a
+/// plain program name (`chrome`, `notepad`): letters, digits, spaces, dot,
+/// dash, underscore; at most 64; no path, no leading dot, no `..`. Never a
+/// path, a file, a command line or another scheme.
+pub fn open_target_ok(target: &str) -> bool {
+    let t = target.trim();
+    if let Some(rest) = t.strip_prefix("https://") {
+        return !rest.is_empty()
+            && t.len() <= 2048
+            && !t.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"');
+    }
+    !t.is_empty()
+        && t.len() <= 64
+        && !t.starts_with('.')
+        && !t.contains("..")
+        && t.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_'))
+}
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -166,6 +185,8 @@ pub struct Client<T: Transport> {
     /// The app's aim ring, and the step whose aim is showing.
     aim: Option<AimSink>,
     aimed: Option<String>,
+    /// Drive's gliding cursor, in ms (0: the pointer jumps, as before).
+    glide_ms: u64,
     /// The last command that ran (client.state `ax_focus.after_cmd`).
     last_ran: Option<String>,
     /// When focus was last read, and the last client.state sent.
@@ -214,6 +235,7 @@ impl<T: Transport> Client<T> {
             aim: None,
             aimed: None,
             last_ran: None,
+            glide_ms: 0,
             state_checked: None,
             state_sent: None,
             monitor: None,
@@ -270,7 +292,33 @@ impl<T: Transport> Client<T> {
     /// element line, else the last point the pointer moves to. None for keys,
     /// waits, dry-run and Guide (nothing acts), and anything that would fail
     /// anyway (running it reports why).
-    fn aim_for(&self, c: &WireCommand) -> Option<Aim> {
+    fn aim_for(&self, c: &WireCommand) -> Option<Aiming> {
+        let at = self.aim_point(c)?;
+        let line = lines::parse(&c.line).ok()?;
+        let verb = match &line {
+            Line::Click {
+                button: lines::Button::Right,
+                ..
+            } => "right",
+            Line::Click { count: 2.., .. } => "double",
+            Line::Click { .. } | Line::PressElement { .. } => "click",
+            Line::Double { .. } => "double",
+            Line::Drag { .. } => "drag",
+            Line::Scroll { .. } => "scroll",
+            Line::TypeElement { .. } | Line::Type { .. } => "type",
+            Line::FocusElement { .. } => "focus",
+            _ => "move",
+        };
+        let name = c
+            .element
+            .as_ref()
+            .and_then(|r| self.step_element(r))
+            .and_then(|e| e.name)
+            .map(|n| n.chars().take(60).collect());
+        Some(Aiming { at, verb, name })
+    }
+
+    fn aim_point(&self, c: &WireCommand) -> Option<Aim> {
         if !matches!(self.cfg.mode, Mode::Drive | Mode::Background) || self.stopped {
             return None;
         }
@@ -297,6 +345,11 @@ impl<T: Transport> Client<T> {
             plan::PlannedEvent::MouseMove { x, y } => Some(Aim::Point { x: *x, y: *y }),
             _ => None,
         })
+    }
+
+    /// Drive's gliding cursor: about `ms` per pointer jump (capped at plan::MAX_GLIDE_MS).
+    pub fn set_glide_ms(&mut self, ms: u64) {
+        self.glide_ms = ms;
     }
 
     pub fn set_before_input(&mut self, hook: BeforeInput) {
@@ -800,6 +853,12 @@ impl<T: Transport> Client<T> {
                 hook(&points);
             }
         }
+        // Drive's gliding cursor: people see where the pointer goes. Only the
+        // real pointer glides (In one app never moves it).
+        let events = match (self.cfg.mode, self.glide_ms, self.b.input.pointer()) {
+            (Mode::Drive, ms, Some(from)) if ms > 0 => plan::glide(from, &events, ms),
+            _ => events,
+        };
         match self.b.input.post(&events, self.cfg.mode, target) {
             Ok(via) => Ok(json!({ "via": via })),
             Err(e) => {
@@ -924,7 +983,7 @@ impl<T: Transport> Client<T> {
     /// `open "name"`: no input events. A session with a target app opens only
     /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
     /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -934,7 +993,11 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        if !open_target_ok(name) {
+            return Err("bad_command: open takes a program name or an https address".into());
+        }
+        self.b.input.open(name.trim())?;
+        Ok(json!({ "via": "open" }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

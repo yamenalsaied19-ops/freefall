@@ -280,6 +280,28 @@ impl Input for WinInput {
         "win32"
     }
 
+    /// `open "chrome"` or `open "https://…"`: the shell's own "open" verb,
+    /// which finds programs through App Paths and sends addresses to the
+    /// default browser. The session allowed only a plain program name or an
+    /// https address (session::open_target_ok); nothing else reaches here.
+    fn open(&mut self, target: &str) -> Result<(), String> {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{HSTRING, w};
+        if !freefall_client_core::session::open_target_ok(target) {
+            return Err("bad_command: open takes a program name or an https address".into());
+        }
+        let file = HSTRING::from(target.trim());
+        // SAFETY: plain strings; the shell starts the program or browser.
+        let r = unsafe { ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOWNORMAL) };
+        // ShellExecuteW returns a value above 32 on success.
+        if r.0 as isize > 32 {
+            Ok(())
+        } else {
+            Err(format!("Windows could not open {:?}", target.trim()))
+        }
+    }
+
     /// The pointer in global (physical) pixels, for client.state.
     fn pointer(&self) -> Option<(f64, f64)> {
         let mut p = POINT::default();

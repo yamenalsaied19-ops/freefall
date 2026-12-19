@@ -370,3 +370,108 @@ mod tests {
         assert!(h.is_empty() && h.release_events().is_empty());
     }
 }
+
+/// The longest glide, whatever the setting.
+pub const MAX_GLIDE_MS: u64 = 400;
+
+/// Drive's gliding cursor: `events` with the pointer's first jump replaced
+/// by an eased path from `from` that takes about `ms` (ease in and out, a
+/// slight arc, a move every ~12 ms), so people see where it goes. Every
+/// step is an ordinary move, tagged like the rest. Unchanged when `ms` is
+/// under 30, the jump is under 4 px, or nothing moves the pointer.
+pub fn glide(from: (f64, f64), events: &[PlannedEvent], ms: u64) -> Vec<PlannedEvent> {
+    let ms = ms.min(MAX_GLIDE_MS);
+    let Some(i) = events.iter().position(|e| matches!(e, PlannedEvent::MouseMove { .. })) else {
+        return events.to_vec();
+    };
+    let PlannedEvent::MouseMove { x, y } = events[i] else {
+        unreachable!()
+    };
+    let (dx, dy) = (x - from.0, y - from.1);
+    let dist = (dx * dx + dy * dy).sqrt();
+    if ms < 30 || dist < 4.0 || !dist.is_finite() {
+        return events.to_vec();
+    }
+    let steps = (ms / 12).clamp(3, 32);
+    let pause = (ms / steps).max(1);
+    // Perpendicular unit vector and arc height: a gentle curve, never more than 40 px.
+    let (nx, ny) = (-dy / dist, dx / dist);
+    let arc = (dist * 0.08).min(40.0);
+    let mut out = events[..i].to_vec();
+    for k in 1..steps {
+        let t = k as f64 / steps as f64;
+        let e = if t < 0.5 {
+            4.0 * t * t * t
+        } else {
+            1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+        };
+        let bow = (std::f64::consts::PI * t).sin() * arc;
+        out.push(PlannedEvent::MouseMove {
+            x: (from.0 + dx * e + nx * bow).round(),
+            y: (from.1 + dy * e + ny * bow).round(),
+        });
+        out.push(PlannedEvent::Sleep { ms: pause });
+    }
+    out.extend_from_slice(&events[i..]);
+    out
+}
+
+#[cfg(test)]
+mod glide_tests {
+    use super::*;
+
+    #[test]
+    fn the_pointer_glides_and_still_lands_exactly() {
+        let evs = vec![
+            PlannedEvent::MouseMove { x: 500.0, y: 300.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        let g = glide((100.0, 100.0), &evs, 180);
+        assert_eq!(g.last(), evs.last());
+        assert_eq!(&g[g.len() - 3..], &evs[..], "the original move, then the click");
+        let moves: Vec<(f64, f64)> = g
+            .iter()
+            .filter_map(|e| match e {
+                PlannedEvent::MouseMove { x, y } => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        assert!(moves.len() >= 10);
+        // Moves get closer to the target as they go (eased, monotonic in x here).
+        assert!(moves.windows(2).all(|w| w[1].0 >= w[0].0));
+        let slept: u64 = g
+            .iter()
+            .filter_map(|e| {
+                if let PlannedEvent::Sleep { ms } = e {
+                    Some(*ms)
+                } else {
+                    None
+                }
+            })
+            .sum();
+        assert!((120..=200).contains(&slept), "{slept}");
+    }
+
+    #[test]
+    fn no_glide_when_off_tiny_or_keys_only() {
+        let evs = vec![PlannedEvent::MouseMove { x: 102.0, y: 101.0 }];
+        assert_eq!(glide((100.0, 100.0), &evs, 180), evs, "under 4 px");
+        let far = vec![PlannedEvent::MouseMove { x: 900.0, y: 100.0 }];
+        assert_eq!(glide((100.0, 100.0), &far, 0), far, "off");
+        let keys = vec![PlannedEvent::KeyDown { key: "a".into() }];
+        assert_eq!(glide((0.0, 0.0), &keys, 180), keys);
+        let capped = glide((0.0, 0.0), &far, 5000);
+        let slept: u64 = capped
+            .iter()
+            .filter_map(|e| {
+                if let PlannedEvent::Sleep { ms } = e {
+                    Some(*ms)
+                } else {
+                    None
+                }
+            })
+            .sum();
+        assert!(slept <= MAX_GLIDE_MS);
+    }
+}

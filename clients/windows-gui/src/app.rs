@@ -55,7 +55,7 @@ enum Ev {
     /// Drive is about to point at the pill: move it, then answer.
     PillAway(mpsc::Sender<()>),
     /// A step is about to act there: show the aim ring.
-    Aim(freefall_client_core::activity::Aim),
+    Aim(freefall_client_core::activity::Aiming),
     /// Hide the ring shown as this generation (a newer one stays).
     AimHide(u64),
 }
@@ -394,7 +394,7 @@ pub fn run() -> ! {
         let send = send.clone();
         Arc::new(move || {
             let send = send.clone();
-            Box::new(move |a: &freefall_client_core::activity::Aim| send(Ev::Aim(*a)))
+            Box::new(move |a: &freefall_client_core::activity::Aiming| send(Ev::Aim(a.clone())))
         })
     };
     // Where a confirmation's keys go, for the trust settings: the app with
@@ -571,7 +571,7 @@ pub fn run() -> ! {
             }
             Event::UserEvent(Ev::Hide) => window.set_visible(false),
             Event::UserEvent(Ev::Aim(a)) => {
-                if let Some(generation) = ring.as_mut().and_then(|r| r.show(&a)) {
+                if let Some(generation) = ring.as_mut().and_then(|r| r.show(&a.at)) {
                     let send = send.clone();
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(crate::aim::SHOW_MS));

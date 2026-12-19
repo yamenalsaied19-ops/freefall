@@ -99,6 +99,8 @@ pub struct Ui {
     pub before_input: Option<BeforeInput>,
     /// Where the agent is about to act, shortly before it does (the app's aim ring); None in the terminal.
     pub aim: Option<AimSink>,
+    /// Drive's gliding cursor in ms (0: off).
+    pub glide_ms: u64,
 }
 
 impl Ui {
@@ -115,6 +117,7 @@ impl Ui {
             stop: None,
             before_input: None,
             aim: None,
+            glide_ms: 0,
         }
     }
 }
@@ -207,6 +210,7 @@ fn real(a: &Args, owner_token: Option<String>, ui: Ui, output: impl FnMut(String
         stop: ui.stop,
         before_input: ui.before_input,
         aim: ui.aim,
+        glide_ms: ui.glide_ms,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -224,6 +228,7 @@ fn real(_: &Args, owner_token: Option<String>, ui: Ui, _: impl FnMut(String)) ->
         stop: ui.stop,
         before_input: ui.before_input,
         aim: ui.aim,
+        glide_ms: ui.glide_ms,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -277,6 +282,7 @@ mod tests {
                     stop: None,
                     before_input: None,
                     aim: None,
+                    glide_ms: 0,
                 },
                 |_| {}
             )

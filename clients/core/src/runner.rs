@@ -183,6 +183,8 @@ pub struct RunHooks {
     pub before_input: Option<BeforeInput>,
     /// The app's aim ring (see `Client::set_aim`); None in the terminal.
     pub aim: Option<AimSink>,
+    /// Drive's gliding cursor in ms (0: off, the terminal's default).
+    pub glide_ms: u64,
 }
 
 impl RunHooks {
@@ -200,6 +202,7 @@ impl RunHooks {
             stop: None,
             before_input: None,
             aim: None,
+            glide_ms: 0,
         }
     }
 }
@@ -277,6 +280,7 @@ pub fn run_with_output(
     if let Some(sink) = hooks.aim.take() {
         c.set_aim(sink);
     }
+    c.set_glide_ms(hooks.glide_ms);
     if let Some(hook) = hooks.before_input.take() {
         c.set_before_input(hook);
     }

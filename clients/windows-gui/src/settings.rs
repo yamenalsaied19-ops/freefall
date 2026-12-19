@@ -77,9 +77,37 @@ pub struct Settings {
     /// Sites Smart Auto may send to, on top of the AI-chat list.
     #[serde(default)]
     pub send_sites: Vec<String>,
+    /// How fast Drive's pointer glides to its target.
+    #[serde(default)]
+    pub cursor_speed: CursorSpeed,
+}
+
+/// Drive's gliding cursor: Relaxed is easy to follow, Fast barely slows a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorSpeed {
+    Relaxed,
+    #[default]
+    Normal,
+    Fast,
+}
+
+impl CursorSpeed {
+    pub fn glide_ms(self) -> u64 {
+        match self {
+            CursorSpeed::Relaxed => 260,
+            CursorSpeed::Normal => 180,
+            CursorSpeed::Fast => 90,
+        }
+    }
 }
 
 impl Settings {
+    /// Drive's glide per pointer jump, in ms.
+    pub fn glide_ms(&self) -> u64 {
+        self.cursor_speed.glide_ms()
+    }
+
     /// The trust settings for a task.
     pub fn trust(&self) -> crate::trust::Trust {
         crate::trust::Trust {
@@ -105,6 +133,7 @@ impl Default for Settings {
             trust: crate::trust::Level::Careful,
             trusted_apps: Vec::new(),
             send_sites: Vec::new(),
+            cursor_speed: CursorSpeed::Normal,
         }
     }
 }

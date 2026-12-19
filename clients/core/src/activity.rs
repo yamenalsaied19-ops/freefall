@@ -111,7 +111,17 @@ pub enum Aim {
 /// app draws its aim ring there). It must not block. The step then waits
 /// out the lead in the queue, so a takeover or Esc twice in that moment
 /// cancels it before anything is posted.
-pub type AimSink = Box<dyn FnMut(&Aim)>;
+pub type AimSink = Box<dyn FnMut(&Aiming)>;
+
+/// What the aim ring shows: where, what the step does there, and the
+/// element's name when there is one (`Clicking "Send"`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Aiming {
+    pub at: Aim,
+    /// click, double, right, type, drag, scroll, move, focus.
+    pub verb: &'static str,
+    pub name: Option<String>,
+}
 
 /// How long the aim shows before a pointer or element step acts: long
 /// enough to see, and to grab the mouse to stop it. Keys have no aim and

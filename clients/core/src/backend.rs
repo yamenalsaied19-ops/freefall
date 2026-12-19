@@ -73,6 +73,12 @@ pub trait Input {
     fn pointer(&self) -> Option<(f64, f64)> {
         None
     }
+    /// `open "target"`: start an app by its program name, or open an
+    /// https address in the default browser. The session checks the target
+    /// first (`session::open_target_ok`). No input events.
+    fn open(&mut self, _target: &str) -> Result<(), String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.
     fn post(

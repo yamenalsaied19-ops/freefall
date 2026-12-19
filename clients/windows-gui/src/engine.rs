@@ -80,6 +80,7 @@ mod tests {
             stop: None,
             before_input: None,
             aim: None,
+            glide_ms: 0,
         }
     }
 

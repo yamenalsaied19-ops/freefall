@@ -382,6 +382,7 @@ impl Controller {
                 // Drive only: the pill moves out of the pointer's way.
                 before_input: pill.map(|make| make()),
                 aim: aim.map(|make| make()),
+                glide_ms: s.glide_ms(),
             };
             // The end-of-run lines (ids, results, released keys) go to the raw log.
             let lb = b.clone();
