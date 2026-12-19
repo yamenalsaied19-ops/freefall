@@ -23,10 +23,10 @@ use wry::{WebContext, WebViewBuilder};
 
 use crate::INDEX_HTML;
 use crate::bridge::Bridge;
-use crate::controller::{Controller, Effect, EnvFn, RunFn};
+use crate::controller::{AppsFn, Controller, Effect, EnvFn, LaunchFn, Os, RunFn};
 use crate::focus::FocusKeeper;
 use crate::keys::CredKeys;
-use crate::msg::{self, ToUi};
+use crate::msg::{self, AppInfo, ToUi};
 use crate::startup;
 
 enum Ev {
@@ -82,6 +82,33 @@ fn webview2_runtime_installed() -> bool {
     found.is_ok() && !version.is_null()
 }
 
+/// Start an app by program name, as the Run dialog would (App Paths, PATH):
+/// ShellExecute "open" with no arguments. The name is checked by the
+/// controller to be a program name, never a path or a command line.
+fn launch_app(name: &str) -> Result<(), String> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let file: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: NUL-terminated strings that outlive the call; no arguments.
+    let r = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecute returns a value above 32 on success.
+    if r.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("Windows could not start {name:?} (code {})", r.0 as isize))
+    }
+}
+
 pub fn run() -> ! {
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy: Arc<Mutex<EventLoopProxy<Ev>>> = Arc::new(Mutex::new(event_loop.create_proxy()));
@@ -114,14 +141,29 @@ pub fn run() -> ! {
         },
     );
     let set_env: EnvFn = Arc::new(freefall_windows::brain::set_extra_env);
+    let apps: AppsFn = Arc::new(|| {
+        freefall_windows::win::open_apps()
+            .into_iter()
+            .map(|c| AppInfo {
+                name: c.name,
+                title: c.title,
+                windows: c.windows,
+            })
+            .collect()
+    });
+    let launch: LaunchFn = Arc::new(launch_app);
     let (settings_path, consent_path) = Controller::default_paths();
     let controller = Arc::new(Controller::new(
         bridge.clone(),
         Arc::new(CredKeys),
         settings_path,
         consent_path,
-        run,
-        set_env,
+        Os {
+            run,
+            set_env,
+            apps,
+            launch,
+        },
     ));
 
     // WebView2's user data folder in the user's profile, not next to the

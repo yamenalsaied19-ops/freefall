@@ -43,6 +43,17 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
     )
 }
 
+/// The apps "In one app" can bind right now (the app's picker), with the
+/// same rules as `find_target`.
+pub fn open_apps() -> Vec<crate::winlist::AppChoice> {
+    crate::winlist::app_choices(
+        &probe::raw_windows(),
+        &probe::memo_start_time(),
+        &probe::image_path,
+        &probe::title,
+    )
+}
+
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
 pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {
