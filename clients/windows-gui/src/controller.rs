@@ -173,6 +173,8 @@ impl Controller {
                     .sharing(freefall_windows::disclosure(&a)),
                 confirmer: Some(bridge::confirmer(b.clone())),
                 drive_consent: a.mode == Mode::Drive && drive_ok,
+                activity: None,
+                stop: None,
             };
             let lb = b.clone();
             let mut out = move |line: String| {

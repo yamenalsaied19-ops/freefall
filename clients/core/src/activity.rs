@@ -1,0 +1,127 @@
+//! What a running task does, as it happens, for a UI to show (the Windows
+//! app's timeline), and the app's own Stop.
+//!
+//! Local only: nothing here is sent to the brain or a model. The session
+//! calls the sink when a batch of steps arrives, when the safety gate
+//! decides, when each step ran, and on labels, replies, questions, takeovers
+//! and stops. The terminal client does not set a sink and prints its lines
+//! at the end, as before.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::Serialize;
+
+use crate::protocol::brain::SafetyOutcome;
+
+/// One step the brain asked for: its id and its line (`click (button "Send")`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Step {
+    pub cmd_id: String,
+    pub line: String,
+}
+
+/// Who stopped the task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopSource {
+    /// Esc pressed twice (the keyboard hook).
+    Escape,
+    /// The app's Stop button (`StopHandle::request_stop`).
+    App,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Activity {
+    /// A batch of steps arrived, usually one planner turn.
+    Batch { steps: Vec<Step> },
+    /// The safety gate's verdict on a step: allow, confirm or block.
+    Safety {
+        cmd_id: String,
+        outcome: Option<SafetyOutcome>,
+        reason: Option<String>,
+    },
+    /// A step ran, or did not (refused, interrupted, stopped).
+    Result {
+        cmd_id: String,
+        ok: bool,
+        error: Option<String>,
+    },
+    /// The brain's state: Thinking, Working, Waiting for you, Listening...
+    Label { label: String },
+    /// The agent's reply.
+    Say { text: String },
+    /// A confirmation is about to be asked.
+    Question { summary: String },
+    /// The confirmation's answer (false for anything but an explicit yes).
+    Answered { summary: String, approved: bool },
+    /// The user moved the mouse or typed while a step ran: the rest of the
+    /// batch is cancelled and the brain looks again.
+    Takeover,
+    /// The task is stopped for good: Esc twice or the app's Stop.
+    Stopped { by: StopSource },
+    /// The brain reported an error.
+    BrainError { code: String, message: String },
+    /// The brain's task changed state (running, done, stopped...).
+    Task { state: String, title: String },
+}
+
+/// Receives activity on the session's thread; it must not block.
+pub type ActivitySink = Box<dyn FnMut(&Activity)>;
+
+/// The app's Stop, from any thread. The session checks it before every
+/// step, between brain messages and while a question is open, and then
+/// stops exactly as Esc twice does: held keys and buttons let go, queued
+/// steps cancelled, the brain told (`computer.input.nack`, scope escape).
+#[derive(Debug, Clone, Default)]
+pub struct StopHandle(Arc<AtomicBool>);
+
+impl StopHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ask the session to stop. Takes effect at its next check (within
+    /// about 100 ms while a task runs); asking twice changes nothing.
+    pub fn request_stop(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_requested(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_from_another_thread_is_seen() {
+        let h = StopHandle::new();
+        let other = h.clone();
+        assert!(!h.is_requested());
+        std::thread::spawn(move || other.request_stop()).join().unwrap();
+        assert!(h.is_requested());
+    }
+
+    #[test]
+    fn activity_serializes_for_the_page() {
+        let a = Activity::Stopped { by: StopSource::App };
+        assert_eq!(
+            serde_json::to_value(&a).unwrap(),
+            serde_json::json!({"kind": "stopped", "by": "app"})
+        );
+        let b = Activity::Batch {
+            steps: vec![Step {
+                cmd_id: "c1".into(),
+                line: "type \"hi\"".into(),
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(&b).unwrap()["steps"][0],
+            serde_json::json!({"cmd_id": "c1", "line": "type \"hi\""})
+        );
+    }
+}

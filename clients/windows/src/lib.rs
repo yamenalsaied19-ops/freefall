@@ -31,6 +31,7 @@ pub mod winlist;
 #[cfg(windows)]
 pub mod win;
 
+use freefall_client_core::activity::{ActivitySink, StopHandle};
 use freefall_client_core::confirm;
 use freefall_client_core::consent::Gate;
 use freefall_client_core::fakes;
@@ -90,6 +91,10 @@ pub struct Ui {
     pub consent: Gate,
     pub confirmer: Option<Confirmer>,
     pub drive_consent: bool,
+    /// Live activity for the app's timeline; None in the terminal.
+    pub activity: Option<ActivitySink>,
+    /// The app's Stop button (acts as Esc twice); None in the terminal.
+    pub stop: Option<StopHandle>,
 }
 
 impl Ui {
@@ -102,6 +107,8 @@ impl Ui {
             consent: Gate::terminal(a.yes).sharing(disclosure(a)),
             confirmer,
             drive_consent,
+            activity: None,
+            stop: None,
         }
     }
 }
@@ -176,6 +183,8 @@ fn real(a: &Args, owner_token: Option<String>, ui: Ui, output: impl FnMut(String
         owner_token,
         confirmer: ui.confirmer,
         drive_consent: ui.drive_consent,
+        activity: ui.activity,
+        stop: ui.stop,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -189,6 +198,8 @@ fn real(_: &Args, owner_token: Option<String>, ui: Ui, _: impl FnMut(String)) ->
         owner_token,
         confirmer: ui.confirmer,
         drive_consent: ui.drive_consent,
+        activity: ui.activity,
+        stop: ui.stop,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -237,7 +248,9 @@ mod tests {
                 Ui {
                     consent: Gate::terminal(false),
                     confirmer: None,
-                    drive_consent: false
+                    drive_consent: false,
+                    activity: None,
+                    stop: None,
                 },
                 |_| {}
             )

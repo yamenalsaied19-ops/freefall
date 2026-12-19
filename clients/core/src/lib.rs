@@ -6,6 +6,7 @@
 //! `freefall-linux` crates add the real capture, accessibility and input
 //! backends behind the traits in [`backend`].
 
+pub mod activity;
 pub mod backend;
 pub mod confirm;
 pub mod consent;

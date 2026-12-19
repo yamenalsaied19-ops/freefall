@@ -441,6 +441,8 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    /// The safety gate's verdict on one line (`computer.safety.finished`).
+    SafetyFinished(brain::SafetyEvent),
     Other(String),
 }
 
@@ -469,6 +471,11 @@ impl BrainEvent {
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            // Feedback only: a verdict this crate cannot read is ignored, never fatal.
+            ev::SAFETY_FINISHED => match data(&env) {
+                Ok(v) => BrainEvent::SafetyFinished(v),
+                Err(_) => BrainEvent::Other(env.kind.clone()),
+            },
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })
