@@ -123,6 +123,22 @@
   .note { font-size: 12px; }
   .note.err { color: var(--danger); }
   .note.ok { color: var(--ok); }
+  /* Drive pill: the window shrinks to this bar while Drive works */
+  #pill { display: none; }
+  body.pill > header, body.pill > main, body.pill > footer { display: none !important; }
+  body.pill #pill {
+    display: flex; align-items: center; gap: 8px; height: 100vh; padding: 0 10px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+    user-select: none; cursor: default;
+  }
+  #pill .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); flex: none; animation: pulse 1s infinite; }
+  #pill .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+  #pill .st { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #pill .last { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; unicode-bidi: plaintext; }
+  #pill .progress { flex: none; }
+  #pill button.stop { display: inline-block; flex: none; font-weight: 600; }
+  .hkbad { color: var(--danger); }
+  .check { flex-direction: row; align-items: center; gap: 8px; }
 </style>
 </head>
 <body>
@@ -136,6 +152,14 @@
   <button class="icon" id="settingsBtn" data-t-title="settings" title="Settings">⚙</button>
   <button class="icon" id="hideBtn" data-t-title="hide" title="Hide to tray">—</button>
 </header>
+
+<!-- Drive pill: status, the last action, the step, and Stop -->
+<div id="pill" role="status" aria-live="polite">
+  <span class="dot"></span>
+  <div class="txt"><span class="st" id="pillStatus"></span><span class="last" id="pillLast" dir="auto"></span></div>
+  <span class="progress" id="pillStep"></span>
+  <button class="stop" id="pillStop" data-t="stop">Stop</button>
+</div>
 
 <main id="chat">
   <div class="hint" id="hint"></div>
@@ -209,6 +233,12 @@
       <small data-t="turns_help">How many planning steps a task may take. 0 keeps the default (6, Drive 10). Esc twice always stops.</small>
     </div>
     <div class="field">
+      <label for="hotkey" data-t="hotkey">Show/hide hotkey</label>
+      <input type="text" id="hotkey" dir="ltr" spellcheck="false" autocomplete="off" style="width:200px" placeholder="Ctrl+Alt+Space">
+      <small><span id="hotkeyState"></span> <span data-t="hotkey_help">Ctrl, Alt or Win plus a key, e.g. Ctrl+Alt+Space.</span></small>
+    </div>
+    <label class="field check"><input type="checkbox" id="onTop"><span data-t="on_top">Keep Freefall above other windows</span></label>
+    <div class="field">
       <label for="key" data-t="key">API key</label>
       <input type="password" id="key" dir="ltr" spellcheck="false" autocomplete="off">
       <small><span class="keystate" id="keyState"></span> · <span data-t="key_help">Stored in Windows Credential Manager, never in a file.</span></small>
@@ -263,6 +293,9 @@ const T = {
     why_unknown: "Freefall cannot tell which field is selected, so this key could go anywhere in the app. Allow it only if you know where it will land.",
     why_return: "Return in this field may send or submit. Allow it only if that is what you want.",
     l_Thinking: "Thinking", l_Working: "Working", "l_Waiting for you": "Waiting for you", l_Listening: "Ready", l_Paused: "Paused",
+    hotkey: "Show/hide hotkey", hotkey_help: "Ctrl, Alt or Win plus a key, e.g. Ctrl+Alt+Space.",
+    hotkey_ok: k => `${k} is active.`, hotkey_bad: k => `${k} is not active: another app may already use it. Pick another and save.`,
+    on_top: "Keep Freefall above other windows", pill_start: "Driving… Esc twice stops",
   },
   ar: {
     title: "Freefall", settings: "الإعدادات", hide: "إخفاء إلى شريط المهام",
@@ -302,6 +335,9 @@ const T = {
     why_unknown: "لا يستطيع Freefall معرفة الحقل المحدد، لذا قد يذهب هذا المفتاح إلى أي مكان في التطبيق. اسمح به فقط إذا كنت تعرف أين سيقع.",
     why_return: "قد يؤدي مفتاح Enter في هذا الحقل إلى الإرسال. اسمح به فقط إذا كان هذا ما تريده.",
     l_Thinking: "يفكر", l_Working: "يعمل", "l_Waiting for you": "بانتظارك", l_Listening: "جاهز", l_Paused: "متوقف مؤقتاً",
+    hotkey: "اختصار الإظهار/الإخفاء", hotkey_help: "Ctrl أو Alt أو Win مع مفتاح، مثل Ctrl+Alt+Space.",
+    hotkey_ok: k => `الاختصار ${k} يعمل.`, hotkey_bad: k => `الاختصار ${k} لا يعمل: ربما يستخدمه تطبيق آخر. اختر غيره واحفظ.`,
+    on_top: "إبقاء Freefall فوق النوافذ الأخرى", pill_start: "يتحكم الآن… اضغط Esc مرتين للإيقاف",
   },
 };
 function saved() { try { return localStorage.getItem("ff_lang"); } catch (_) { return null; } }
@@ -310,7 +346,8 @@ const t = k => T[lang][k];
 const $ = id => document.getElementById(id);
 const post = m => window.ipc.postMessage(JSON.stringify(m));
 
-let state = { presets: [], maxTurns: 0, maxTurnsLimit: 30, providers: [], provider: "openrouter", model: "", driveNotice: "", busy: false };
+let state = { presets: [], maxTurns: 0, maxTurnsLimit: 30, providers: [], provider: "openrouter", model: "", driveNotice: "", busy: false,
+  hotkey: "Ctrl+Alt+Space", onTop: false, hk: null };
 
 function applyLang() {
   document.documentElement.lang = lang;
@@ -323,7 +360,15 @@ function applyLang() {
   const hint = $("hint"); if (hint) hint.innerHTML = t("hint");
   $("lang").textContent = lang === "ar" ? "EN" : "ع";
   renderKeyState();
+  renderHotkey();
   if ($("appRow").classList.contains("show")) renderApps();
+}
+// Whether the hotkey registered; a clear line when another app holds it.
+function renderHotkey() {
+  const s = $("hotkeyState"); if (!s) return;
+  if (!state.hk) { s.textContent = ""; return; }
+  s.textContent = state.hk.ok ? t("hotkey_ok")(state.hk.combo) : t("hotkey_bad")(state.hk.combo);
+  s.className = state.hk.ok ? "" : "hkbad";
 }
 
 function add(kind, text) {
@@ -345,7 +390,7 @@ function setBusy(b) {
   $("dot").classList.toggle("busy", b);
   $("send").disabled = b;
   $("stopBtn").classList.toggle("show", b);
-  if (b) { cards = {}; raw = null; $("progress").textContent = ""; }
+  if (b) { cards = {}; raw = null; $("progress").textContent = ""; $("pillStep").textContent = ""; $("pillStatus").textContent = ""; $("pillLast").textContent = t("pill_start"); }
   else { $("status").textContent = ""; }
 }
 
@@ -389,6 +434,7 @@ function addCard(c) {
   box.append(el("span", "ic", ICONS[c.verb] || "•"), main, el("span", "badges"));
   cards[c.cmd_id] = { box, card: c };
   push(box);
+  $("pillLast").textContent = head.textContent + (x.detail ? " · " + x.detail : "");
   rawLine(c.cmd_id + "  " + c.raw);
 }
 function badge(id, cls, text) {
@@ -404,6 +450,7 @@ function rawLine(text) {
 }
 function notice(kind) { push(el("div", "notice", t("n_" + kind) || kind)); }
 $("stopBtn").onclick = () => post({ t: "stop" });
+$("pillStop").onclick = () => post({ t: "stop" });
 
 function send(driveOk) {
   const text = $("text").value.trim();
@@ -477,6 +524,8 @@ function fillSettings() {
   sel.value = state.provider;
   $("turns").value = state.maxTurns || 0;
   $("turns").max = state.maxTurnsLimit || 30;
+  $("hotkey").value = state.hotkey; $("onTop").checked = state.onTop;
+  renderHotkey();
   renderPresets(state.model);
   renderKeyState();
 }
@@ -530,7 +579,8 @@ $("prov").onchange = () => { renderPresets(""); renderKeyState(); };
 $("settingsBtn").onclick = () => { fillSettings(); $("setNote").textContent = ""; $("key").value = ""; $("setOv").classList.add("show"); $("key").focus(); };
 $("setClose").onclick = () => $("setOv").classList.remove("show");
 $("setSave").onclick = () => post({ t: "save_settings", provider: $("prov").value, model: chosenModel(), key: $("key").value,
-  max_turns: Math.max(0, Math.min(state.maxTurnsLimit || 30, parseInt($("turns").value || "0", 10) || 0)) });
+  max_turns: Math.max(0, Math.min(state.maxTurnsLimit || 30, parseInt($("turns").value || "0", 10) || 0)),
+  hotkey: $("hotkey").value.trim(), always_on_top: $("onTop").checked });
 $("forget").onclick = () => post({ t: "forget_key", provider: $("prov").value });
 
 // ---- Messages from the app
@@ -539,6 +589,7 @@ window.ff = function (m) {
     case "settings":
       state.providers = m.providers; state.provider = m.provider; state.model = m.model; state.driveNotice = m.drive_notice;
       state.presets = m.presets || []; state.maxTurns = m.max_turns; state.maxTurnsLimit = m.max_turns_limit;
+      state.hotkey = m.hotkey || "Ctrl+Alt+Space"; state.onTop = !!m.always_on_top;
       if ($("setOv").classList.contains("show")) {
         const v = $("prov").value; fillSettings(); $("prov").value = v;
         renderPresets(v === state.provider ? state.model : ""); renderKeyState();
@@ -552,7 +603,7 @@ window.ff = function (m) {
       break;
     }
     case "line": if (m.kind === "raw") rawLine(m.text); else add(m.kind, m.text); break;
-    case "progress": $("progress").textContent = t("step")(m.step, m.max); break;
+    case "progress": $("progress").textContent = $("pillStep").textContent = t("step")(m.step, m.max); break;
     case "step": addCard(m.card); break;
     case "step_safety":
       if (m.outcome) badge(m.cmd_id, "s " + (m.outcome === "allow" ? "ok" : m.outcome === "block" ? "bad" : "ask"), t("s_" + m.outcome) || m.outcome);
@@ -563,7 +614,9 @@ window.ff = function (m) {
       if (c && !m.ok && m.error) { c.box.querySelectorAll(".err").forEach(n => n.remove()); const e = el("div", "err", m.error); e.dir = "auto"; c.box.querySelector(".main").appendChild(e); }
       break;
     }
-    case "status": $("status").textContent = t("l_" + m.label) || m.label; break;
+    case "status": $("status").textContent = $("pillStatus").textContent = t("l_" + m.label) || m.label; break;
+    case "layout": document.body.classList.toggle("pill", !!m.pill); break;
+    case "hotkey": state.hk = m; renderHotkey(); break;
     case "notice": notice(m.kind); break;
     case "apps": apps = m.apps || []; renderApps(); break;
     case "launched":

@@ -33,6 +33,11 @@ pub enum FromUi {
         /// 0 keeps the brain's default.
         #[serde(default)]
         max_turns: u32,
+        /// Empty is Ctrl+Alt+Space.
+        #[serde(default)]
+        hotkey: String,
+        #[serde(default)]
+        always_on_top: bool,
     },
     /// Remove the stored key of `provider`.
     ForgetKey { provider: String },
@@ -76,6 +81,8 @@ pub enum ToUi {
         presets: Vec<crate::presets::Preset>,
         max_turns: u32,
         max_turns_limit: u32,
+        hotkey: String,
+        always_on_top: bool,
     },
     /// A line of the run. `kind`: say (the agent's reply), error, or raw
     /// (the end-of-run lines, shown only in the raw log).
@@ -134,8 +141,20 @@ pub enum ToUi {
     AskClosed {
         id: u64,
     },
+    /// A task started or ended; `drive`: it runs in Drive mode (the pill).
     Busy {
         busy: bool,
+        drive: bool,
+    },
+    /// The window became the Drive pill, or full again.
+    Layout {
+        pill: bool,
+    },
+    /// Whether the hotkey is registered; the error says why not.
+    Hotkey {
+        combo: String,
+        ok: bool,
+        error: Option<String>,
     },
     Done {
         ok: bool,

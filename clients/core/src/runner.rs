@@ -14,7 +14,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::activity::{ActivitySink, StopHandle, StopSource};
+use crate::activity::{ActivitySink, BeforeInput, StopHandle, StopSource};
 use crate::backend::Backends;
 use crate::confirm;
 use crate::consent;
@@ -179,6 +179,8 @@ pub struct RunHooks {
     pub activity: Option<ActivitySink>,
     /// The app's Stop button; acts as Esc twice. None: Esc twice only.
     pub stop: Option<StopHandle>,
+    /// Told where Drive input will point (the app moves its window away).
+    pub before_input: Option<BeforeInput>,
 }
 
 impl RunHooks {
@@ -194,6 +196,7 @@ impl RunHooks {
             drive_consent: false,
             activity: None,
             stop: None,
+            before_input: None,
         }
     }
 }
@@ -267,6 +270,9 @@ pub fn run_with_output(
     }
     if let Some(stop) = hooks.stop.take() {
         c.set_stop_handle(stop);
+    }
+    if let Some(hook) = hooks.before_input.take() {
+        c.set_before_input(hook);
     }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
