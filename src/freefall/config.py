@@ -204,6 +204,10 @@ class Config:
     # run), DEFAULT_MAX_TURNS otherwise. Any other value, from the config
     # file, FREEFALL_MAX_TURNS or --max-turns, is used in every mode.
     max_turns: int = 0
+    # Drive's own default when max_turns is 0 (FREEFALL_DRIVE_MAX_TURNS); 0
+    # keeps DRIVE_MAX_TURNS. The Windows app raises it: real Drive tasks
+    # (open Chrome, then a site, then type) die at 10.
+    drive_max_turns: int = 0
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
@@ -357,7 +361,9 @@ class Config:
         turns than the other modes."""
         if self.max_turns > 0:
             return self.max_turns
-        return DRIVE_MAX_TURNS if mode == "drive" else DEFAULT_MAX_TURNS
+        if mode == "drive":
+            return self.drive_max_turns if self.drive_max_turns > 0 else DRIVE_MAX_TURNS
+        return DEFAULT_MAX_TURNS
 
     def public_dict(self) -> dict[str, Any]:
         """Config for logs. Contains env var names only, never values."""
@@ -603,6 +609,10 @@ def load_config(
         raise ConfigError(
             "max_turns must be 0 (the mode's default) or more "
             "(check --max-turns, FREEFALL_MAX_TURNS or the config file)"
+        )
+    if cfg.drive_max_turns < 0:
+        raise ConfigError(
+            "drive_max_turns must be 0 (the default) or more (check FREEFALL_DRIVE_MAX_TURNS or the config file)"
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")

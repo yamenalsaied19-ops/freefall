@@ -74,6 +74,21 @@ def test_drive_gets_ten_turns_and_other_modes_keep_six():
         assert cfg.turns_for(mode) == 6
 
 
+def test_the_app_can_raise_drives_default_only(monkeypatch):
+    monkeypatch.setenv("FREEFALL_DRIVE_MAX_TURNS", "24")
+    cfg = load_config(None)
+    assert cfg.turns_for("drive") == 24
+    for mode in ("dry-run", "background", "guide"):
+        assert cfg.turns_for(mode) == 6
+    assert Config(max_turns=8, drive_max_turns=24).turns_for("drive") == 8, "the user's own limit still wins"
+
+
+def test_a_negative_drive_default_is_refused(monkeypatch):
+    monkeypatch.setenv("FREEFALL_DRIVE_MAX_TURNS", "-1")
+    with pytest.raises(ConfigError, match="drive_max_turns"):
+        load_config(None)
+
+
 @pytest.mark.parametrize("turns", [1, 4, 6, 25])
 def test_the_users_own_max_turns_wins_in_every_mode(turns):
     cfg = Config(max_turns=turns)
