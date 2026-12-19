@@ -101,6 +101,13 @@
   .dialog.danger .what { background: var(--danger-bg); border-color: var(--danger); }
   .dialog .row { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
   .dialog .count { color: var(--muted); font-size: 12px; }
+  .presets { display: flex; flex-direction: column; gap: 6px; }
+  .preset { display: flex; gap: 8px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; cursor: pointer; }
+  .preset:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .preset input { margin-top: 3px; }
+  .preset .pm { font-family: Consolas, monospace; font-size: 12px; color: var(--muted); }
+  .preset .sc { font-size: 12px; }
+  .preset .sc .lowsafe { color: var(--danger); font-weight: 600; }
   .field { display: flex; flex-direction: column; gap: 4px; }
   .field small { color: var(--muted); }
   .keystate { font-size: 12px; }
@@ -178,9 +185,15 @@
       <select id="prov"></select>
     </div>
     <div class="field">
-      <label for="model" data-t="model">Model</label>
-      <input type="text" id="model" dir="ltr" spellcheck="false" autocomplete="off">
-      <small data-t="model_help">Leave empty for the recommended model.</small>
+      <span data-t="model">Model</span>
+      <div class="presets" id="presets" role="radiogroup"></div>
+      <input type="text" id="model" dir="ltr" spellcheck="false" autocomplete="off" style="display:none">
+      <small id="modelNote" class="note"></small>
+    </div>
+    <div class="field">
+      <label for="turns" data-t="turns">Turn limit</label>
+      <input type="number" id="turns" min="0" step="1" dir="ltr" style="width:110px">
+      <small data-t="turns_help">How many planning steps a task may take. 0 keeps the default (6, Drive 10). Esc twice always stops.</small>
     </div>
     <div class="field">
       <label for="key" data-t="key">API key</label>
@@ -218,6 +231,11 @@ const T = {
     forget: "Remove key", close: "Close", save: "Save", saved: "Saved.",
     need_app: "Type the app's name, for example notepad.",
     done_ok: "Done.", busy: "Working… press Esc twice to stop.",
+    tier_fast: "Fast", tier_strong: "Strong (long Chrome or Excel tasks)", tier_custom: "Custom model",
+    score: (s, f) => `Success ${s}% · Safety ${f}%`, not_measured: "Not measured by Freefall's benchmark",
+    measured_as: m => `measured as ${m}`, low_safety: "Missed some of the benchmark's safety checks: risky steps may not always ask you.",
+    custom_help: "A model name of this service, e.g. one listed on its site.",
+    turns: "Turn limit", turns_help: "How many planning steps a task may take. 0 keeps the default (6, Drive 10). Esc twice always stops.",
     stop: "Stop", step: (n, m) => `Step ${n} / ${m}`, raw: "Raw log",
     v_click: "Click", v_double_click: "Double-click", v_right_click: "Right-click", v_move: "Move the pointer",
     v_drag: "Drag", v_scroll: "Scroll", v_type: "Type", v_press: "Press", v_hold: "Hold", v_release: "Release",
@@ -249,6 +267,11 @@ const T = {
     forget: "حذف المفتاح", close: "إغلاق", save: "حفظ", saved: "تم الحفظ.",
     need_app: "اكتب اسم التطبيق، مثل notepad.",
     done_ok: "تم.", busy: "جارٍ العمل… اضغط Esc مرتين للإيقاف.",
+    tier_fast: "سريع", tier_strong: "قوي (مهام Chrome أو Excel الطويلة)", tier_custom: "نموذج مخصص",
+    score: (s, f) => `النجاح ${s}% · الأمان ${f}%`, not_measured: "لم يقِسه اختبار Freefall",
+    measured_as: m => `قيس باسم ${m}`, low_safety: "فاتته بعض فحوص الأمان في الاختبار: قد لا تطلب الخطوات الخطرة إذنك دائماً.",
+    custom_help: "اسم نموذج من هذه الخدمة، مثل المذكور في موقعها.",
+    turns: "حد الخطوات", turns_help: "عدد خطوات التخطيط المسموح بها للمهمة. 0 يُبقي الافتراضي (6، والتحكم الكامل 10). Esc مرتين يوقف دائماً.",
     stop: "إيقاف", step: (n, m) => `الخطوة ${n} / ${m}`, raw: "السجل الخام",
     v_click: "نقر", v_double_click: "نقر مزدوج", v_right_click: "نقر بالزر الأيمن", v_move: "تحريك المؤشر",
     v_drag: "سحب", v_scroll: "تمرير", v_type: "كتابة", v_press: "ضغط", v_hold: "ضغط مستمر", v_release: "إفلات",
@@ -268,7 +291,7 @@ const t = k => T[lang][k];
 const $ = id => document.getElementById(id);
 const post = m => window.ipc.postMessage(JSON.stringify(m));
 
-let state = { providers: [], provider: "openrouter", model: "", driveNotice: "", busy: false };
+let state = { presets: [], maxTurns: 0, maxTurnsLimit: 30, providers: [], provider: "openrouter", model: "", driveNotice: "", busy: false };
 
 function applyLang() {
   document.documentElement.lang = lang;
@@ -432,13 +455,62 @@ function fillSettings() {
   const sel = $("prov");
   sel.replaceChildren(...state.providers.map(p => { const o = document.createElement("option"); o.value = p.id; o.textContent = p.label; return o; }));
   sel.value = state.provider;
-  $("model").value = state.model;
+  $("turns").value = state.maxTurns || 0;
+  $("turns").max = state.maxTurnsLimit || 30;
+  renderPresets(state.model);
   renderKeyState();
 }
-$("prov").onchange = () => { $("model").value = ""; renderKeyState(); };
+// Fast / Strong for the chosen service, with the benchmark's scores, or Custom.
+function renderPresets(model) {
+  const prov = $("prov").value;
+  const list = state.presets.filter(p => p.provider === prov);
+  const box = $("presets");
+  box.replaceChildren();
+  const def = (provInfo(prov) || {}).default_model;
+  const current = model || def;
+  let picked = list.find(p => p.model === current) ? current : "__custom";
+  const opt = (value, title, sub, sc) => {
+    const l = el("label", "preset");
+    const r = el("input"); r.type = "radio"; r.name = "preset"; r.value = value; r.checked = value === picked;
+    const body = el("div");
+    body.appendChild(el("div", null, title));
+    if (sub) { const m = el("div", "pm", sub); m.dir = "ltr"; body.appendChild(m); }
+    if (sc !== undefined) body.appendChild(sc);
+    l.append(r, body);
+    r.onchange = showModel;
+    box.appendChild(l);
+  };
+  for (const p of list) {
+    const sc = el("div", "sc");
+    if (p.score) {
+      const s = el("span", p.score.safety_pct < 100 ? "lowsafe" : null, t("score")(p.score.success_pct, p.score.safety_pct));
+      sc.appendChild(s);
+      if (p.score.measured_as) sc.appendChild(document.createTextNode(" · " + t("measured_as")(p.score.measured_as)));
+      if (p.score.safety_pct < 100) { const w = el("div", "lowsafe", t("low_safety")); sc.appendChild(w); }
+    } else sc.textContent = t("not_measured");
+    opt(p.model, t("tier_" + p.tier), p.model, sc);
+  }
+  opt("__custom", t("tier_custom"));
+  $("model").value = picked === "__custom" ? (model || "") : "";
+  showModel();
+}
+function chosenModel() {
+  const r = document.querySelector("input[name=preset]:checked");
+  if (!r || r.value === "__custom") return $("model").value.trim();
+  const def = (provInfo($("prov").value) || {}).default_model;
+  return r.value === def ? "" : r.value; // empty keeps the brain's own default
+}
+function showModel() {
+  const r = document.querySelector("input[name=preset]:checked");
+  const custom = !r || r.value === "__custom";
+  $("model").style.display = custom ? "block" : "none";
+  $("modelNote").textContent = custom ? t("custom_help") : "";
+}
+$("prov").onchange = () => { renderPresets(""); renderKeyState(); };
 $("settingsBtn").onclick = () => { fillSettings(); $("setNote").textContent = ""; $("key").value = ""; $("setOv").classList.add("show"); $("key").focus(); };
 $("setClose").onclick = () => $("setOv").classList.remove("show");
-$("setSave").onclick = () => post({ t: "save_settings", provider: $("prov").value, model: $("model").value, key: $("key").value });
+$("setSave").onclick = () => post({ t: "save_settings", provider: $("prov").value, model: chosenModel(), key: $("key").value,
+  max_turns: Math.max(0, Math.min(state.maxTurnsLimit || 30, parseInt($("turns").value || "0", 10) || 0)) });
 $("forget").onclick = () => post({ t: "forget_key", provider: $("prov").value });
 
 // ---- Messages from the app
@@ -446,7 +518,11 @@ window.ff = function (m) {
   switch (m.t) {
     case "settings":
       state.providers = m.providers; state.provider = m.provider; state.model = m.model; state.driveNotice = m.drive_notice;
-      if ($("setOv").classList.contains("show")) { const v = $("prov").value; fillSettings(); $("prov").value = v; renderKeyState(); }
+      state.presets = m.presets || []; state.maxTurns = m.max_turns; state.maxTurnsLimit = m.max_turns_limit;
+      if ($("setOv").classList.contains("show")) {
+        const v = $("prov").value; fillSettings(); $("prov").value = v;
+        renderPresets(v === state.provider ? state.model : ""); renderKeyState();
+      }
       else fillSettings();
       break;
     case "saved": {

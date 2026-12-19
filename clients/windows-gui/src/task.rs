@@ -3,8 +3,14 @@
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args};
 
-/// How long one task may run.
+/// How long one task may run with the brain's default turn limit.
 pub const SECONDS: u64 = 300;
+
+/// How long a task may run with `max_turns` (0: the default): about 30 s
+/// a turn, never less than the default nor more than 15 minutes.
+pub fn seconds_for(max_turns: u32) -> u64 {
+    (u64::from(max_turns) * 30).clamp(SECONDS, 900)
+}
 
 /// The window's three modes and what each means for the client.
 pub fn client_mode(mode: &str) -> Result<Mode, String> {
@@ -20,7 +26,7 @@ pub fn client_mode(mode: &str) -> Result<Mode, String> {
 }
 
 /// The client arguments for one task.
-pub fn args(text: &str, mode: &str, app: &str) -> Result<Args, String> {
+pub fn args(text: &str, mode: &str, app: &str, max_turns: u32) -> Result<Args, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("type what Freefall should do".into());
@@ -43,7 +49,7 @@ pub fn args(text: &str, mode: &str, app: &str) -> Result<Args, String> {
         "--mode".into(),
         mode.as_str().into(),
         "--seconds".into(),
-        SECONDS.to_string(),
+        seconds_for(max_turns).to_string(),
     ];
     if !app.is_empty() {
         v.push("--private".into());
@@ -58,26 +64,35 @@ mod tests {
 
     #[test]
     fn modes_map_to_the_client() {
-        let a = args("اكتب مرحبا", "app", "notepad.exe").unwrap();
+        let a = args("اكتب مرحبا", "app", "notepad.exe", 0).unwrap();
         assert_eq!(
             (a.mode, a.private.as_deref(), a.text.as_deref()),
             (Mode::Background, Some("notepad"), Some("اكتب مرحبا"))
         );
         assert_eq!(a.seconds, SECONDS);
         assert!(!a.yes, "the window asks; nothing is pre-accepted");
-        assert_eq!(args("hi", "plan", "").unwrap().mode, Mode::DryRun);
-        assert_eq!(args("hi", "drive", "").unwrap().mode, Mode::Drive);
+        assert_eq!(args("hi", "plan", "", 0).unwrap().mode, Mode::DryRun);
+        assert_eq!(args("hi", "drive", "", 0).unwrap().mode, Mode::Drive);
         assert_eq!(
-            args("hi", "drive", "msedge").unwrap().private.as_deref(),
+            args("hi", "drive", "msedge", 0).unwrap().private.as_deref(),
             Some("msedge")
         );
     }
 
     #[test]
     fn bad_input_is_refused_with_a_reason() {
-        assert!(args("  ", "plan", "").is_err());
-        assert!(args("hi", "app", "").unwrap_err().contains("app's name"));
-        assert!(args("hi", "bogus", "").is_err());
-        assert!(args("hi", "app", "note&pad").is_err());
+        assert!(args("  ", "plan", "", 0).is_err());
+        assert!(args("hi", "app", "", 0).unwrap_err().contains("app's name"));
+        assert!(args("hi", "bogus", "", 0).is_err());
+        assert!(args("hi", "app", "note&pad", 0).is_err());
+    }
+
+    #[test]
+    fn more_turns_get_more_time_within_bounds() {
+        assert_eq!(seconds_for(0), SECONDS);
+        assert_eq!(seconds_for(6), SECONDS);
+        assert_eq!(seconds_for(20), 600);
+        assert_eq!(seconds_for(30), 900);
+        assert_eq!(args("hi", "drive", "", 20).unwrap().seconds, 600);
     }
 }

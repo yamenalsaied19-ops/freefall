@@ -30,6 +30,9 @@ pub enum FromUi {
         model: String,
         #[serde(default)]
         key: String,
+        /// 0 keeps the brain's default.
+        #[serde(default)]
+        max_turns: u32,
     },
     /// Remove the stored key of `provider`.
     ForgetKey { provider: String },
@@ -57,6 +60,10 @@ pub enum ToUi {
         model: String,
         providers: Vec<ProviderInfo>,
         drive_notice: String,
+        /// Fast and Strong per service, with benchmark scores.
+        presets: Vec<crate::presets::Preset>,
+        max_turns: u32,
+        max_turns_limit: u32,
     },
     /// A line of the run. `kind`: say (the agent's reply), error, or raw
     /// (the end-of-run lines, shown only in the raw log).
