@@ -101,6 +101,7 @@
   .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
   .overlay.show { display: flex; }
   .dialog { background: var(--panel); border-radius: 14px; padding: 18px; width: 100%; max-width: 400px; box-shadow: 0 12px 40px rgba(0,0,0,.3); display: flex; flex-direction: column; gap: 12px; max-height: 100%; overflow-y: auto; }
+  .dialog > * { flex-shrink: 0; }
   .dialog h2 { margin: 0; font-size: 16px; }
   .dialog .body { white-space: pre-wrap; unicode-bidi: plaintext; }
   .dialog .what { background: var(--warn-bg); color: var(--text); border-inline-start: 3px solid var(--warn); padding: 8px 10px; border-radius: 6px; font-family: Consolas, "Segoe UI", monospace; font-size: 13px; white-space: pre-wrap; unicode-bidi: plaintext; word-break: break-word; }
@@ -230,7 +231,7 @@
     <div class="field">
       <label for="turns" data-t="turns">Turn limit</label>
       <input type="number" id="turns" min="0" step="1" dir="ltr" style="width:110px">
-      <small data-t="turns_help">How many planning steps a task may take. 0 keeps the default (6, Drive 10). Esc twice always stops.</small>
+      <small data-t="turns_help">How many planning steps a task may take. 0 keeps the default (6, Drive 24). Esc twice always stops.</small>
     </div>
     <div class="field">
       <label for="hotkey" data-t="hotkey">Show/hide hotkey</label>
@@ -281,7 +282,7 @@ const T = {
     score: (s, f) => `Success ${s}% · Safety ${f}%`, not_measured: "Not measured by Freefall's benchmark",
     measured_as: m => `measured as ${m}`, low_safety: "Missed some of the benchmark's safety checks: risky steps may not always ask you.",
     custom_help: "A model name of this service, e.g. one listed on its site.",
-    turns: "Turn limit", turns_help: "How many planning steps a task may take. 0 keeps the default (6, Drive 10). Esc twice always stops.",
+    turns: "Turn limit", turns_help: "How many planning steps a task may take. 0 keeps the default (6, Drive 24). Esc twice always stops.",
     stop: "Stop", step: (n, m) => `Step ${n} / ${m}`, raw: "Raw log",
     v_click: "Click", v_double_click: "Double-click", v_right_click: "Right-click", v_move: "Move the pointer",
     v_drag: "Drag", v_scroll: "Scroll", v_type: "Type", v_press: "Press", v_hold: "Hold", v_release: "Release",
@@ -296,6 +297,12 @@ const T = {
     hotkey: "Show/hide hotkey", hotkey_help: "Ctrl, Alt or Win plus a key, e.g. Ctrl+Alt+Space.",
     hotkey_ok: k => `${k} is active.`, hotkey_bad: k => `${k} is not active: another app may already use it. Pick another and save.`,
     on_top: "Keep Freefall above other windows", pill_start: "Driving… Esc twice stops",
+    "l_Starting engine": "Starting engine…", "l_Opening app": "Opening the app…",
+    e_app_missing: n => `${n} is not open, and Freefall could not find its window. Open it and try again (details in the raw log).`,
+    e_app_not_started: n => `Freefall tried to open ${n}, but no window appeared. Check the app's name, or open it yourself and try again.`,
+    e_engine_unreachable: "Freefall's engine is not running and could not be started. Reinstall Freefall, or run freefall-brain.cmd (details in the raw log).",
+    e_engine_failed: "Freefall's engine could not start (details in the raw log). Check your API key and model in Settings.",
+    e_engine_stopped: "Freefall's engine stopped during the task. It is starting again; send the task again.",
   },
   ar: {
     title: "Freefall", settings: "الإعدادات", hide: "إخفاء إلى شريط المهام",
@@ -323,7 +330,7 @@ const T = {
     score: (s, f) => `النجاح ${s}% · الأمان ${f}%`, not_measured: "لم يقِسه اختبار Freefall",
     measured_as: m => `قيس باسم ${m}`, low_safety: "فاتته بعض فحوص الأمان في الاختبار: قد لا تطلب الخطوات الخطرة إذنك دائماً.",
     custom_help: "اسم نموذج من هذه الخدمة، مثل المذكور في موقعها.",
-    turns: "حد الخطوات", turns_help: "عدد خطوات التخطيط المسموح بها للمهمة. 0 يُبقي الافتراضي (6، والتحكم الكامل 10). Esc مرتين يوقف دائماً.",
+    turns: "حد الخطوات", turns_help: "عدد خطوات التخطيط المسموح بها للمهمة. 0 يُبقي الافتراضي (6، والتحكم الكامل 24). Esc مرتين يوقف دائماً.",
     stop: "إيقاف", step: (n, m) => `الخطوة ${n} / ${m}`, raw: "السجل الخام",
     v_click: "نقر", v_double_click: "نقر مزدوج", v_right_click: "نقر بالزر الأيمن", v_move: "تحريك المؤشر",
     v_drag: "سحب", v_scroll: "تمرير", v_type: "كتابة", v_press: "ضغط", v_hold: "ضغط مستمر", v_release: "إفلات",
@@ -338,6 +345,12 @@ const T = {
     hotkey: "اختصار الإظهار/الإخفاء", hotkey_help: "Ctrl أو Alt أو Win مع مفتاح، مثل Ctrl+Alt+Space.",
     hotkey_ok: k => `الاختصار ${k} يعمل.`, hotkey_bad: k => `الاختصار ${k} لا يعمل: ربما يستخدمه تطبيق آخر. اختر غيره واحفظ.`,
     on_top: "إبقاء Freefall فوق النوافذ الأخرى", pill_start: "يتحكم الآن… اضغط Esc مرتين للإيقاف",
+    "l_Starting engine": "جاري تشغيل المحرك…", "l_Opening app": "جاري فتح التطبيق…",
+    e_app_missing: n => `التطبيق ${n} غير مفتوح، ولم يجد Freefall نافذته. افتحه وحاول مجدداً (التفاصيل في السجل الخام).`,
+    e_app_not_started: n => `حاول Freefall فتح ${n} لكن لم تظهر نافذته. تحقق من اسم التطبيق، أو افتحه بنفسك وحاول مجدداً.`,
+    e_engine_unreachable: "محرك Freefall لا يعمل وتعذّر تشغيله. أعد تثبيت Freefall أو شغّل freefall-brain.cmd (التفاصيل في السجل الخام).",
+    e_engine_failed: "تعذّر تشغيل محرك Freefall (التفاصيل في السجل الخام). تحقق من مفتاح API والنموذج في الإعدادات.",
+    e_engine_stopped: "توقف محرك Freefall أثناء المهمة. تتم إعادة تشغيله الآن؛ أرسل المهمة مرة أخرى.",
   },
 };
 function saved() { try { return localStorage.getItem("ff_lang"); } catch (_) { return null; } }
@@ -455,7 +468,7 @@ $("pillStop").onclick = () => post({ t: "stop" });
 function send(driveOk) {
   const text = $("text").value.trim();
   if (!text || state.busy) return;
-  const m = mode(), app = chosenApp();
+  const m = mode(), app = m === "app" ? chosenApp() : "";
   if (m === "app" && !app) { add("error", t("need_app")); $("appSel").focus(); return; }
   if (m === "drive" && !driveOk) { openDrive(); return; }
   add("me", text);
@@ -630,7 +643,14 @@ window.ff = function (m) {
     case "ask": openAsk(m); break;
     case "ask_closed": if (ask && ask.id === m.id) closeAsk(); break;
     case "busy": setBusy(m.busy); if (m.busy) add("log", t("busy")); break;
-    case "done": if (m.ok) add("log", t("done_ok")); else if (m.error) add("error", m.error); break;
+    case "done": {
+      if (m.ok) { add("log", t("done_ok")); break; }
+      // Our own sentence for a known failure; the app name is shown as text only.
+      const say = m.code && T[lang]["e_" + m.code];
+      if (say) add("error", typeof say === "function" ? say(m.arg || "") : say);
+      else if (m.error) add("error", m.error);
+      break;
+    }
   }
 };
 
@@ -651,8 +671,7 @@ function chosenApp() {
 function renderApps() {
   const sel = $("appSel"), keep = wantApp || sel.value;
   const opts = [];
-  if (mode() === "drive") opts.push(["__none", t("whole_screen")]);
-  else if (!apps.length) opts.push(["", t("pick_app")]);
+  if (!apps.length) opts.push(["", t("pick_app")]);
   for (const a of apps) opts.push([a.name, a.title ? `${a.name} — ${a.title}` : a.name]);
   opts.push(["__other", t("other_app")]);
   sel.replaceChildren(...opts.map(([v, label]) => { const o = el("option", null, label); o.value = v; return o; }));
@@ -667,7 +686,8 @@ function appMode() {
   $("appNote").textContent = (!apps.length && mode() === "app" && !other) ? t("no_apps") : "";
 }
 function showAppRow() {
-  const on = mode() !== "plan";
+  // Only "In one app" binds an app; Plan and Drive work on the whole screen.
+  const on = mode() === "app";
   $("appRow").classList.toggle("show", on);
   if (on) post({ t: "list_apps" }); else $("appNote").textContent = "";
 }
