@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "progress"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -76,7 +76,8 @@
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "ax.query",
+          "task.progress", "task.checklist", "task.verified", "model.active"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -114,7 +115,11 @@
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
-        {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}}
+        {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}},
+        {"if": {"properties": {"type": {"const": "task.progress"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskProgress"}}}},
+        {"if": {"properties": {"type": {"const": "task.checklist"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskChecklist"}}}},
+        {"if": {"properties": {"type": {"const": "task.verified"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskVerified"}}}},
+        {"if": {"properties": {"type": {"const": "model.active"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelActive"}}}}
       ]
     },
     "BrainEnvelope": {
@@ -453,9 +458,13 @@
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
-        "countdown_s": {"type": "number"}
+        "countdown_s": {"type": "number"},
+        "category": {"enum": ["unknown_focus", "send", "risk"], "description": "Why the brain asks. unknown_focus: the risk check scored the line low, but no fresh report says which element has focus, so a key could land anywhere. send: Return or a send shortcut where the focused field may send. risk: everything else (a risky score or target, deleting, closing, system changes, no usable score). A client may let the user pre-approve unknown_focus, and send to a site the user chose; it never pre-approves risk. Absent: treat as risk."}
       },
-      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}]
+      "examples": [
+        {"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60},
+        {"confirm_id": "0005", "cmd_id": "0005", "summary": "press return (the focused element is unknown)", "countdown_s": 60, "category": "unknown_focus"}
+      ]
     },
     "InkDraw": {
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",
@@ -486,6 +495,52 @@
         "origin": {"enum": ["user", "model"], "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."}
       },
       "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": [], "origin": "user"}]
+    },
+    "TaskProgress": {
+      "x-events": ["task.progress"], "x-direction": "brain-to-client",
+      "description": "A planner turn starts: turn N of the run's turn limit. Sent once per turn, only to clients whose session.create capabilities include progress (as task.checklist, task.verified and model.active): a client that does not list it never gets them.",
+      "type": "object", "required": ["turn", "max_turns"], "additionalProperties": false,
+      "properties": {
+        "turn": {"type": "integer", "minimum": 1},
+        "max_turns": {"type": "integer", "minimum": 1}
+      },
+      "examples": [{"turn": 3, "max_turns": 24}]
+    },
+    "TaskChecklist": {
+      "x-events": ["task.checklist"], "x-direction": "brain-to-client",
+      "description": "The planner's living checklist for the current task (its checklist line), replaced whole each time it changes. Model text: show it as text only; never used for safety. Optional for clients.",
+      "type": "object", "required": ["items"], "additionalProperties": false,
+      "properties": {
+        "items": {"type": "array", "maxItems": 12, "items": {
+          "type": "object", "required": ["text", "state"], "additionalProperties": false,
+          "properties": {
+            "text": {"type": "string", "minLength": 1, "maxLength": 120},
+            "state": {"enum": ["todo", "doing", "done"]}
+          }
+        }}
+      },
+      "examples": [{"items": [{"text": "Open Chrome", "state": "done"}, {"text": "Go to gemini.google.com", "state": "doing"}, {"text": "Send the message", "state": "todo"}]}]
+    },
+    "TaskVerified": {
+      "x-events": ["task.verified"], "x-direction": "brain-to-client",
+      "description": "How the end of a planner task was checked, sent before its last task.updated. verified: a separate check of the screen agreed it is done (p: its confidence). unverified: that check did not agree, or could not judge. unchecked: no check ran (turned off, or nothing to judge). Optional for clients.",
+      "type": "object", "required": ["status"], "additionalProperties": false,
+      "properties": {
+        "status": {"enum": ["verified", "unverified", "unchecked"]},
+        "p": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "summary": {"type": "string", "maxLength": 500}
+      },
+      "examples": [{"status": "verified", "p": 0.92, "summary": "Sent the message to Gemini"}]
+    },
+    "ModelActive": {
+      "x-events": ["model.active"], "x-direction": "brain-to-client",
+      "description": "Which model does what for the task that starts: the planner, the pointer lane, the safety checker (decider). Sent when a planner task starts, and again whenever one changes. Optional for clients.",
+      "type": "object", "required": ["role", "model"], "additionalProperties": false,
+      "properties": {
+        "role": {"enum": ["planner", "pointer", "checker"]},
+        "model": {"type": "string", "minLength": 1, "maxLength": 200}
+      },
+      "examples": [{"role": "planner", "model": "openrouter:anthropic/claude-haiku-5.5"}]
     },
     "ClockReport": {
       "x-events": ["clock.report"], "x-direction": "brain-to-client", "x-swift": "ClockReport",

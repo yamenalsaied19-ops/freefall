@@ -41,6 +41,12 @@ public enum EventType {
     public static let taskUpdated = "task.updated"
     public static let clockReport = "clock.report"
     public static let error = "error"
+    /// Turn N of the limit, the planner's checklist, how "done" was checked,
+    /// and which model plans or checks (v1 additions; this app does not show them yet).
+    public static let taskProgress = "task.progress"
+    public static let taskChecklist = "task.checklist"
+    public static let taskVerified = "task.verified"
+    public static let modelActive = "model.active"
 }
 
 /// `{"type", "id", "session", "ts", "data"}`.

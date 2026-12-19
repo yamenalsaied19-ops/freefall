@@ -264,7 +264,8 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
         ws = FakeWS()
         s = Session(Config(provider="fake:demo", decider="fake", stt="fake:search"), ws)
         sent: list = []
-        create = DEFS["SessionCreate"]["examples"][0]
+        create = dict(DEFS["SessionCreate"]["examples"][0])
+        create["capabilities"] = [*create["capabilities"], "progress"]
         assert not errors(envelope("session.create", create))
         await s.create(create)
         s.media(HEADER.pack(1, 0.5, 17) + jpeg())
@@ -306,7 +307,16 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
         "computer.safety.finished",
         "clock.report",
         "confirm.request",
+        "task.progress",
+        "model.active",
+        "task.verified",
     } <= kinds
+    asks = [f["data"] for f in frames if f["type"] == "confirm.request"]
+    assert asks and all(a["category"] == "risk" for a in asks), "a deleting combo is never pre-approvable"
+    progress = [f["data"] for f in frames if f["type"] == "task.progress"]
+    assert progress[0]["turn"] == 1 and all(p["turn"] <= p["max_turns"] for p in progress)
+    roles = {f["data"]["role"]: f["data"]["model"] for f in frames if f["type"] == "model.active"}
+    assert roles.get("planner") == "fake:demo", roles
     bad = [(f["type"], errors(f)) for f in frames if errors(f)]
     assert not bad, bad
     assert used == [{"darwin": "press cmd+delete", "win32": "press shift+del"}[brain_os]], used
@@ -430,3 +440,29 @@ def test_swift_codable_fields_agree_with_the_spec():
         if schema["x-direction"] == C2B:
             always = {f for f, (_, opt) in fields.items() if not opt}
             assert required <= always, f"{swift_name} may omit required {sorted(required - always)}"
+
+
+def test_progress_events_go_only_to_clients_that_ask_for_them():
+    """An older client stops on an event it does not know: without the
+    `progress` capability it never gets task.progress, task.checklist,
+    task.verified or model.active."""
+
+    async def run(caps):
+        ws = FakeWS()
+        s = Session(Config(provider="fake:demo", decider="fake", stt="fake:search"), ws)
+        sent: list = []
+        create = dict(DEFS["SessionCreate"]["examples"][0], capabilities=caps)
+        await s.create(create)
+        s.media(HEADER.pack(1, 0.5, 17) + jpeg())
+        await client_says(
+            s, "media.frame.meta", sent, seq=17, width=128, height=96, display=1, scale=2.0, changed_rect=[]
+        )
+        await client_says(s, "client.state", sent, held=[], frontmost_app=None, pointer={"x": 10, "y": 10})
+        await client_says(s, "input.text.append", sent, text="show me a dry run")
+        await drive(s, ws, sent, lambda ev: ev["type"] == "task.updated" and ev["data"]["state"] in ("done", "stopped"))
+        await s.close()
+        return {f["type"] for f in ws.text}
+
+    new = {"task.progress", "task.checklist", "task.verified", "model.active"}
+    assert not asyncio.run(run(["ax.query"])) & new
+    assert {"task.progress", "model.active"} <= asyncio.run(run(["ax.query", "progress"]))

@@ -78,6 +78,21 @@ pub enum Activity {
     BrainError { code: String, message: String },
     /// The brain's task changed state (running, done, stopped...).
     Task { state: String, title: String },
+    /// A planner turn started: turn N of the run's limit.
+    Turn { turn: u32, max_turns: u32 },
+    /// The planner's checklist (model text: show as text only).
+    Checklist { items: Vec<ChecklistEntry> },
+    /// How "done" was checked: verified, unverified or unchecked.
+    Verified { status: String, p: Option<f64> },
+    /// Which model plans, points or checks.
+    Model { role: String, model: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChecklistEntry {
+    pub text: String,
+    /// todo, doing or done.
+    pub state: String,
 }
 
 /// Receives activity on the session's thread; it must not block.

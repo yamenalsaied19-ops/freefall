@@ -970,6 +970,8 @@ public final class ClientSession {
             }
         case EventType.clockReport:
             if let c = try? env.payload(ClockReport.self) { events.clock(c) }
+        case EventType.taskProgress, EventType.taskChecklist, EventType.taskVerified, EventType.modelActive:
+            break  // optional progress events: the Windows app shows them, this app not yet
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
                 if e.code == "audio", e.speech_fallback == true, config.onDeviceSpeech != nil {

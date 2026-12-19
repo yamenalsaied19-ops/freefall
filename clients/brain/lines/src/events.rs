@@ -366,7 +366,7 @@ pub fn plan_events(
         "wait" => Ok(vec![OsEvent::sleep(
             a.get("ms").and_then(Value::as_i64).ok_or(PlanError::Invalid)?,
         )]),
-        // say, done, note, task, inspect: no input.
+        // say, done, note, checklist, task, inspect: no input.
         _ => Ok(vec![]),
     }
 }

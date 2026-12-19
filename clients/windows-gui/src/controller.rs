@@ -476,6 +476,7 @@ mod tests {
                 cmd_id: None,
                 summary: "press return (button \"Send\")".into(),
                 countdown_s: 60.0,
+                category: None,
             });
             out(format!("say: {}", if yes { "sent" } else { "not sent" }));
             Ok(())

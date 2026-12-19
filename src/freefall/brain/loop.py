@@ -24,7 +24,9 @@ from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
+from .. import checklist
 from ..commands import (
+    BRAIN_ONLY_VERBS,
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MAX_STROKE_POINTS,
@@ -512,6 +514,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self._checklist_items: list[dict] = []
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
@@ -1328,6 +1331,17 @@ class Brain:
                 assessment.cancel()
             return
         self._turn_verbs.add(cmd.verb)
+        if cmd.verb in BRAIN_ONLY_VERBS:
+            # The planner's checklist: shown to the user, never gated or sent.
+            if assessment is not None:
+                assessment.cancel()
+            items = checklist.parse(cmd.args.get("text", ""))
+            if items and items != self._checklist_items:
+                self._checklist_items = items
+                await self._checklist(items)
+            timing.dispatched_t = self.clock.now()
+            self._finish_timing(timing)
+            return
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
@@ -2008,10 +2022,18 @@ class Brain:
         # The dispatcher may have stopped after the provider's last chunk.
         return n_cmds, stopped or self.killswitch.stopped
 
+    async def _turn_started(self, turn: int, max_turns: int) -> None:
+        """A planner turn starts (the session tells the client: task.progress)."""
+
+    async def _checklist(self, items: list[dict]) -> None:
+        """The planner's checklist changed (the session tells the client: task.checklist)."""
+        marks = {"done": "[x]", "doing": "[>]", "todo": "[ ]"}
+        self.print("checklist: " + " | ".join(f"{marks[i['state']]} {i['text']}" for i in items))
+
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
         no pointing or inspecting, no done."""
-        return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
+        return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task", "checklist"}
 
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
@@ -2391,6 +2413,7 @@ class Brain:
                 self.print(f"stopped: {result.error}")
                 break
             turn += 1
+            await self._turn_started(turn, self.cfg.max_turns)
             early = None
             if (
                 self._turn_mutated

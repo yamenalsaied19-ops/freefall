@@ -95,6 +95,20 @@ pub enum ToUi {
         step: u32,
         max: u32,
     },
+    /// The planner's checklist (model text: the page shows it as text only).
+    Checklist {
+        items: Vec<freefall_client_core::activity::ChecklistEntry>,
+    },
+    /// How the end of the task was checked: verified, unverified, unchecked.
+    Verified {
+        status: String,
+        p: Option<f64>,
+    },
+    /// Which model plans, points or checks this task.
+    Model {
+        role: String,
+        model: String,
+    },
     /// One step of the task, as a card.
     Step {
         card: Card,

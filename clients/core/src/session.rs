@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::activity::{Activity, ActivitySink, BeforeInput, Step, StepElement, StopHandle, StopSource};
+use crate::activity::{Activity, ActivitySink, BeforeInput, ChecklistEntry, Step, StepElement, StopHandle, StopSource};
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
@@ -295,7 +295,7 @@ impl<T: Transport> Client<T> {
             CaptureScope::Private { name, .. } => Some(name.clone()),
             CaptureScope::FullScreen { .. } => None,
         };
-        let mut capabilities = vec![CAPABILITIES[0].to_string()];
+        let mut capabilities = vec![CAPABILITIES[0].to_string(), PROGRESS_CAPABILITY.to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
@@ -574,6 +574,28 @@ impl<T: Transport> Client<T> {
             BrainEvent::TaskUpdated(t) => self.report(Activity::Task {
                 state: t.state.clone(),
                 title: t.title.clone(),
+            }),
+            BrainEvent::TaskProgress(p) => self.report(Activity::Turn {
+                turn: p.turn,
+                max_turns: p.max_turns,
+            }),
+            BrainEvent::TaskChecklist(c) => self.report(Activity::Checklist {
+                items: c
+                    .items
+                    .iter()
+                    .map(|i| ChecklistEntry {
+                        text: i.text.clone(),
+                        state: i.state.clone(),
+                    })
+                    .collect(),
+            }),
+            BrainEvent::TaskVerified(v) => self.report(Activity::Verified {
+                status: v.status.clone(),
+                p: v.p,
+            }),
+            BrainEvent::ModelActive(m) => self.report(Activity::Model {
+                role: m.role.clone(),
+                model: m.model.clone(),
             }),
             BrainEvent::SafetyFinished(v) => self.report(Activity::Safety {
                 cmd_id: v.cmd_id.clone(),

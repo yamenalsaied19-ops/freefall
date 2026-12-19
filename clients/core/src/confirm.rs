@@ -131,6 +131,7 @@ mod tests {
             cmd_id: Some("k1".into()),
             summary: "press ctrl+enter (button \"Send\")".into(),
             countdown_s,
+            category: None,
         }
     }
 

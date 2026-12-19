@@ -113,6 +113,7 @@ mod tests {
             cmd_id: None,
             summary: "press return (button \"Send\")".into(),
             countdown_s,
+            category: None,
         }
     }
 

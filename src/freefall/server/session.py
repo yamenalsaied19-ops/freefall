@@ -257,6 +257,30 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 MAX_TALK_S = 120
 
 
+def model_names(**specs) -> dict[str, str]:
+    """role -> model spec for model.active: each a non-empty string, redacted
+    (a spec never holds a key, but a custom one could hold a URL), capped."""
+    out = {}
+    for role, spec in specs.items():
+        if isinstance(spec, str) and (text := redact(spec).strip()):
+            out[role] = text[:200]
+    return out
+
+
+def verified(result) -> dict | None:
+    """task.verified for a planner task that said done: whether a separate
+    check of the screen agreed. None for other endings (failed, stopped, asked)."""
+    p = result.verified_p
+    p = None if p is None else round(min(max(float(p), 0.0), 1.0), 3)
+    summary = redact(result.summary or "")[:500]
+    extra = {"summary": summary} if summary else {}
+    if result.status == "unverified":
+        return {"status": "unverified", "p": p, **extra}
+    if result.status == "done":
+        return {"status": "verified" if p is not None else "unchecked", "p": p, **extra}
+    return None
+
+
 class Session:
     def __init__(self, cfg, ws=None, task_ids=None):
         self.ws = ws
@@ -1030,6 +1054,12 @@ class Session:
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
+        # Which model does what, for the app (model.active); specs only, never keys.
+        b.models = model_names(
+            planner=getattr(model, "spec", None) if model is not None else (provider or cfg.provider),
+            checker=(decider or cfg.decider) if decision is not None else "local",
+            pointer=cfg.pointer if b.pointer is not None else None,
+        )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
         if planning and self.draw_notes:
@@ -1229,6 +1259,8 @@ class Session:
         try:
             await self.publish_tasks()
             await self.label("Thinking")
+            for role, spec in getattr(b, "models", {}).items() if "progress" in self.capabilities else ():
+                await self.emit("model.active", role=role, model=spec)
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
                 self.planning = b
@@ -1247,6 +1279,8 @@ class Session:
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
+            if not b.cfg.guide and "progress" in self.capabilities and (checked := verified(result)) is not None:
+                await self.emit("task.verified", **checked)
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))

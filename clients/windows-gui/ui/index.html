@@ -139,6 +139,20 @@
   #pill .progress { flex: none; }
   #pill button.stop { display: inline-block; flex: none; font-weight: 600; }
   .hkbad { color: var(--danger); }
+  /* Living checklist: the planner's own plan, ticked as it goes */
+  .checklist { align-self: stretch; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 8px 10px; position: sticky; top: 0; z-index: 1; box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+  .checklist .ch { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .checklist ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+  .checklist li { display: flex; gap: 8px; align-items: baseline; unicode-bidi: plaintext; transition: color .2s; }
+  .checklist li .m { width: 16px; flex: none; text-align: center; }
+  .checklist li.done { color: var(--muted); }
+  .checklist li.done .t { text-decoration: line-through; text-decoration-color: var(--line); }
+  .checklist li.doing { font-weight: 600; }
+  .checklist li.doing .m { color: var(--accent); animation: pulse 1s infinite; }
+  .verified { align-self: flex-start; font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); }
+  .verified.ok { color: var(--ok); border-color: var(--ok); }
+  .verified.no { color: var(--warn); border-color: var(--warn); }
+  .model { font-size: 11px; color: var(--muted); max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .check { flex-direction: row; align-items: center; gap: 8px; }
 </style>
 </head>
@@ -146,6 +160,7 @@
 <header>
   <span class="dot" id="dot"></span>
   <span class="title" data-t="title">Freefall</span>
+  <span class="model" id="modelChip" dir="ltr"></span>
   <span class="status" id="status"></span>
   <span class="progress" id="progress"></span>
   <button class="stop" id="stopBtn" data-t="stop">Stop</button>
@@ -298,6 +313,9 @@ const T = {
     hotkey_ok: k => `${k} is active.`, hotkey_bad: k => `${k} is not active: another app may already use it. Pick another and save.`,
     on_top: "Keep Freefall above other windows", pill_start: "Driving… Esc twice stops",
     "l_Starting engine": "Starting engine…", "l_Opening app": "Opening the app…",
+    plan: "Plan", verified: p => p == null ? "Checked: done ✓" : `Checked: done ✓ (${Math.round(p * 100)}%)`,
+    unverified: "Freefall could not confirm it is done: check the screen.",
+    model_title: (role, m) => ({ planner: "Plans with", pointer: "Points with", checker: "Checks safety with" }[role] || role) + " " + m,
     e_app_missing: n => `${n} is not open, and Freefall could not find its window. Open it and try again (details in the raw log).`,
     e_app_not_started: n => `Freefall tried to open ${n}, but no window appeared. Check the app's name, or open it yourself and try again.`,
     e_engine_unreachable: "Freefall's engine is not running and could not be started. Reinstall Freefall, or run freefall-brain.cmd (details in the raw log).",
@@ -346,6 +364,9 @@ const T = {
     hotkey_ok: k => `الاختصار ${k} يعمل.`, hotkey_bad: k => `الاختصار ${k} لا يعمل: ربما يستخدمه تطبيق آخر. اختر غيره واحفظ.`,
     on_top: "إبقاء Freefall فوق النوافذ الأخرى", pill_start: "يتحكم الآن… اضغط Esc مرتين للإيقاف",
     "l_Starting engine": "جاري تشغيل المحرك…", "l_Opening app": "جاري فتح التطبيق…",
+    plan: "الخطة", verified: p => p == null ? "تم التحقق: اكتملت ✓" : `تم التحقق: اكتملت ✓ (${Math.round(p * 100)}٪)`,
+    unverified: "لم يتمكن Freefall من التأكد من اكتمال المهمة: تحقق من الشاشة.",
+    model_title: (role, m) => ({ planner: "يخطط باستخدام", pointer: "يشير باستخدام", checker: "يتحقق من الأمان باستخدام" }[role] || role) + " " + m,
     e_app_missing: n => `التطبيق ${n} غير مفتوح، ولم يجد Freefall نافذته. افتحه وحاول مجدداً (التفاصيل في السجل الخام).`,
     e_app_not_started: n => `حاول Freefall فتح ${n} لكن لم تظهر نافذته. تحقق من اسم التطبيق، أو افتحه بنفسك وحاول مجدداً.`,
     e_engine_unreachable: "محرك Freefall لا يعمل وتعذّر تشغيله. أعد تثبيت Freefall أو شغّل freefall-brain.cmd (التفاصيل في السجل الخام).",
@@ -403,7 +424,7 @@ function setBusy(b) {
   $("dot").classList.toggle("busy", b);
   $("send").disabled = b;
   $("stopBtn").classList.toggle("show", b);
-  if (b) { cards = {}; raw = null; $("progress").textContent = ""; $("pillStep").textContent = ""; $("pillStatus").textContent = ""; $("pillLast").textContent = t("pill_start"); }
+  if (b) { cards = {}; raw = null; checklistBox = null; models = {}; $("modelChip").textContent = ""; $("modelChip").title = ""; $("progress").textContent = ""; $("pillStep").textContent = ""; $("pillStatus").textContent = ""; $("pillLast").textContent = t("pill_start"); }
   else { $("status").textContent = ""; }
 }
 
@@ -460,6 +481,32 @@ function rawLine(text) {
   if (!raw) { raw = el("details", "raw"); raw.appendChild(el("summary", null, t("raw"))); raw.appendChild(el("pre")); push(raw); }
   const pre = raw.querySelector("pre"); pre.textContent += (pre.textContent ? "\n" : "") + text;
   $("chat").appendChild(raw); // keep the raw log last
+}
+// ---- Living checklist (model text: textContent only)
+let checklistBox = null, models = {};
+const MARKS = { done: "✓", doing: "●", todo: "○" };
+function renderChecklist(items) {
+  if (!items.length) return;
+  if (!checklistBox) {
+    checklistBox = el("div", "checklist");
+    checklistBox.append(el("div", "ch", t("plan")), el("ol"));
+    push(checklistBox);
+  }
+  const ol = checklistBox.querySelector("ol");
+  ol.replaceChildren(...items.map(i => {
+    const state = MARKS[i.state] ? i.state : "todo";
+    const li = el("li", state);
+    const tx = el("span", "t", i.text); tx.dir = "auto";
+    li.append(el("span", "m", MARKS[state]), tx);
+    return li;
+  }));
+  const doing = items.find(i => i.state === "doing");
+  if (doing) $("pillLast").textContent = doing.text;
+}
+function renderModel() {
+  const m = models.planner; if (!m) return;
+  $("modelChip").textContent = m.split(/[/:]/).pop();
+  $("modelChip").title = Object.entries(models).map(([r, v]) => t("model_title")(r, v)).join("\n");
 }
 function notice(kind) { push(el("div", "notice", t("n_" + kind) || kind)); }
 $("stopBtn").onclick = () => post({ t: "stop" });
@@ -629,6 +676,12 @@ window.ff = function (m) {
     }
     case "status": $("status").textContent = $("pillStatus").textContent = t("l_" + m.label) || m.label; break;
     case "layout": document.body.classList.toggle("pill", !!m.pill); break;
+    case "checklist": renderChecklist(m.items || []); break;
+    case "verified":
+      if (m.status === "verified") push(el("div", "verified ok", t("verified")(m.p)));
+      else if (m.status === "unverified") push(el("div", "verified no", t("unverified")));
+      break;
+    case "model": models[m.role] = m.model; renderModel(); break;
     case "hotkey": state.hk = m; renderHotkey(); break;
     case "notice": notice(m.kind); break;
     case "apps": apps = m.apps || []; renderApps(); break;

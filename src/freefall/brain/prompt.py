@@ -62,6 +62,7 @@ wait MS                   (max 10000)
 inspect X Y W H           (zoom into a region; you get it next turn)
 say "short reply"         (spoken/printed to the user, keep it brief)
 note "text"               (remember something for later turns)
+checklist "[x] done | [>] doing | [ ] next"   (tasks of 3+ steps: your plan in a few words each; send it again when a step finishes or the plan changes)
 task add "..." | task activate ID | task done ID
 done "summary"            (the whole task is complete)
 {draw}

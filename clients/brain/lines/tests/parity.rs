@@ -302,3 +302,27 @@ fn tables_come_from_the_fixture_python() {
     let f = fixture();
     assert_eq!(f["unidata"], freefall_pycompat::pyclass::UNIDATA);
 }
+
+/// The planner's checklist line parses as the Python parser parses it
+/// (tests/test_task_progress_events.py and `python -c` in the PR notes).
+#[test]
+fn the_checklist_line_matches_the_python_parser() {
+    let c = parse_line(r#"checklist "[x] a | [>] b""#, None, None, 0, None, false);
+    let Some(Parsed::Command(c)) = c else { panic!("{c:?}") };
+    assert_eq!(c.verb, "checklist");
+    assert_eq!(c.args["text"], "[x] a | [>] b");
+    let c = parse_line(r#"checklist: "x""#, None, None, 0, None, false);
+    assert!(
+        matches!(c, Some(Parsed::Command(ref c)) if c.args["text"] == "x"),
+        "{c:?}"
+    );
+    assert!(
+        parse_line("Checklist the steps", None, None, 0, None, false).is_none(),
+        "prose"
+    );
+    let c = parse_line(r#"checklist "unterminated"#, None, None, 0, None, false);
+    assert!(
+        matches!(c, Some(Parsed::Rejected(ref r)) if r.reason == "unterminated quoted string"),
+        "{c:?}"
+    );
+}

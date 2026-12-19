@@ -205,6 +205,8 @@ pub fn default_max_turns(mode: Mode) -> u32 {
 pub struct Timeline {
     step: u32,
     max: u32,
+    /// The brain sends its own turn count (task.progress): batches no longer count.
+    brain_counts: bool,
     /// The field last clicked or focused was named like a password field.
     secret_focus: bool,
 }
@@ -212,6 +214,7 @@ pub struct Timeline {
 impl Timeline {
     pub fn new(max_turns: u32) -> Self {
         Timeline {
+            brain_counts: false,
             step: 0,
             max: max_turns,
             secret_focus: false,
@@ -222,12 +225,16 @@ impl Timeline {
     pub fn on(&mut self, a: &Activity) -> Vec<ToUi> {
         match a {
             Activity::Batch { steps } => {
-                // One batch per planner turn: the step counter.
-                self.step += 1;
-                let mut out = vec![ToUi::Progress {
-                    step: self.step,
-                    max: self.max.max(self.step),
-                }];
+                // One batch per planner turn: the step counter, unless the
+                // brain counts its turns itself (task.progress).
+                let mut out = Vec::new();
+                if !self.brain_counts {
+                    self.step += 1;
+                    out.push(ToUi::Progress {
+                        step: self.step,
+                        max: self.max.max(self.step),
+                    });
+                }
                 for s in steps {
                     let card = card(s, self.secret_focus);
                     if matches!(card.verb, "click" | "double_click" | "focus") {
@@ -277,6 +284,24 @@ impl Timeline {
                 text: message.clone(),
             }],
             // Questions are shown by the window's dialog; task states are not news.
+            Activity::Turn { turn, max_turns } => {
+                self.brain_counts = true;
+                self.step = *turn;
+                self.max = (*max_turns).max(*turn);
+                vec![ToUi::Progress {
+                    step: self.step,
+                    max: self.max,
+                }]
+            }
+            Activity::Checklist { items } => vec![ToUi::Checklist { items: items.clone() }],
+            Activity::Verified { status, p } => vec![ToUi::Verified {
+                status: status.clone(),
+                p: *p,
+            }],
+            Activity::Model { role, model } => vec![ToUi::Model {
+                role: role.clone(),
+                model: model.clone(),
+            }],
             Activity::Question { .. } | Activity::Answered { .. } | Activity::Task { .. } => Vec::new(),
         }
     }
@@ -412,6 +437,55 @@ mod tests {
                 approved: false
             })
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_brains_turn_count_wins_over_counting_batches() {
+        let mut t = Timeline::new(10);
+        assert_eq!(
+            t.on(&Activity::Turn { turn: 1, max_turns: 24 }),
+            [ToUi::Progress { step: 1, max: 24 }]
+        );
+        let out = t.on(&Activity::Batch { steps: vec![] });
+        assert!(out.is_empty(), "no second count for the same turn: {out:?}");
+        assert_eq!(
+            t.on(&Activity::Turn { turn: 2, max_turns: 24 }),
+            [ToUi::Progress { step: 2, max: 24 }]
+        );
+    }
+
+    #[test]
+    fn checklist_verification_and_model_reach_the_page() {
+        use freefall_client_core::activity::ChecklistEntry;
+        let mut t = Timeline::new(6);
+        let items = vec![ChecklistEntry {
+            text: "Open Chrome".into(),
+            state: "done".into(),
+        }];
+        assert_eq!(
+            t.on(&Activity::Checklist { items: items.clone() }),
+            [ToUi::Checklist { items }]
+        );
+        assert_eq!(
+            t.on(&Activity::Verified {
+                status: "verified".into(),
+                p: Some(0.9)
+            }),
+            [ToUi::Verified {
+                status: "verified".into(),
+                p: Some(0.9)
+            }]
+        );
+        assert_eq!(
+            t.on(&Activity::Model {
+                role: "planner".into(),
+                model: "x".into()
+            }),
+            [ToUi::Model {
+                role: "planner".into(),
+                model: "x".into()
+            }]
         );
     }
 }

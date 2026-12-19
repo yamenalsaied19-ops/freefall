@@ -13,7 +13,16 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    BRAIN_ONLY_VERBS,
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    describe_command,
+    parse_line,
+)
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
@@ -185,6 +194,7 @@ class WireGate(SafetyGate):
             cmd_id=s.cmd_id,
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
+            category=confirm_category(verdict.reason, bool(self.held)),
         )
         await s.label("Working")
         return approved is True
@@ -200,6 +210,29 @@ class WireGate(SafetyGate):
             reason=v.reason,
         )
         return await super().finalize(cmd, v)
+
+
+# What the gate's floor says when only focus was unknown (the risk check
+# scored the line low): gate.py, assess().
+UNKNOWN_FOCUS = "the focused element is unknown"
+
+
+def confirm_category(reason: str, held: bool = False) -> str:
+    """Why the gate asks, for the client's trust settings (confirm.request
+    `category`). unknown_focus: the risk check scored the line low and only
+    the focus was unknown. send: Return or a send shortcut where the focused
+    field may send. risk: everything else, and anything with keys held (a
+    chord). A client may pre-approve the first two at the user's choice,
+    never risk."""
+    if held:
+        return "risk"
+    if reason == UNKNOWN_FOCUS:
+        return "unknown_focus"
+    if reason.startswith("sends: ") or (
+        reason.startswith("the focused element is ") and reason.endswith("where Return may send")
+    ):
+        return "send"
+    return "risk"
 
 
 class DryRunOnly(ValueError):
@@ -422,6 +455,19 @@ class SessionBrain(Brain):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
 
+    # The progress events go only to clients that ask for them (capability
+    # `progress`): an older client stops on an event it does not know.
+    async def _turn_started(self, turn, max_turns):
+        s = self.executor.s
+        if "progress" in s.capabilities:
+            await s.emit("task.progress", turn=turn, max_turns=max(max_turns, turn))
+
+    async def _checklist(self, items):
+        await super()._checklist(items)
+        s = self.executor.s
+        if "progress" in s.capabilities:
+            await s.emit("task.checklist", items=items)
+
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
         another app is in front, or before the first report."""
@@ -502,7 +548,7 @@ class SessionBrain(Brain):
         return el
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
-        if cmd.verb == "point" or self.refuses(cmd):
+        if cmd.verb == "point" or cmd.verb in BRAIN_ONLY_VERBS or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
             # Guide mode refuses acting lines before they get a command id.

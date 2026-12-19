@@ -55,6 +55,11 @@ pub mod ev {
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
+    /// Sent only to clients with the `progress` capability.
+    pub const TASK_PROGRESS: &str = "task.progress";
+    pub const TASK_CHECKLIST: &str = "task.checklist";
+    pub const TASK_VERIFIED: &str = "task.verified";
+    pub const MODEL_ACTIVE: &str = "model.active";
 }
 
 pub const CLIENT_TO_BRAIN: [&str; 19] = [
@@ -78,7 +83,7 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 19] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -94,10 +99,19 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
     ev::AX_QUERY,
+    ev::TASK_PROGRESS,
+    ev::TASK_CHECKLIST,
+    ev::TASK_VERIFIED,
+    ev::MODEL_ACTIVE,
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
 pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+
+/// The client shows the brain's progress events (task.progress,
+/// task.checklist, task.verified, model.active); a brain sends them only
+/// to clients that say so.
+pub const PROGRESS_CAPABILITY: &str = "progress";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -399,6 +413,49 @@ pub struct ConfirmRequest {
     pub cmd_id: Option<String>,
     pub summary: String,
     pub countdown_s: f64,
+    /// Why the brain asks: `unknown_focus`, `send` or `risk` (absent: risk).
+    /// The app may pre-approve the first two at the user's choice, never risk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+}
+
+/// `task.progress`: planner turn N of the run's limit.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TaskProgress {
+    pub turn: u32,
+    pub max_turns: u32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ChecklistItem {
+    pub text: String,
+    /// todo, doing or done.
+    pub state: String,
+}
+
+/// `task.checklist`: the planner's living checklist, replaced whole.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TaskChecklist {
+    pub items: Vec<ChecklistItem>,
+}
+
+/// `task.verified`: how the end of a task was checked.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TaskVerified {
+    /// verified, unverified or unchecked.
+    pub status: String,
+    #[serde(default)]
+    pub p: Option<f64>,
+    #[serde(default)]
+    pub summary: Option<String>,
+}
+
+/// `model.active`: which model plans, points or checks.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ModelActive {
+    /// planner, pointer or checker.
+    pub role: String,
+    pub model: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -441,6 +498,10 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    TaskProgress(TaskProgress),
+    TaskChecklist(TaskChecklist),
+    TaskVerified(TaskVerified),
+    ModelActive(ModelActive),
     /// The safety gate's verdict on one line (`computer.safety.finished`).
     SafetyFinished(brain::SafetyEvent),
     Other(String),
@@ -476,6 +537,19 @@ impl BrainEvent {
                 Ok(v) => BrainEvent::SafetyFinished(v),
                 Err(_) => BrainEvent::Other(env.kind.clone()),
             },
+            // Progress feedback: one this crate cannot read is ignored, never fatal.
+            ev::TASK_PROGRESS => {
+                data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::TaskProgress)
+            }
+            ev::TASK_CHECKLIST => {
+                data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::TaskChecklist)
+            }
+            ev::TASK_VERIFIED => {
+                data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::TaskVerified)
+            }
+            ev::MODEL_ACTIVE => {
+                data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::ModelActive)
+            }
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

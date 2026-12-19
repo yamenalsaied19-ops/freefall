@@ -19,8 +19,27 @@ use crate::keys::{is_modifier, normalize_key, parse_combo};
 use crate::links::link_error;
 
 pub const VERBS: &[&str] = &[
-    "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait", "inspect", "say", "done",
-    "task", "note", "point", "focus", "open", "ink", "copy",
+    "move",
+    "click",
+    "double",
+    "drag",
+    "scroll",
+    "type",
+    "press",
+    "hold",
+    "release",
+    "wait",
+    "inspect",
+    "say",
+    "done",
+    "task",
+    "note",
+    "checklist",
+    "point",
+    "focus",
+    "open",
+    "ink",
+    "copy",
 ];
 pub const VERB_ALIASES: &[(&str, &str)] = &[
     ("doubleclick", "double"),
@@ -40,7 +59,9 @@ pub const VERB_ALIASES: &[(&str, &str)] = &[
 pub const ELEMENT_VERBS: &[&str] = &["el_press", "el_type", "el_focus"];
 pub const POINTER: &[&str] = &["move", "click", "double", "drag", "scroll", "inspect"];
 pub const RECT_VERBS: &[&str] = &["inspect", "highlight", "copy"];
-pub const STRING_VERBS: &[&str] = &["type", "say", "done", "note", "point", "open"];
+pub const STRING_VERBS: &[&str] = &["type", "say", "done", "note", "checklist", "point", "open"];
+/// Handled by the brain itself, never sent to a client (the planner's checklist).
+pub const BRAIN_ONLY_VERBS: &[&str] = &["checklist"];
 pub const MAX_WAIT_MS: i64 = 10_000;
 pub const MIN_COPY_PX: i64 = 8;
 pub const MAX_TYPE_CHARS: usize = 2_000;
