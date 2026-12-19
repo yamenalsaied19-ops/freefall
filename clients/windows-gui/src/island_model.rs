@@ -377,6 +377,13 @@ impl Model {
         self.focus
     }
 
+    /// A UI Automation client moved focus to a button of the question.
+    pub fn focus_button(&mut self, b: Btn) {
+        if self.ask_buttons().contains(&b) {
+            self.focus = Some(b);
+        }
+    }
+
     fn ask_buttons(&self) -> Vec<Btn> {
         match &self.ask {
             Some(a) if a.task => vec![Btn::Deny, Btn::Allow, Btn::AllowTask],
@@ -792,6 +799,42 @@ impl Model {
     }
 }
 
+/// The V3 spring for shape changes: stiffness 380, damping 32, mass 1.
+pub const STIFFNESS: f32 = 380.0;
+pub const DAMPING: f32 = 32.0;
+
+/// One value on the spring, moved toward `target` over `dt` seconds
+/// (small steps, so a late frame does not blow up). Returns (x, v).
+pub fn spring(mut x: f32, mut v: f32, target: f32, dt: f32) -> (f32, f32) {
+    let mut left = dt.clamp(0.0, 0.1);
+    while left > 0.0 {
+        let h = left.min(0.002);
+        let a = -STIFFNESS * (x - target) - DAMPING * v;
+        v += a * h;
+        x += v * h;
+        left -= h;
+    }
+    (x, v)
+}
+
+/// Close enough to stop animating.
+pub fn settled(x: f32, v: f32, target: f32) -> bool {
+    (x - target).abs() < 0.3 && v.abs() < 3.0
+}
+
+/// The new content's opacity `ms` after it appeared: in over 180 ms after a
+/// 40 ms pause; with Windows' animation effects off, 120 ms, no pause.
+pub fn content_alpha(ms: u64, reduced: bool) -> f32 {
+    let t = if reduced {
+        ms as f32 / 120.0
+    } else {
+        (ms.saturating_sub(40)) as f32 / 180.0
+    };
+    let t = t.clamp(0.0, 1.0);
+    // cubic-bezier(.2, 0, 0, 1), close enough: an ease-out.
+    1.0 - (1.0 - t).powi(3)
+}
+
 /// Keys the island understands while it has focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -877,6 +920,38 @@ pub fn rtl(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_spring_settles_in_about_280_ms_with_little_overshoot() {
+        let (mut x, mut v) = (100.0f32, 0.0f32);
+        let mut peak = x;
+        let mut t = 0.0f32;
+        // The last moment it was outside 2% of the move (the spec's settle).
+        let mut band = 0.0f32;
+        while !settled(x, v, 200.0) && t < 2.0 {
+            (x, v) = spring(x, v, 200.0, 1.0 / 60.0);
+            peak = peak.max(x);
+            t += 1.0 / 60.0;
+            if (x - 200.0).abs() > 2.0 {
+                band = t;
+            }
+        }
+        assert!((0.2..=0.34).contains(&band), "within 2% after {band} s");
+        assert!(t <= 0.5, "the animation stops after {t} s");
+        assert!(peak - 200.0 <= 3.0, "overshoot {} of 100", peak - 200.0);
+        // A huge late frame stays finite.
+        let (x2, v2) = spring(0.0, 0.0, 300.0, 5.0);
+        assert!(x2.is_finite() && v2.is_finite());
+    }
+
+    #[test]
+    fn new_content_fades_in_after_a_pause() {
+        assert_eq!(content_alpha(0, false), 0.0);
+        assert_eq!(content_alpha(40, false), 0.0);
+        assert!(content_alpha(130, false) > 0.5);
+        assert_eq!(content_alpha(220, false), 1.0);
+        assert_eq!(content_alpha(120, true), 1.0);
+    }
     use super::*;
     use crate::timeline::Card;
 

@@ -13,6 +13,7 @@ pub mod build;
 pub mod controller;
 pub mod engine;
 pub mod focus;
+pub mod fonts;
 pub mod hotkey;
 pub mod island;
 pub mod island_model;
@@ -26,11 +27,16 @@ pub mod startup;
 pub mod task;
 pub mod tidy;
 pub mod timeline;
+pub mod tokens;
 pub mod trust;
 pub mod voice;
 
 #[cfg(windows)]
 pub mod app;
+#[cfg(windows)]
+pub mod backdrop;
+#[cfg(windows)]
+pub mod island_uia;
 #[cfg(windows)]
 pub mod island_win;
 #[cfg(windows)]

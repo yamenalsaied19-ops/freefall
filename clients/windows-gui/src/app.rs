@@ -597,7 +597,8 @@ pub fn run() -> ! {
         i.refresh(&slot);
     }
     // The command bar: its own page and window, opened by the hotkey.
-    let mut bar = match BarWin::new(&event_loop, &mut web_context, ISLAND_HTML, make_ipc()) {
+    let theme = island.as_ref().map_or_else(crate::backdrop::theme, |i| i.theme());
+    let mut bar = match BarWin::new(&event_loop, &mut web_context, ISLAND_HTML, theme, make_ipc()) {
         Ok(b) => Some(b),
         Err(e) => {
             diag::line("bar", &format!("not created: {e}"));

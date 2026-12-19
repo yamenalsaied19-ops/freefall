@@ -2,15 +2,18 @@
 //!
 //! The island is drawn natively: a per-pixel-alpha layered window
 //! (UpdateLayeredWindow) painted with Direct2D and DirectWrite, so it shows
-//! at launch with anti-aliased edges and depends on no web page. It never
-//! takes focus except on the keyboard path for a question (the hotkey while
-//! a question is open), it is left out of screen captures, and idle it lets
-//! clicks through everywhere except its mark. What it shows comes from
-//! `island_model.rs`; this file draws it, places it and reports input.
+//! at launch with anti-aliased edges and depends on no web page. It follows
+//! the Windows theme (dark, light, high contrast), sets Arabic in IBM Plex
+//! Sans Arabic, changes shape on a spring, and exposes a UI Automation tree
+//! (`island_uia.rs`). It never takes focus except on the keyboard path for
+//! a question (the hotkey while a question is open), it is left out of
+//! screen captures, and idle it lets clicks through except on its mark.
+//! What it shows comes from `island_model.rs`; this file draws it, places
+//! it and reports input.
 //!
-//! The command bar is a WebView2 page (`ui/island.html`) in an ordinary,
-//! non-transparent window with Windows 11's rounded corners, shown on the
-//! hotkey on the monitor that holds the cursor.
+//! The command bar is a WebView2 page (`ui/island.html`) in an ordinary
+//! window with Windows 11's rounded corners and Acrylic behind it, shown on
+//! the hotkey on the monitor that holds the cursor.
 
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -25,18 +28,21 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget,
+    ID2D1Factory, ID2D1PathGeometry, ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
-    DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
+    DWRITE_CONTAINER_TYPE_WOFF2, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE,
+    DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_UNICODE_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFactory5,
+    IDWriteFontCollection, IDWriteFontFallback, IDWriteTextLayout, IDWriteTextLayout2,
 };
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
@@ -58,23 +64,29 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IsWindowVisible, IsZoomed, RegisterClassW, SW_HIDE,
+    GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IsWindowVisible, IsZoomed, KillTimer, RegisterClassW, SW_HIDE,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity,
     SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, ULW_ALPHA, UpdateLayeredWindow,
-    WDA_EXCLUDEFROMCAPTURE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WDA_EXCLUDEFROMCAPTURE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONUP, WM_SETTINGCHANGE,
+    WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::{HSTRING, PWSTR, w};
+use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 use windows_numerics::{Matrix3x2, Vector2};
 use wry::{WebContext, WebView, WebViewBuilder};
 
+use crate::backdrop::{self, Kind};
 use crate::island_model::{self, Btn, Ink, Item, Key, Measure, Model, Scene, Style};
+use crate::island_uia::{self, Part, Snap};
 use crate::msg::{self, ToUi};
 use crate::pill::{Edge, Slot};
+use crate::tokens::{self, Palette, Theme};
 
 /// Room around the pill for its shadow, in DIP (clicks pass through it).
 const MARGIN: f32 = 8.0;
-/// Gap between the work area's top and the pill, in DIP.
+/// Gap between the work area's top and the pill, in DIP. On the top edge it
+/// is also the window's top margin, so the window never starts above the
+/// work area (the shadow needs 4.5 DIP above the pill).
 const TOP_GAP: f32 = 6.0;
 /// The gap at the bottom edge (Drive moved the island away): clear of the taskbar.
 const BOTTOM_GAP: f32 = 24.0;
@@ -84,15 +96,22 @@ const TAB_STRIP: f32 = 44.0;
 const HOVER_MS: u128 = 150;
 /// Input ticks (hover, the browser in front, timers, the turning ring).
 const TICK_MS: u32 = 100;
+/// Animation frames while the shape moves or content fades in.
+const FRAME_MS: u32 = 16;
+const TICK_TIMER: usize = 1;
+const FRAME_TIMER: usize = 2;
 
 /// What the window reports to the app.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Input {
     Tick,
+    Frame,
     Click(i32, i32),
     Key(u32),
-    /// Monitors, scale or work area changed: place again.
+    /// Monitors, scale, work area or theme changed: look and place again.
     Layout,
+    /// A UI Automation client invoked (true) or focused (false) a button.
+    Uia(Btn, bool),
 }
 
 /// What the app does after input.
@@ -113,7 +132,7 @@ fn send(i: Input) {
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
-        WM_TIMER => send(Input::Tick),
+        WM_TIMER => send(if wp.0 == FRAME_TIMER { Input::Frame } else { Input::Tick }),
         WM_LBUTTONUP => {
             let x = (lp.0 & 0xffff) as i16 as i32;
             let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
@@ -124,42 +143,85 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             send(Input::Key(wp.0 as u32));
             return LRESULT(0);
         }
-        WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => send(Input::Layout),
+        WM_GETOBJECT => {
+            if let Some(r) = island_uia::get_object(h, wp, lp) {
+                return r;
+            }
+        }
+        WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED => send(Input::Layout),
         _ => {}
     }
     // SAFETY: the default handling for our own window.
     unsafe { DefWindowProcW(h, m, wp, lp) }
 }
 
-fn color(hex: u32, a: f32) -> D2D1_COLOR_F {
+fn color((hex, alpha): (u32, f32), a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: ((hex >> 16) & 0xff) as f32 / 255.0,
         g: ((hex >> 8) & 0xff) as f32 / 255.0,
         b: (hex & 0xff) as f32 / 255.0,
-        a,
+        a: alpha * a,
     }
 }
 
-/// The dark tokens (V3 design system); Pass B adds light and high contrast.
-fn ink(i: Ink) -> u32 {
-    match i {
-        Ink::Primary => 0xF2F4F8,
-        Ink::Secondary => 0xA3ABB8,
-        Ink::Accent => 0x5B8CFF,
-        Ink::Success => 0x34D399,
-        Ink::Warning => 0xFBBF24,
-        Ink::Danger => 0xF87171,
-        Ink::Recording => 0xFF5A5F,
-        Ink::OnAccent => 0x0B0D12,
-    }
-}
-
-const SURFACE: u32 = 0x121418;
-
-/// DirectWrite text for measuring and drawing.
+/// DirectWrite text for measuring and drawing, with Arabic in IBM Plex
+/// Sans Arabic (a font fallback) and everything else in Segoe UI Variable.
 struct Type {
     dwrite: IDWriteFactory,
     family: HSTRING,
+    fallback: Option<IDWriteFontFallback>,
+}
+
+/// Load the embedded Plex WOFF2 files into a font collection and build a
+/// fallback that sends Arabic to it and the rest to the system's choice.
+fn plex_fallback(dwrite: &IDWriteFactory) -> Result<IDWriteFontFallback, String> {
+    // SAFETY: COM calls on factories owned by this thread; each unpacked
+    // stream is read whole and copied (owner None) before it is released.
+    unsafe {
+        let f5: IDWriteFactory5 = dwrite.cast().map_err(|e| format!("IDWriteFactory5: {}", e.message()))?;
+        let loader = f5.CreateInMemoryFontFileLoader().map_err(|e| e.message())?;
+        f5.RegisterFontFileLoader(&loader).map_err(|e| e.message())?;
+        let builder = f5.CreateFontSetBuilder().map_err(|e| e.message())?;
+        for (_, woff2) in crate::fonts::FILES {
+            let stream = f5
+                .UnpackFontFile(DWRITE_CONTAINER_TYPE_WOFF2, woff2.as_ptr().cast(), woff2.len() as u32)
+                .map_err(|e| format!("unpack WOFF2: {}", e.message()))?;
+            let size = stream.GetFileSize().map_err(|e| e.message())?;
+            let mut start: *mut core::ffi::c_void = std::ptr::null_mut();
+            let mut ctx: *mut core::ffi::c_void = std::ptr::null_mut();
+            stream
+                .ReadFileFragment(&mut start, 0, size, &mut ctx)
+                .map_err(|e| e.message())?;
+            let file = loader.CreateInMemoryFontFileReference(&f5, start, size as u32, None);
+            stream.ReleaseFileFragment(ctx);
+            builder
+                .AddFontFile(&file.map_err(|e| e.message())?)
+                .map_err(|e| e.message())?;
+        }
+        let set = builder.CreateFontSet().map_err(|e| e.message())?;
+        let collection: IDWriteFontCollection = f5
+            .CreateFontCollectionFromFontSet(&set)
+            .map_err(|e| e.message())?
+            .cast()
+            .map_err(|e| e.message())?;
+        let f2: IDWriteFactory2 = dwrite.cast().map_err(|e| e.message())?;
+        let fb = f2.CreateFontFallbackBuilder().map_err(|e| e.message())?;
+        let ranges: Vec<DWRITE_UNICODE_RANGE> = crate::fonts::ARABIC
+            .iter()
+            .map(|(first, last)| DWRITE_UNICODE_RANGE {
+                first: *first,
+                last: *last,
+            })
+            .collect();
+        let name = HSTRING::from(crate::fonts::FAMILY);
+        let names = [name.as_ptr()];
+        fb.AddMapping(&ranges, &names, &collection, PCWSTR::null(), PCWSTR::null(), 1.0)
+            .map_err(|e| e.message())?;
+        if let Ok(system) = f2.GetSystemFontFallback() {
+            let _ = fb.AddMappings(&system);
+        }
+        fb.CreateFontFallback().map_err(|e| e.message())
+    }
 }
 
 impl Type {
@@ -183,7 +245,7 @@ impl Type {
                     &self.family,
                     None,
                     if bold {
-                        DWRITE_FONT_WEIGHT_SEMI_BOLD
+                        DWRITE_FONT_WEIGHT_MEDIUM
                     } else {
                         DWRITE_FONT_WEIGHT_NORMAL
                     },
@@ -222,7 +284,13 @@ impl Type {
                 let _ = format.SetTrimming(&trim, &sign);
             }
             let wide: Vec<u16> = s.encode_utf16().collect();
-            self.dwrite.CreateTextLayout(&wide, &format, max_w, max_h).ok()
+            let layout = self.dwrite.CreateTextLayout(&wide, &format, max_w, max_h).ok()?;
+            if let Some(fb) = &self.fallback
+                && let Ok(l2) = layout.cast::<IDWriteTextLayout2>()
+            {
+                let _ = l2.SetFontFallback(fb);
+            }
+            Some(layout)
         }
     }
 }
@@ -272,6 +340,8 @@ struct Placed {
     h: i32,
     scale: f32,
     monitor: String,
+    /// The window's margin above the pill, in DIP.
+    top: f32,
 }
 
 fn monitor_info(m: HMONITOR) -> (RECT, f32, String) {
@@ -355,6 +425,36 @@ fn set_ex(h: HWND, bits: isize, on: bool) {
     }
 }
 
+/// The shape on its spring: width, height and radius, with velocities.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Shape {
+    w: (f32, f32),
+    h: (f32, f32),
+    r: (f32, f32),
+}
+
+impl Shape {
+    fn at(w: f32, h: f32, r: f32) -> Shape {
+        Shape {
+            w: (w, 0.0),
+            h: (h, 0.0),
+            r: (r, 0.0),
+        }
+    }
+
+    fn step(&mut self, s: &Scene, dt: f32) {
+        self.w = island_model::spring(self.w.0, self.w.1, s.w, dt);
+        self.h = island_model::spring(self.h.0, self.h.1, s.h, dt);
+        self.r = island_model::spring(self.r.0, self.r.1, s.r, dt);
+    }
+
+    fn settled(&self, s: &Scene) -> bool {
+        island_model::settled(self.w.0, self.w.1, s.w)
+            && island_model::settled(self.h.0, self.h.1, s.h)
+            && island_model::settled(self.r.0, self.r.1, s.r)
+    }
+}
+
 /// The native island.
 pub struct NativeIsland {
     hwnd: HWND,
@@ -371,8 +471,20 @@ pub struct NativeIsland {
     focus_from: Option<isize>,
     focused: bool,
     placed: Option<Placed>,
-    drawn: Option<Scene>,
+    /// The scene being shown (the spring's target).
+    target: Option<Scene>,
+    /// What was last drawn: (scene, shape, content alpha).
+    drawn: Option<(Scene, Shape, f32)>,
+    shape: Option<Shape>,
+    /// When the content last changed (for its fade-in).
+    content_at: Instant,
+    last_frame: Instant,
+    animating: bool,
+    logged: Option<Placed>,
     spin: f32,
+    theme: Theme,
+    palette: Palette,
+    motion: bool,
 }
 
 fn create_window() -> Result<HWND, String> {
@@ -405,15 +517,27 @@ fn create_window() -> Result<HWND, String> {
         .map_err(|e| e.message())?;
         // Never in a screenshot the model gets.
         let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        SetTimer(Some(hwnd), 1, TICK_MS, None);
+        SetTimer(Some(hwnd), TICK_TIMER, TICK_MS, None);
         Ok(hwnd)
     }
+}
+
+fn look() -> (Theme, Palette) {
+    let theme = backdrop::theme();
+    let sys = (theme == Theme::Contrast).then(backdrop::system);
+    (theme, tokens::palette(theme, sys))
+}
+
+/// Same kind of content (so a changed step fades in, a ticking timer does not).
+fn content_key(s: &Scene) -> (usize, Vec<std::mem::Discriminant<Item>>) {
+    (s.items.len(), s.items.iter().map(std::mem::discriminant).collect())
 }
 
 impl NativeIsland {
     /// The island, created and not shown yet (`refresh` shows it).
     pub fn new(model: Model, sink: impl Fn(Input) + Send + Sync + 'static) -> Result<NativeIsland, String> {
         let _ = SINK.set(Box::new(sink));
+        island_uia::set_sink(|b, invoke| send(Input::Uia(b, invoke)));
         // SAFETY: plain COM factories used on this thread.
         let (d2d, dwrite) = unsafe {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
@@ -423,12 +547,39 @@ impl NativeIsland {
             (d2d, dwrite)
         };
         let family = family(&dwrite);
-        freefall_windows::diag::line("island", &format!("font {family}"));
+        let fallback = match plex_fallback(&dwrite) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                freefall_windows::diag::line(
+                    "island",
+                    &format!("IBM Plex Sans Arabic not loaded ({e}); Arabic uses Segoe UI"),
+                );
+                None
+            }
+        };
+        let (theme, palette) = look();
+        let motion = backdrop::animations_on();
+        freefall_windows::diag::line(
+            "island",
+            &format!(
+                "font {family}{}, theme {theme:?}, motion {}",
+                if fallback.is_some() {
+                    " + IBM Plex Sans Arabic"
+                } else {
+                    ""
+                },
+                if motion { "on" } else { "reduced" }
+            ),
+        );
         let hwnd = create_window()?;
         Ok(NativeIsland {
             hwnd,
             d2d,
-            ty: Type { dwrite, family },
+            ty: Type {
+                dwrite,
+                family,
+                fallback,
+            },
             model,
             edge: Edge::Top,
             started: Instant::now(),
@@ -439,8 +590,17 @@ impl NativeIsland {
             focus_from: None,
             focused: false,
             placed: None,
+            target: None,
             drawn: None,
+            shape: None,
+            content_at: Instant::now(),
+            last_frame: Instant::now(),
+            animating: false,
+            logged: None,
             spin: 0.0,
+            theme,
+            palette,
+            motion,
         })
     }
 
@@ -452,8 +612,12 @@ impl NativeIsland {
         self.hwnd
     }
 
+    pub fn theme(&self) -> Theme {
+        self.theme
+    }
+
     /// The watchdog's question: is the island on screen as it should be?
-    /// Ok(None): yes, or hidden on purpose; Some(why) when it is not.
+    /// None: yes, or hidden on purpose; Some(why) when it is not.
     pub fn check(&self) -> Option<String> {
         let scene = self.model.scene(self.now(), self.spin, &self.ty);
         if scene.hidden || self.quiet {
@@ -484,6 +648,8 @@ impl NativeIsland {
         self.hwnd = create_window()?;
         self.placed = None;
         self.drawn = None;
+        self.logged = None;
+        self.animating = false;
         self.refresh(slot);
         Ok(())
     }
@@ -573,17 +739,39 @@ impl NativeIsland {
                 self.tick(slot);
                 None
             }
+            Input::Frame => {
+                self.frame(slot);
+                None
+            }
             Input::Layout => {
+                let (theme, palette) = look();
+                if theme != self.theme {
+                    freefall_windows::diag::line("island", &format!("theme {theme:?}"));
+                }
+                self.theme = theme;
+                self.palette = palette;
+                self.motion = backdrop::animations_on();
                 self.placed = None;
+                self.drawn = None;
                 self.refresh(slot);
                 None
             }
             Input::Click(x, y) => {
                 let p = self.placed.as_ref()?;
-                let k = p.scale;
-                let scene = self.drawn.as_ref()?;
-                let btn = island_model::hit(scene, x as f32 / k - MARGIN, y as f32 / k - MARGIN)?;
+                let scene = self.target.as_ref()?;
+                let (lx, ly) = (x as f32 / p.scale - MARGIN, y as f32 / p.scale - p.top);
+                let btn = island_model::hit(scene, lx, ly)?;
                 let a = self.press(btn);
+                self.refresh(slot);
+                a
+            }
+            Input::Uia(btn, invoke) => {
+                let a = if invoke {
+                    self.press(btn)
+                } else {
+                    self.model.focus_button(btn);
+                    None
+                };
                 self.refresh(slot);
                 a
             }
@@ -595,6 +783,7 @@ impl NativeIsland {
                     0x1B => Key::Cancel,        // Esc
                     _ => return None,
                 };
+                // Arrows follow the layout: mirrored in Arabic.
                 let key = match (key, self.model.arabic) {
                     (Key::Next, true) if vk == 0x27 => Key::Prev,
                     (Key::Prev, true) => Key::Next,
@@ -651,13 +840,13 @@ impl NativeIsland {
         // Idle opens when the pointer rests on its mark (or the notch).
         let now = self.now();
         if !self.model.active(now) && !self.quiet {
-            if let (Some(p), Some(scene)) = (&self.placed, &self.drawn) {
+            if let (Some(p), Some(scene)) = (&self.placed, &self.target) {
                 let mut c = POINT::default();
                 // SAFETY: reads the cursor position.
                 let _ = unsafe { GetCursorPos(&mut c) };
                 let (lx, ly) = (
                     (c.x - p.x) as f32 / p.scale - MARGIN,
-                    (c.y - p.y) as f32 / p.scale - MARGIN,
+                    (c.y - p.y) as f32 / p.scale - p.top,
                 );
                 let over_window = c.x >= p.x && c.x < p.x + p.w && c.y >= p.y && c.y < p.y + p.h;
                 if self.model.hover {
@@ -687,31 +876,42 @@ impl NativeIsland {
         self.refresh(slot);
     }
 
-    fn placement(&self, scene: &Scene) -> Placed {
+    /// Where a pill of `w` × `h` DIP goes, window margins included.
+    fn placement(&self, w: f32, h: f32) -> Placed {
         let (work, k, monitor) = monitor_info(primary());
-        let w = ((scene.w + 2.0 * MARGIN) * k).ceil() as i32;
-        let h = ((scene.h + 2.0 * MARGIN) * k).ceil() as i32;
-        let x = work.left + ((work.right - work.left) - w) / 2;
+        let top = match self.edge {
+            Edge::Top => TOP_GAP,
+            Edge::Bottom => MARGIN,
+        };
+        let pw = ((w + 2.0 * MARGIN) * k).ceil() as i32;
+        let ph = ((h + top + MARGIN) * k).ceil() as i32;
+        let x = work.left + ((work.right - work.left) - pw) / 2;
         let y = match self.edge {
-            Edge::Top => work.top + ((TOP_GAP - MARGIN + if self.nudge { TAB_STRIP } else { 0.0 }) * k).round() as i32,
-            Edge::Bottom => work.bottom - h - ((BOTTOM_GAP - MARGIN) * k).round() as i32,
+            // The window starts at the work area's top (or below the tab strip).
+            Edge::Top => work.top + (if self.nudge { TAB_STRIP } else { 0.0 } * k).round() as i32,
+            Edge::Bottom => work.bottom - ph - ((BOTTOM_GAP - MARGIN) * k).round() as i32,
         };
         Placed {
             x,
             y,
-            w,
-            h,
+            w: pw,
+            h: ph,
             scale: k,
             monitor,
+            top,
         }
     }
 
-    /// Draw the current scene where it belongs (only when something changed).
+    /// Show the current scene: start the spring when the shape changes, or
+    /// draw at once (only when something changed).
     pub fn refresh(&mut self, slot: &Slot) {
         let now = self.now();
         let mut scene = self.model.scene(now, self.spin, &self.ty);
         if self.focused {
             scene.click_through = false;
+        }
+        if !self.palette.idle_alpha && !scene.hidden {
+            scene.alpha = 1.0;
         }
         if scene.hidden || self.quiet {
             if self.drawn.is_some() || self.placed.is_some() {
@@ -721,16 +921,86 @@ impl NativeIsland {
                 }
                 self.drawn = None;
                 self.placed = None;
+                self.shape = None;
+                self.target = None;
+                self.stop_frames();
                 slot.set(None);
+                island_uia::update(Snap::default());
             }
             return;
         }
-        let place = self.placement(&scene);
-        if self.drawn.as_ref() == Some(&scene) && self.placed.as_ref() == Some(&place) {
+        if self.target.as_ref().map(content_key) != Some(content_key(&scene)) {
+            self.content_at = Instant::now();
+        }
+        let shape = match self.shape {
+            Some(s) if self.motion => s,
+            _ => Shape::at(scene.w, scene.h, scene.r),
+        };
+        self.shape = Some(shape);
+        let moving = !shape.settled(&scene) || self.fade() < 1.0;
+        self.target = Some(scene);
+        if moving {
+            self.start_frames();
+        }
+        self.draw_now(slot);
+    }
+
+    fn fade(&self) -> f32 {
+        island_model::content_alpha(self.content_at.elapsed().as_millis() as u64, !self.motion)
+    }
+
+    fn start_frames(&mut self) {
+        if !self.animating {
+            self.animating = true;
+            self.last_frame = Instant::now();
+            // SAFETY: a timer on our own window.
+            unsafe {
+                SetTimer(Some(self.hwnd), FRAME_TIMER, FRAME_MS, None);
+            }
+        }
+    }
+
+    fn stop_frames(&mut self) {
+        if self.animating {
+            self.animating = false;
+            // SAFETY: our own timer.
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), FRAME_TIMER);
+            }
+        }
+    }
+
+    fn frame(&mut self, slot: &Slot) {
+        let dt = self.last_frame.elapsed().as_secs_f32();
+        self.last_frame = Instant::now();
+        if let (Some(scene), Some(shape)) = (self.target.clone(), self.shape.as_mut()) {
+            shape.step(&scene, dt);
+            if shape.settled(&scene) {
+                *shape = Shape::at(scene.w, scene.h, scene.r);
+            }
+        }
+        self.draw_now(slot);
+        let done = match (&self.target, &self.shape) {
+            (Some(s), Some(sh)) => sh.settled(s) && self.fade() >= 1.0,
+            _ => true,
+        };
+        if done {
+            self.stop_frames();
+        }
+    }
+
+    /// Draw the target scene at the current shape and fade.
+    fn draw_now(&mut self, slot: &Slot) {
+        let (Some(scene), Some(shape)) = (self.target.clone(), self.shape) else {
+            return;
+        };
+        let fade = self.fade();
+        let place = self.placement(shape.w.0, shape.h.0);
+        if self.drawn.as_ref() == Some(&(scene.clone(), shape, fade)) && self.placed.as_ref() == Some(&place) {
             return;
         }
         set_ex(self.hwnd, WS_EX_TRANSPARENT.0 as isize, scene.click_through);
-        if !self.draw(&scene, &place) {
+        if !self.draw(&scene, &shape, fade, &place) {
             freefall_windows::diag::line("island", "drawing failed (Direct2D)");
             return;
         }
@@ -748,11 +1018,12 @@ impl NativeIsland {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
-            if self.drawn.as_ref().map(|d| &d.name) != Some(&scene.name) {
+            if self.drawn.as_ref().map(|d| &d.0.name) != Some(&scene.name) {
                 let _ = SetWindowTextW(self.hwnd, &HSTRING::from(scene.name.as_str()));
             }
         }
-        if self.placed.as_ref() != Some(&place) {
+        let settled = shape.settled(&scene);
+        if settled && self.logged.as_ref() != Some(&place) {
             freefall_windows::diag::line(
                 "island",
                 &format!(
@@ -760,13 +1031,100 @@ impl NativeIsland {
                     place.x, place.y, place.w, place.h, place.scale, place.monitor
                 ),
             );
-            slot.set(Some([place.x, place.y, place.x + place.w, place.y + place.h]));
+            self.logged = Some(place.clone());
+        }
+        slot.set(Some([place.x, place.y, place.x + place.w, place.y + place.h]));
+        if settled {
+            self.publish_uia(&scene, &place);
         }
         self.placed = Some(place);
-        self.drawn = Some(scene);
+        self.drawn = Some((scene, shape, fade));
     }
 
-    fn draw(&self, scene: &Scene, p: &Placed) -> bool {
+    /// The UI Automation snapshot: the text and buttons in screen pixels.
+    fn publish_uia(&self, s: &Scene, p: &Placed) {
+        let k = f64::from(p.scale);
+        let (ox, oy) = (
+            f64::from(p.x) + f64::from(MARGIN) * k,
+            f64::from(p.y) + f64::from(p.top) * k,
+        );
+        let r = |x: f32, y: f32, w: f32, h: f32| {
+            [
+                ox + f64::from(x) * k,
+                oy + f64::from(y) * k,
+                f64::from(w) * k,
+                f64::from(h) * k,
+            ]
+        };
+        let ar = self.model.arabic;
+        let mut parts = Vec::new();
+        let mut focus = None;
+        for it in &s.items {
+            match it {
+                Item::Text { s: t, x, y, w, h, .. } if t.chars().count() > 1 => parts.push(Part {
+                    id: "text",
+                    name: t.replace(['\u{2068}', '\u{2069}'], ""),
+                    button: None,
+                    rect: r(*x, *y, *w, *h),
+                }),
+                Item::Button {
+                    btn,
+                    x,
+                    y,
+                    w,
+                    h,
+                    label,
+                    focused,
+                    ..
+                } => {
+                    if *focused {
+                        focus = Some(parts.len());
+                    }
+                    parts.push(Part {
+                        id: match btn {
+                            Btn::Deny => "deny",
+                            Btn::Allow => "allow",
+                            _ => "allow_task",
+                        },
+                        name: label.clone(),
+                        button: Some(*btn),
+                        rect: r(*x, *y, *w, *h),
+                    });
+                }
+                Item::Stop { cx, cy, r: rr, focused } => {
+                    if *focused {
+                        focus = Some(parts.len());
+                    }
+                    parts.push(Part {
+                        id: "stop",
+                        name: if ar { "إيقاف".into() } else { "Stop".into() },
+                        button: Some(Btn::Stop),
+                        rect: r(cx - rr, cy - rr, rr * 2.0, rr * 2.0),
+                    });
+                }
+                Item::Mark { x, y, size } => parts.push(Part {
+                    id: "mark",
+                    name: if ar {
+                        "فتح Freefall".into()
+                    } else {
+                        "Open Freefall".into()
+                    },
+                    button: Some(Btn::Mark),
+                    rect: r(*x, *y, *size, *size),
+                }),
+                _ => {}
+            }
+        }
+        island_uia::update(Snap {
+            hwnd: self.hwnd.0 as isize,
+            name: s.name.replace(['\u{2068}', '\u{2069}'], ""),
+            parts,
+            focus,
+            asking: self.model.asking(),
+        });
+    }
+
+    fn draw(&self, scene: &Scene, shape: &Shape, fade: f32, p: &Placed) -> bool {
         // SAFETY: a DIB section of w*h 32-bit pixels and a DC render target
         // bound to it for this frame only; every GDI object made is released.
         unsafe {
@@ -790,7 +1148,7 @@ impl NativeIsland {
                 && !bits.is_null()
             {
                 let old = SelectObject(mem, HGDIOBJ(bmp.0));
-                if self.paint(mem, scene, p) {
+                if self.paint(mem, scene, shape, fade, p) {
                     let blend = BLENDFUNCTION {
                         BlendOp: AC_SRC_OVER as u8,
                         BlendFlags: 0,
@@ -819,7 +1177,7 @@ impl NativeIsland {
         }
     }
 
-    fn paint(&self, dc: HDC, s: &Scene, p: &Placed) -> bool {
+    fn paint(&self, dc: HDC, s: &Scene, shape: &Shape, fade: f32, p: &Placed) -> bool {
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -832,6 +1190,12 @@ impl NativeIsland {
             usage: D2D1_RENDER_TARGET_USAGE_NONE,
             minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
         };
+        let pal = &self.palette;
+        let (w, h, radius) = (
+            shape.w.0,
+            shape.h.0,
+            shape.r.0.clamp(0.0, shape.h.0.min(shape.w.0) / 2.0),
+        );
         // SAFETY: the caller selected a p.w × p.h bitmap into `dc`; the
         // target, brushes and geometry live for this frame only.
         unsafe {
@@ -851,55 +1215,71 @@ impl NativeIsland {
             let rt: &ID2D1RenderTarget = &dcrt;
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             rt.BeginDraw();
-            rt.Clear(Some(&color(0, 0.0)));
-            rt.SetTransform(&Matrix3x2::translation(MARGIN, MARGIN));
+            rt.Clear(Some(&color((0, 0.0), 1.0)));
+            rt.SetTransform(&Matrix3x2::translation(MARGIN, p.top));
             let a = s.alpha;
             let pill = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 0.0,
                     top: 0.0,
-                    right: s.w,
-                    bottom: s.h,
+                    right: w,
+                    bottom: h,
                 },
-                radiusX: s.r,
-                radiusY: s.r,
+                radiusX: radius,
+                radiusY: radius,
             };
-            // A soft shadow under the pill, then the pill, its hairline and
-            // its top highlight.
-            for (grow, alpha) in [(6.0f32, 0.05f32), (3.0, 0.08), (1.0, 0.12)] {
-                let sh = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: -grow,
-                        top: -grow + 1.5,
-                        right: s.w + grow,
-                        bottom: s.h + grow + 1.5,
-                    },
-                    radiusX: s.r + grow,
-                    radiusY: s.r + grow,
-                };
-                if let Ok(b) = rt.CreateSolidColorBrush(&color(0, alpha * a), None) {
-                    rt.FillRoundedRectangle(&sh, &b);
+            if pal.shadow {
+                for (grow, alpha) in [(4.5f32, 0.05f32), (3.0, 0.08), (1.0, 0.12)] {
+                    let sh = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: -grow,
+                            top: -grow + 1.5,
+                            right: w + grow,
+                            bottom: h + grow + 1.5,
+                        },
+                        radiusX: radius + grow,
+                        radiusY: radius + grow,
+                    };
+                    if let Ok(b) = rt.CreateSolidColorBrush(&color((0, alpha), a), None) {
+                        rt.FillRoundedRectangle(&sh, &b);
+                    }
                 }
             }
-            if let Ok(b) = rt.CreateSolidColorBrush(&color(SURFACE, 0.96 * a), None) {
+            if let Ok(b) = rt.CreateSolidColorBrush(&color(pal.surface, a), None) {
                 rt.FillRoundedRectangle(&pill, &b);
             }
-            if let Ok(b) = rt.CreateSolidColorBrush(&color(0xFFFFFF, 0.08 * a), None) {
-                rt.DrawRoundedRectangle(&pill, &b, 1.0, None);
+            if let Ok(b) = rt.CreateSolidColorBrush(&color(pal.hairline, a), None) {
+                rt.DrawRoundedRectangle(&pill, &b, pal.border_width, None);
             }
+            // The content of the target scene, centred in the moving pill,
+            // clipped to it, fading in after a change.
+            let ox = (w - s.w) / 2.0;
+            rt.PushAxisAlignedClip(
+                &D2D_RECT_F {
+                    left: 1.0,
+                    top: 1.0,
+                    right: w - 1.0,
+                    bottom: h - 1.0,
+                },
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+            rt.SetTransform(&Matrix3x2::translation(MARGIN + ox, p.top));
             for it in &s.items {
-                self.item(rt, it, a);
+                self.item(rt, it, a * fade);
             }
+            rt.SetTransform(&Matrix3x2::translation(MARGIN, p.top));
+            rt.PopAxisAlignedClip();
             rt.EndDraw(None, None).is_ok()
         }
     }
 
     /// One item, in DIP.
     unsafe fn item(&self, rt: &ID2D1RenderTarget, it: &Item, a: f32) {
+        let pal = &self.palette;
         // SAFETY (whole body): drawing calls on a live target between
         // BeginDraw and EndDraw.
         unsafe {
-            let brush = |hex: u32, alpha: f32| rt.CreateSolidColorBrush(&color(hex, alpha * a), None).ok();
+            let brush = |c: (u32, f32)| rt.CreateSolidColorBrush(&color(c, a), None).ok();
             match it {
                 Item::Text {
                     s,
@@ -909,7 +1289,7 @@ impl NativeIsland {
                     h,
                     size,
                     bold,
-                    ink: i,
+                    ink,
                     wrap,
                     tabular,
                 } => {
@@ -932,12 +1312,12 @@ impl NativeIsland {
                             },
                         );
                     }
-                    if let Some(b) = brush(ink(*i), 1.0) {
+                    if let Some(b) = brush(pal.ink(*ink)) {
                         rt.DrawTextLayout(Vector2 { X: *x, Y: *y }, &l, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
                     }
                 }
-                Item::Circle { cx, cy, r, ink: i } => {
-                    if let Some(b) = brush(ink(*i), 1.0) {
+                Item::Circle { cx, cy, r, ink } => {
+                    if let Some(b) = brush(pal.ink(*ink)) {
                         rt.FillEllipse(&ellipse(*cx, *cy, *r), &b);
                     }
                 }
@@ -952,11 +1332,11 @@ impl NativeIsland {
                         radiusX: size * 0.28,
                         radiusY: size * 0.28,
                     };
-                    if let Some(b) = brush(ink(Ink::Accent), 1.0) {
+                    if let Some(b) = brush(pal.ink(Ink::Accent)) {
                         rt.FillRoundedRectangle(&rr, &b);
                     }
                     if let Some(l) = self.ty.layout("F", size * 0.7, true, *size, *size, false, true)
-                        && let Some(b) = brush(0xFFFFFF, 1.0)
+                        && let Some(b) = brush(pal.ink(Ink::OnAccent))
                     {
                         rt.DrawTextLayout(Vector2 { X: *x, Y: *y }, &l, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
                     }
@@ -968,14 +1348,14 @@ impl NativeIsland {
                     progress,
                     spin,
                 } => {
-                    if let Some(b) = brush(0xFFFFFF, 0.14) {
+                    if let Some(b) = brush(pal.track) {
                         rt.DrawEllipse(&ellipse(*cx, *cy, *r), &b, 2.5, None);
                     }
                     let (from, sweep) = match progress {
                         Some(p) => (-90.0, 360.0 * p),
                         None => (*spin - 90.0, 100.0),
                     };
-                    if let Some(b) = brush(ink(Ink::Accent), 1.0) {
+                    if let Some(b) = brush(pal.ink(Ink::Accent)) {
                         if sweep >= 359.9 {
                             rt.DrawEllipse(&ellipse(*cx, *cy, *r), &b, 2.5, None);
                         } else if sweep > 0.5
@@ -1007,27 +1387,28 @@ impl NativeIsland {
                     };
                     match style {
                         Style::Outline => {
-                            if let Some(b) = brush(0xFFFFFF, 0.38) {
-                                rt.DrawRoundedRectangle(&rr, &b, 1.0, None);
+                            if let Some(b) = brush(pal.outline) {
+                                rt.DrawRoundedRectangle(&rr, &b, pal.border_width, None);
                             }
                         }
                         Style::Raised => {
-                            if let Some(b) = brush(0xFFFFFF, 0.10) {
+                            if let Some(b) = brush(pal.raised) {
                                 rt.FillRoundedRectangle(&rr, &b);
                             }
                         }
                     }
                     if *focused {
-                        focus_ring(rt, &rr, a);
+                        self.focus_ring(rt, &rr, a);
                     }
-                    if let Some(l) = self.ty.layout(label, 13.0, false, *w, *h, false, true)
-                        && let Some(b) = brush(ink(Ink::Primary), 1.0)
+                    let size = if self.model.arabic { 14.0 } else { 13.0 };
+                    if let Some(l) = self.ty.layout(label, size, false, *w, *h, false, true)
+                        && let Some(b) = brush(pal.ink(Ink::Primary))
                     {
                         rt.DrawTextLayout(Vector2 { X: *x, Y: *y }, &l, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
                     }
                 }
                 Item::Stop { cx, cy, r, focused } => {
-                    if let Some(b) = brush(0xFFFFFF, 0.10) {
+                    if let Some(b) = brush(pal.raised) {
                         rt.FillEllipse(&ellipse(*cx, *cy, *r), &b);
                     }
                     let sq = D2D1_ROUNDED_RECT {
@@ -1040,7 +1421,7 @@ impl NativeIsland {
                         radiusX: 1.5,
                         radiusY: 1.5,
                     };
-                    if let Some(b) = brush(ink(Ink::Primary), 1.0) {
+                    if let Some(b) = brush(pal.ink(Ink::Primary)) {
                         rt.FillRoundedRectangle(&sq, &b);
                     }
                     if *focused {
@@ -1054,17 +1435,10 @@ impl NativeIsland {
                             radiusX: *r,
                             radiusY: *r,
                         };
-                        focus_ring(rt, &rr, a);
+                        self.focus_ring(rt, &rr, a);
                     }
                 }
-                Item::Bar {
-                    x,
-                    y,
-                    w,
-                    h,
-                    frac,
-                    ink: i,
-                } => {
+                Item::Bar { x, y, w, h, frac, ink } => {
                     let fw = w * frac;
                     // From the start side: the right in Arabic.
                     let left = if self.model.arabic { x + w - fw } else { *x };
@@ -1074,7 +1448,7 @@ impl NativeIsland {
                         right: left + fw,
                         bottom: y + h,
                     };
-                    if let Some(b) = brush(ink(*i), 0.9) {
+                    if let Some(b) = brush(pal.ink(*ink)) {
                         rt.FillRectangle(&r, &b);
                     }
                 }
@@ -1082,14 +1456,27 @@ impl NativeIsland {
         }
     }
 
-    fn arc(
-        &self,
-        cx: f32,
-        cy: f32,
-        r: f32,
-        from_deg: f32,
-        sweep_deg: f32,
-    ) -> Option<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {
+    /// The 2 px accent ring 3 px outside a focused control.
+    fn focus_ring(&self, rt: &ID2D1RenderTarget, rr: &D2D1_ROUNDED_RECT, a: f32) {
+        let out = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: rr.rect.left - 3.0,
+                top: rr.rect.top - 3.0,
+                right: rr.rect.right + 3.0,
+                bottom: rr.rect.bottom + 3.0,
+            },
+            radiusX: rr.radiusX + 3.0,
+            radiusY: rr.radiusY + 3.0,
+        };
+        // SAFETY: a drawing call on a live target.
+        unsafe {
+            if let Ok(b) = rt.CreateSolidColorBrush(&color(self.palette.ink(Ink::Accent), a), None) {
+                rt.DrawRoundedRectangle(&out, &b, 2.0, None);
+            }
+        }
+    }
+
+    fn arc(&self, cx: f32, cy: f32, r: f32, from_deg: f32, sweep_deg: f32) -> Option<ID2D1PathGeometry> {
         let at = |deg: f32| {
             let t = deg.to_radians();
             Vector2 {
@@ -1128,33 +1515,15 @@ fn ellipse(cx: f32, cy: f32, r: f32) -> D2D1_ELLIPSE {
     }
 }
 
-/// The 2 px accent ring 2 px outside a focused control.
-fn focus_ring(rt: &ID2D1RenderTarget, rr: &D2D1_ROUNDED_RECT, a: f32) {
-    let out = D2D1_ROUNDED_RECT {
-        rect: D2D_RECT_F {
-            left: rr.rect.left - 3.0,
-            top: rr.rect.top - 3.0,
-            right: rr.rect.right + 3.0,
-            bottom: rr.rect.bottom + 3.0,
-        },
-        radiusX: rr.radiusX + 3.0,
-        radiusY: rr.radiusY + 3.0,
-    };
-    // SAFETY: a drawing call on a live target.
-    unsafe {
-        if let Ok(b) = rt.CreateSolidColorBrush(&color(ink(Ink::Accent), a), None) {
-            rt.DrawRoundedRectangle(&out, &b, 2.0, None);
-        }
-    }
-}
-
-/// The command bar: `ui/island.html` in its own ordinary window.
+/// The command bar: `ui/island.html` in its own window, Acrylic behind it.
 pub struct BarWin {
     pub window: Window,
     pub webview: WebView,
     size: (f64, f64),
     pub open: bool,
     back_to: Option<isize>,
+    /// The page may be see-through (Acrylic renders).
+    pub glass: bool,
 }
 
 impl BarWin {
@@ -1162,14 +1531,17 @@ impl BarWin {
         event_loop: &EventLoop<T>,
         web_context: &mut WebContext,
         html: &str,
+        theme: Theme,
         ipc: impl Fn(wry::http::Request<String>) + 'static,
     ) -> Result<BarWin, String> {
+        let see_through = backdrop::allowed();
         let window = WindowBuilder::new()
             .with_title("Freefall")
             .with_decorations(false)
             .with_resizable(false)
             .with_always_on_top(true)
             .with_visible(false)
+            .with_transparent(see_through)
             .with_inner_size(LogicalSize::new(640.0, 96.0))
             .build(event_loop)
             .map_err(|e| e.to_string())?;
@@ -1186,22 +1558,33 @@ impl BarWin {
                 std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
             );
         }
+        let glass = see_through && backdrop::apply(h, Kind::Acrylic, theme);
         let webview = WebViewBuilder::new_with_web_context(web_context)
             .with_html(html)
+            .with_transparent(see_through)
+            .with_initialization_script(crate::fonts::init_script())
             .with_ipc_handler(ipc)
             .build(&window)
             .map_err(|e| e.to_string())?;
+        freefall_windows::diag::line("bar", &format!("ready (Acrylic {})", if glass { "on" } else { "off" }));
         Ok(BarWin {
             window,
             webview,
             size: (640.0, 96.0),
             open: false,
             back_to: None,
+            glass,
         })
     }
 
     fn hwnd(&self) -> HWND {
         HWND(self.window.hwnd() as *mut core::ffi::c_void)
+    }
+
+    /// The theme changed: dark frame and backdrop again; tell the page.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.glass = backdrop::allowed() && backdrop::apply(self.hwnd(), Kind::Acrylic, theme);
+        self.raw(&backdrop::look_script(theme, self.glass));
     }
 
     pub fn script(&self, m: &ToUi) {

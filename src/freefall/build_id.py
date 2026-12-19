@@ -5,8 +5,10 @@ The Windows app computes the same hash of the repo's ``src/freefall`` when it
 is built (``clients/core/src/build_id.rs``) and refuses an engine whose id
 differs. Algorithm: every file under the package except ``__pycache__``
 folders and ``.pyc``/``.pyo`` files, sorted by its relative path with ``/``
-separators (byte order); SHA-256 over ``b"F\\0" + path + b"\\0" + length (8
-bytes little endian) + contents`` per file; the first 12 hex digits.
+separators (byte order); each file's bytes with CRLF turned into LF (a
+Windows checkout and a Linux one give the same id); SHA-256 over ``b"F\\0" +
+path + b"\\0" + length (8 bytes little endian) + contents`` per file; the
+first 12 hex digits.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ def of_package(pkg: Path) -> str:
     files.sort(key=lambda f: f[0].encode())
     h = hashlib.sha256()
     for rel, path in files:
-        data = Path(path).read_bytes()
+        data = Path(path).read_bytes().replace(b"\r\n", b"\n")
         h.update(b"F\0" + rel.encode() + b"\0" + len(data).to_bytes(8, "little") + data)
     return h.hexdigest()[:LEN]
 

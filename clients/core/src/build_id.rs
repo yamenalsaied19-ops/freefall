@@ -8,9 +8,10 @@
 //!
 //! Algorithm: every file under the package, except `__pycache__` folders and
 //! `.pyc` / `.pyo` files, sorted by its path relative to the package with
-//! `/` separators (byte order). SHA-256 over, for each file:
-//! `"F\0" + path + "\0" + length as 8 bytes little endian + contents`.
-//! The id is the first 12 hex digits.
+//! `/` separators (byte order). Each file's bytes with CRLF turned into LF
+//! (a Windows checkout and a Linux one give the same id), then SHA-256 over,
+//! for each file: `"F\0" + path + "\0" + length as 8 bytes little endian +
+//! contents`. The id is the first 12 hex digits.
 //!
 //! Uses std and `crate::sha256` only, so a build script can include it.
 
@@ -48,6 +49,24 @@ fn collect(dir: &Path, rel: &str, out: &mut Vec<(String, std::path::PathBuf)>) -
     Ok(())
 }
 
+/// The bytes with every CRLF turned into LF.
+fn lf(bytes: Vec<u8>) -> Vec<u8> {
+    if !bytes.windows(2).any(|w| w == b"\r\n") {
+        return bytes;
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
 /// The build id of the package folder `pkg` (`src/freefall`).
 pub fn of_package(pkg: &Path) -> std::io::Result<String> {
     let mut files = Vec::new();
@@ -55,7 +74,7 @@ pub fn of_package(pkg: &Path) -> std::io::Result<String> {
     files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     let mut data = Vec::new();
     for (rel, path) in &files {
-        let bytes = std::fs::read(path)?;
+        let bytes = lf(std::fs::read(path)?);
         data.extend_from_slice(b"F\0");
         data.extend_from_slice(rel.as_bytes());
         data.push(0);
@@ -86,6 +105,9 @@ mod tests {
         assert_eq!(id, VECTOR);
         // Bytecode does not count; a changed source file does.
         std::fs::write(dir.join("d.pyc"), b"other").unwrap();
+        assert_eq!(of_package(&dir).unwrap(), VECTOR);
+        // A Windows checkout (CRLF) has the same id as a Linux one (LF).
+        std::fs::write(dir.join("a.py"), b"print(1)\r\n").unwrap();
         assert_eq!(of_package(&dir).unwrap(), VECTOR);
         std::fs::write(dir.join("a.py"), b"print(2)\n").unwrap();
         assert_ne!(of_package(&dir).unwrap(), VECTOR);

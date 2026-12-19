@@ -14,6 +14,8 @@ def test_the_shared_test_vector(tmp_path: Path):
     assert build_id.of_package(tmp_path) == "dca5e3de58df"
     (tmp_path / "d.pyc").write_bytes(b"other")
     assert build_id.of_package(tmp_path) == "dca5e3de58df", "bytecode does not count"
+    (tmp_path / "a.py").write_bytes(b"print(1)\r\n")
+    assert build_id.of_package(tmp_path) == "dca5e3de58df", "CRLF and LF give the same id"
     (tmp_path / "a.py").write_bytes(b"print(2)\n")
     assert build_id.of_package(tmp_path) != "dca5e3de58df"
 
