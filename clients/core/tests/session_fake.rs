@@ -1120,7 +1120,7 @@ fn typing_the_answer_never_counts_as_a_takeover() {
 
 // ---- The app's Stop and live activity (Windows app timeline) ----
 
-use freefall_client_core::activity::{Activity, Step, StopHandle, StopSource};
+use freefall_client_core::activity::{Activity, Step, StepElement, StopHandle, StopSource};
 
 fn record(c: &mut Client<MemTransport>) -> std::rc::Rc<std::cell::RefCell<Vec<Activity>>> {
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1252,11 +1252,13 @@ fn activity_follows_the_task_as_it_happens() {
             steps: vec![
                 Step {
                     cmd_id: "c1".into(),
-                    line: "type \"hi\"".into()
+                    line: "type \"hi\"".into(),
+                    element: None,
                 },
                 Step {
                     cmd_id: "c2".into(),
-                    line: "press nonsense+".into()
+                    line: "press nonsense+".into(),
+                    element: None,
                 },
             ]
         }
@@ -1317,4 +1319,32 @@ fn a_safety_verdict_it_cannot_read_is_ignored_not_fatal() {
     );
     assert!(c.pump(T).is_ok());
     assert!(seen.borrow().is_empty());
+}
+
+#[test]
+fn element_steps_name_the_element_from_the_clients_own_table() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    h.tree.borrow_mut().extend([button("Search", [600, 300, 80, 30], true)]);
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    let seen = record(&mut c);
+    command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "press #1", "frame_seq": 1, "mode": "background", "element": {"table": "t1", "n": 1}},
+            {"cmd_id": "c2", "line": "press #1", "frame_seq": 1, "mode": "background", "element": {"table": "t9", "n": 1}},
+        ]),
+    );
+    let Activity::Batch { steps } = &seen.borrow()[0] else {
+        panic!("a batch first")
+    };
+    assert_eq!(
+        steps[0].element,
+        Some(StepElement {
+            role: "button".into(),
+            name: Some("Search".into())
+        })
+    );
+    assert_eq!(steps[1].element, None, "a table it never sent names nothing");
 }

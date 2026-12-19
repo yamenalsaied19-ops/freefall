@@ -14,11 +14,24 @@ use serde::Serialize;
 
 use crate::protocol::brain::SafetyOutcome;
 
-/// One step the brain asked for: its id and its line (`click (button "Send")`).
+/// One step the brain asked for: its id, its line (`press #2`, `click 512 300`)
+/// and, for an element line, the element from the client's own table.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Step {
     pub cmd_id: String,
     pub line: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub element: Option<StepElement>,
+}
+
+/// The element an element line acts on, as the client listed it (secure
+/// fields are never listed, so never named here).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StepElement {
+    pub role: String,
+    /// Title, else label, else placeholder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// Who stopped the task.
@@ -117,6 +130,7 @@ mod tests {
             steps: vec![Step {
                 cmd_id: "c1".into(),
                 line: "type \"hi\"".into(),
+                element: None,
             }],
         };
         assert_eq!(

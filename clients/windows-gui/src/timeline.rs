@@ -1,0 +1,413 @@
+//! The live action timeline: each step the brain asks for becomes a card
+//! (what kind of action, on what, with what text or keys), with its safety
+//! verdict and result as they arrive, and a step counter. OS-neutral and
+//! tested on any OS; the page draws and localizes the cards.
+//!
+//! Typed text is shown shortened, and as dots when it goes into a field
+//! named like a password, PIN or code (the client never lists secure
+//! fields, so the name of the field just clicked or the step's own element
+//! is what is known). Nothing here is written to disk.
+
+use freefall_client_core::activity::{Activity, Step, StopSource};
+use freefall_client_core::lines::{self, Button, Line};
+use freefall_client_core::protocol::Mode;
+use serde::Serialize;
+
+use crate::msg::ToUi;
+
+/// Typed text longer than this is cut, with an ellipsis.
+pub const TEXT_CHARS: usize = 60;
+
+/// One step, ready to draw. `verb` is a key the page translates.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Card {
+    pub cmd_id: String,
+    pub verb: &'static str,
+    /// The element's role (button, edit...), for element steps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// The element's name, for element steps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Typed text, shortened; dots when masked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Keys, joined with + (`ctrl+s`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keys: Option<String>,
+    /// Scroll direction: up, down, left or right.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ms: Option<u64>,
+    /// Screen point in frame pixels, for steps without an element.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<[i64; 2]>,
+    /// App or folder for `open`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open: Option<String>,
+    pub masked: bool,
+    /// Steps that act on nothing (note, done...): shown small.
+    pub quiet: bool,
+    /// The line as the brain sent it, for the raw view.
+    pub raw: String,
+}
+
+/// Names that mark a field whose text is a secret.
+pub fn is_secret_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    [
+        "password",
+        "passcode",
+        "passwort",
+        "mot de passe",
+        "contraseña",
+        "pin",
+        "otp",
+        "one-time",
+        "verification code",
+        "security code",
+        "cvv",
+        "cvc",
+        "كلمة المرور",
+        "كلمة السر",
+        "رمز التحقق",
+        "الرمز السري",
+    ]
+    .iter()
+    .any(|w| {
+        if w.len() <= 3 {
+            // Short words only as whole words: "pin" but not "spinner".
+            n.split(|c: char| !c.is_alphanumeric()).any(|part| part == *w)
+        } else {
+            n.contains(w)
+        }
+    })
+}
+
+fn shorten(text: &str) -> String {
+    let mut out: String = text.chars().take(TEXT_CHARS).collect();
+    if text.chars().count() > TEXT_CHARS {
+        out.push('…');
+    }
+    out
+}
+
+fn dots(text: &str) -> String {
+    "•".repeat(text.chars().count().clamp(4, 12))
+}
+
+/// The card for one step. `secret_focus`: the field that has focus was
+/// named like a password field.
+pub fn card(step: &Step, secret_focus: bool) -> Card {
+    let mut c = Card {
+        cmd_id: step.cmd_id.clone(),
+        verb: "other",
+        role: step.element.as_ref().map(|e| e.role.clone()),
+        name: step.element.as_ref().and_then(|e| e.name.clone()),
+        text: None,
+        keys: None,
+        dir: None,
+        ms: None,
+        at: None,
+        open: None,
+        masked: false,
+        quiet: false,
+        raw: step.line.clone(),
+    };
+    let element_secret = c.name.as_deref().is_some_and(is_secret_name);
+    let typed = |c: &mut Card, text: &str, secret: bool| {
+        c.masked = secret;
+        c.text = Some(if secret { dots(text) } else { shorten(text) });
+    };
+    match lines::parse(&step.line) {
+        Ok(Line::Move { x, y }) => {
+            c.verb = "move";
+            c.at = Some([x, y]);
+        }
+        Ok(Line::Click { x, y, button, count }) => {
+            c.verb = match (button, count) {
+                (Button::Right, _) => "right_click",
+                (_, n) if n >= 2 => "double_click",
+                _ => "click",
+            };
+            c.at = Some([x, y]);
+        }
+        Ok(Line::Double { x, y }) => {
+            c.verb = "double_click";
+            c.at = Some([x, y]);
+        }
+        Ok(Line::Drag { x1, y1, .. }) => {
+            c.verb = "drag";
+            c.at = Some([x1, y1]);
+        }
+        Ok(Line::Scroll { x, y, dx, dy }) => {
+            c.verb = "scroll";
+            c.at = Some([x, y]);
+            c.dir = Some(match (dx.signum(), dy.signum()) {
+                (_, 1) => "down",
+                (_, -1) => "up",
+                (1, _) => "right",
+                _ => "left",
+            });
+        }
+        Ok(Line::Type { text }) => {
+            c.verb = "type";
+            typed(&mut c, &text, secret_focus);
+        }
+        Ok(Line::TypeElement { text, .. }) => {
+            c.verb = "type";
+            typed(&mut c, &text, element_secret || secret_focus);
+        }
+        Ok(Line::Press { keys }) => {
+            c.verb = "press";
+            c.keys = Some(keys.join("+"));
+        }
+        Ok(Line::PressElement { .. }) => c.verb = "click",
+        Ok(Line::FocusElement { .. }) => c.verb = "focus",
+        Ok(Line::Hold { key }) => {
+            c.verb = "hold";
+            c.keys = Some(key);
+        }
+        Ok(Line::Release { key }) => {
+            c.verb = "release";
+            c.keys = Some(key);
+        }
+        Ok(Line::Wait { ms }) => {
+            c.verb = "wait";
+            c.ms = Some(ms);
+            c.quiet = true;
+        }
+        Ok(Line::Open { target }) => {
+            c.verb = "open";
+            c.open = Some(target);
+        }
+        Ok(Line::NoInput { .. }) => {
+            c.verb = "note";
+            c.quiet = true;
+        }
+        Err(_) => {}
+    }
+    c
+}
+
+/// The default turn limits of the brain (config.py: DRIVE_MAX_TURNS and
+/// DEFAULT_MAX_TURNS), used until the app sets its own.
+pub fn default_max_turns(mode: Mode) -> u32 {
+    if mode == Mode::Drive { 10 } else { 6 }
+}
+
+/// One task's timeline: the step count and which field has focus.
+pub struct Timeline {
+    step: u32,
+    max: u32,
+    /// The field last clicked or focused was named like a password field.
+    secret_focus: bool,
+}
+
+impl Timeline {
+    pub fn new(max_turns: u32) -> Self {
+        Timeline {
+            step: 0,
+            max: max_turns,
+            secret_focus: false,
+        }
+    }
+
+    /// What the page gets for one activity.
+    pub fn on(&mut self, a: &Activity) -> Vec<ToUi> {
+        match a {
+            Activity::Batch { steps } => {
+                // One batch per planner turn: the step counter.
+                self.step += 1;
+                let mut out = vec![ToUi::Progress {
+                    step: self.step,
+                    max: self.max.max(self.step),
+                }];
+                for s in steps {
+                    let card = card(s, self.secret_focus);
+                    if matches!(card.verb, "click" | "double_click" | "focus") {
+                        // A new field may have focus now.
+                        self.secret_focus = card.name.as_deref().is_some_and(is_secret_name);
+                    }
+                    out.push(ToUi::Step { card });
+                }
+                out
+            }
+            Activity::Safety {
+                cmd_id,
+                outcome,
+                reason,
+            } => vec![ToUi::StepSafety {
+                cmd_id: cmd_id.clone(),
+                outcome: outcome.map(|o| {
+                    serde_json::to_value(o)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default()
+                }),
+                reason: reason.clone(),
+            }],
+            Activity::Result { cmd_id, ok, error } => vec![ToUi::StepResult {
+                cmd_id: cmd_id.clone(),
+                ok: *ok,
+                error: error.clone(),
+            }],
+            Activity::Label { label } => vec![ToUi::Status { label: label.clone() }],
+            Activity::Say { text } => vec![ToUi::Line {
+                kind: "say".into(),
+                text: text.clone(),
+            }],
+            Activity::Takeover => vec![ToUi::Notice {
+                kind: "takeover".into(),
+            }],
+            Activity::Stopped { by } => vec![ToUi::Notice {
+                kind: match by {
+                    StopSource::App => "stopped_app",
+                    StopSource::Escape => "stopped_escape",
+                }
+                .into(),
+            }],
+            Activity::BrainError { message, .. } => vec![ToUi::Line {
+                kind: "error".into(),
+                text: message.clone(),
+            }],
+            // Questions are shown by the window's dialog; task states are not news.
+            Activity::Question { .. } | Activity::Answered { .. } | Activity::Task { .. } => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freefall_client_core::activity::StepElement;
+    use freefall_client_core::protocol::brain::SafetyOutcome;
+
+    fn step(id: &str, line: &str, el: Option<(&str, &str)>) -> Step {
+        Step {
+            cmd_id: id.into(),
+            line: line.into(),
+            element: el.map(|(role, name)| StepElement {
+                role: role.into(),
+                name: Some(name.into()),
+            }),
+        }
+    }
+
+    #[test]
+    fn cards_say_what_each_step_does() {
+        let c = card(&step("c1", "press #2", Some(("button", "Send"))), false);
+        assert_eq!(
+            (c.verb, c.role.as_deref(), c.name.as_deref()),
+            ("click", Some("button"), Some("Send"))
+        );
+        let c = card(&step("c2", "click 512 300", None), false);
+        assert_eq!((c.verb, c.at), ("click", Some([512, 300])));
+        let c = card(&step("c3", "press ctrl+s", None), false);
+        assert_eq!((c.verb, c.keys.as_deref()), ("press", Some("ctrl+s")));
+        let c = card(&step("c4", "type \"Hello from Freefall\"", None), false);
+        assert_eq!(
+            (c.verb, c.text.as_deref(), c.masked),
+            ("type", Some("Hello from Freefall"), false)
+        );
+        let c = card(&step("c5", "scroll 10 10 0 3", None), false);
+        assert_eq!((c.verb, c.dir), ("scroll", Some("down")));
+        let c = card(&step("c6", "wait 500", None), false);
+        assert!(c.quiet && c.ms == Some(500));
+        let c = card(&step("c7", "open \"notepad\"", None), false);
+        assert_eq!((c.verb, c.open.as_deref()), ("open", Some("notepad")));
+        let c = card(&step("c8", "not a line", None), false);
+        assert_eq!((c.verb, c.raw.as_str()), ("other", "not a line"));
+    }
+
+    #[test]
+    fn long_text_is_cut_and_secrets_are_dots() {
+        let long = "x".repeat(100);
+        let c = card(&step("c1", &format!("type \"{long}\""), None), false);
+        assert_eq!(c.text.as_deref().unwrap().chars().count(), TEXT_CHARS + 1);
+        let c = card(&step("c2", "type #3 \"hunter2\"", Some(("edit", "Password"))), false);
+        assert!(c.masked);
+        assert_eq!(c.text.as_deref(), Some("•••••••"));
+        assert!(!c.raw.is_empty(), "the raw view is the user's own toggle");
+        let c = card(&step("c3", "type \"1234\"", None), true);
+        assert!(c.masked, "typed into a field that was named like a PIN field");
+    }
+
+    #[test]
+    fn secret_names_in_english_and_arabic_but_not_lookalikes() {
+        for n in [
+            "Password",
+            "Enter PIN",
+            "One-time code",
+            "كلمة المرور",
+            "Security code (CVV)",
+        ] {
+            assert!(is_secret_name(n), "{n}");
+        }
+        for n in ["Spinner", "Pinned tabs", "Search", "Subject"] {
+            assert!(!is_secret_name(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn the_timeline_counts_turns_and_follows_focus() {
+        let mut t = Timeline::new(10);
+        let out = t.on(&Activity::Batch {
+            steps: vec![
+                step("c1", "press #1", Some(("edit", "Password"))),
+                step("c2", "type \"hunter2\"", None),
+            ],
+        });
+        assert_eq!(out[0], ToUi::Progress { step: 1, max: 10 });
+        let ToUi::Step { card } = &out[2] else { panic!() };
+        assert!(card.masked, "typing after clicking the password field");
+        let out = t.on(&Activity::Batch {
+            steps: vec![
+                step("c3", "press #2", Some(("edit", "Subject"))),
+                step("c4", "type \"hi\"", None),
+            ],
+        });
+        assert_eq!(out[0], ToUi::Progress { step: 2, max: 10 });
+        let ToUi::Step { card } = &out[2] else { panic!() };
+        assert!(!card.masked && card.text.as_deref() == Some("hi"));
+    }
+
+    #[test]
+    fn a_count_past_the_limit_raises_the_shown_limit() {
+        let mut t = Timeline::new(1);
+        t.on(&Activity::Batch { steps: vec![] });
+        let out = t.on(&Activity::Batch { steps: vec![] });
+        assert_eq!(out[0], ToUi::Progress { step: 2, max: 2 });
+    }
+
+    #[test]
+    fn results_verdicts_and_stops_reach_the_page() {
+        let mut t = Timeline::new(6);
+        assert_eq!(
+            t.on(&Activity::Safety {
+                cmd_id: "c1".into(),
+                outcome: Some(SafetyOutcome::Confirm),
+                reason: Some("the focused element is unknown".into()),
+            }),
+            [ToUi::StepSafety {
+                cmd_id: "c1".into(),
+                outcome: Some("confirm".into()),
+                reason: Some("the focused element is unknown".into()),
+            }]
+        );
+        assert_eq!(
+            t.on(&Activity::Stopped { by: StopSource::App }),
+            [ToUi::Notice {
+                kind: "stopped_app".into()
+            }]
+        );
+        assert!(
+            t.on(&Activity::Answered {
+                summary: "x".into(),
+                approved: false
+            })
+            .is_empty()
+        );
+    }
+}
