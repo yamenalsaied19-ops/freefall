@@ -170,6 +170,10 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    # Dollars the service reported for this request (OpenRouter's usage.cost).
+    cost_usd: float | None = None
+    # Counted in the task's spend already (mark_done may run twice).
+    counted: bool = False
     # The reply stopped at the output token limit (max_tokens): its last
     # line may be cut in the middle, so the loop does not run it.
     truncated: bool = False
@@ -184,6 +188,12 @@ class StreamTiming:
 
     def mark_done(self) -> None:
         self.done_at = time.monotonic()
+        # The running task's spend (freefall/spend.py); nothing outside a task.
+        if not self.counted:
+            self.counted = True
+            from .. import spend
+
+            spend.record(self)
 
 
 @runtime_checkable

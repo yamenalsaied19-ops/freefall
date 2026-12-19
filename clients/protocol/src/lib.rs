@@ -502,6 +502,22 @@ pub struct TaskUpdated {
     pub task_id: Value,
     pub state: String,
     pub title: String,
+    /// Only on a finished task that called a model: what it spent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TaskUsage>,
+}
+
+/// A task's model use (src/freefall/spend.py).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TaskUsage {
+    pub model: String,
+    pub calls: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// Reported by the service or estimated from a price list; None when no
+    /// price is known (tokens only).
+    pub cost_usd: Option<f64>,
+    pub estimated: bool,
 }
 
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.

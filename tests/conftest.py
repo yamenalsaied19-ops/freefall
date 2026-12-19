@@ -80,6 +80,13 @@ GATE_TESTS = ("tests/test_gate_", "tests/test_hold_", "tests/test_safety_tasks_c
 
 
 @pytest.fixture(autouse=True)
+def _no_price_list_fetch(monkeypatch: pytest.MonkeyPatch):
+    # The brain fetches OpenRouter's public price list for spend estimates
+    # (spend.py); tests never reach the network for it.
+    monkeypatch.setenv("FREEFALL_PRICES", "off")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_speech_models(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """Push to talk falls back to a speech model downloaded on this computer:
     tests never see the real models folder, or a developer's downloaded model

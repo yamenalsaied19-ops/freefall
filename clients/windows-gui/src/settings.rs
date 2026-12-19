@@ -94,6 +94,22 @@ pub struct Settings {
     /// What the idle island shows: always, on hover, or nothing.
     #[serde(default)]
     pub island_idle: crate::island_model::IdleMode,
+    /// The daily spend the Budget measures against, in US dollars.
+    #[serde(default = "default_cap")]
+    pub daily_cap_usd: f64,
+    /// Show an approximate dirham figure beside dollars.
+    #[serde(default = "yes")]
+    pub show_aed: bool,
+    /// Run instant commands ("open Chrome", "افتح كروم") without a model.
+    #[serde(default = "yes")]
+    pub instant: bool,
+}
+
+/// The daily cap a new install starts with.
+pub const DEFAULT_CAP_USD: f64 = 3.0;
+
+fn default_cap() -> f64 {
+    DEFAULT_CAP_USD
 }
 
 /// Push to talk with a Gemini key: good with Arabic, and inexpensive.
@@ -163,6 +179,9 @@ impl Default for Settings {
             talk_key: String::new(),
             voice_local: false,
             island_idle: crate::island_model::IdleMode::Always,
+            daily_cap_usd: DEFAULT_CAP_USD,
+            show_aed: true,
+            instant: true,
         }
     }
 }
@@ -211,6 +230,9 @@ impl Settings {
         // key and did not ask to keep their voice on this computer.
         let (stt, key) = self.stt(keys);
         env.push(("FREEFALL_STT".to_string(), stt.to_string()));
+        if !self.instant {
+            env.push(("FREEFALL_INSTANT".to_string(), "off".to_string()));
+        }
         if let Some(key) = key
             && p.key_env != GEMINI_KEY_ENV
         {

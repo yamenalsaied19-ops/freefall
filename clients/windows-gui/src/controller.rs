@@ -9,11 +9,12 @@ use std::sync::{Arc, Mutex};
 use freefall_client_core::activity::{Activity, AimSink, BeforeInput, StopHandle};
 use freefall_client_core::confirm;
 use freefall_client_core::consent::{self, Gate};
-use freefall_client_core::protocol::Mode;
+use freefall_client_core::protocol::{Mode, TaskUsage};
 use freefall_client_core::runner::Args;
 use freefall_windows::Ui;
 
 use crate::bridge::{self, Bridge};
+use crate::ledger::{History, Ledger, Receipt};
 use crate::msg::{self, AppInfo, FromUi, ToUi};
 use crate::settings::{self, KeyStore, Settings};
 use crate::task;
@@ -71,6 +72,8 @@ pub enum Effect {
     None,
     Hide,
     Show,
+    /// Open the log folder (About › Diagnostics).
+    OpenLogs,
     /// Settings were saved: apply always-on-top and the hotkey.
     Prefs(Prefs),
 }
@@ -96,6 +99,8 @@ pub struct Controller {
     /// dialog, in Drive), with when it was recorded.
     speech: Arc<Mutex<Option<HeldSpeech>>>,
     speech_tool: Option<SpeechToolFn>,
+    /// The launch engine check's line (About › Diagnostics).
+    engine_line: Arc<Mutex<String>>,
     /// A speech-model download is running (one at a time).
     downloading: Arc<AtomicBool>,
 }
@@ -114,6 +119,47 @@ const OPEN_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The end of a task: one short line, in the user's language when the page
 /// knows this failure; the detail (window lists, the brain's output) in the raw log.
+/// What a run has shown so far for its receipt: title, turns, spend.
+type Seen = (Option<String>, u32, Option<TaskUsage>);
+
+/// "YYYY-MM-DD", local time.
+fn today() -> String {
+    let t = freefall_windows::diag::now();
+    format!("{:04}-{:02}-{:02}", t.year, t.month, t.day)
+}
+
+/// "YYYY-MM-DD HH:MM", local time.
+fn now_text() -> String {
+    let t = freefall_windows::diag::now();
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        t.year, t.month, t.day, t.hour, t.minute
+    )
+}
+
+/// The date `n` days before "YYYY-MM-DD".
+fn days_before(date: &str, n: i64) -> String {
+    use freefall_windows::diag::{civil_from_days, days_from_civil};
+    let p: Vec<i64> = date.split('-').filter_map(|x| x.parse().ok()).collect();
+    if p.len() != 3 {
+        return date.to_string();
+    }
+    let (y, m, d) = civil_from_days(days_from_civil(p[0] as i32, p[1] as u32, p[2] as u32) - n);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// About › Diagnostics.
+fn about(engine: &Mutex<String>) -> ToUi {
+    ToUi::About {
+        version: env!("CARGO_PKG_VERSION").into(),
+        build_id: crate::build::BUILD_ID.into(),
+        engine: engine.lock().map(|e| e.clone()).unwrap_or_default(),
+        log: freefall_windows::diag::current_file()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+    }
+}
+
 fn finish(b: &Bridge, result: Result<(), String>) {
     match &result {
         Ok(()) => freefall_windows::diag::line("task", "end ok"),
@@ -148,7 +194,7 @@ impl Controller {
     /// log gets `engine source=… build_id=…`; a mismatch tells the user
     /// at once (the island and the chat window), not on their first task.
     pub fn check_engine(&self) {
-        let (run, b) = (self.run.clone(), self.bridge.clone());
+        let (run, b, kept) = (self.run.clone(), self.bridge.clone(), self.engine_line.clone());
         (self.set_env)(self.settings().brain_env(self.keys.as_ref()));
         std::thread::spawn(move || {
             let a = Args {
@@ -174,6 +220,13 @@ impl Controller {
                 }
             });
             let line = seen.unwrap_or_else(|| "engine source=unknown".into());
+            if let Ok(mut k) = kept.lock() {
+                *k = match &r {
+                    Ok(()) => line.clone(),
+                    Err(e) => format!("{line} (refused: {e})"),
+                };
+            }
+            b.send(about(&kept));
             match r {
                 Ok(()) => {
                     freefall_windows::diag::line(
@@ -215,6 +268,7 @@ impl Controller {
             speech: Arc::new(Mutex::new(None)),
             speech_tool: os.speech_tool,
             downloading: Arc::new(AtomicBool::new(false)),
+            engine_line: Arc::new(Mutex::new("not checked yet".into())),
         }
     }
 
@@ -292,7 +346,24 @@ impl Controller {
             }
         };
         match m {
-            FromUi::Ready => self.bridge.send(self.settings_msg()),
+            FromUi::Ready => {
+                self.bridge.send(self.settings_msg());
+                self.bridge.send(ToUi::Budget(self.budget()));
+                self.bridge.send(ToUi::History {
+                    receipts: self
+                        .history_path()
+                        .map(|p| History::load(&p).receipts)
+                        .unwrap_or_default(),
+                });
+                self.bridge.send(about(&self.engine_line));
+            }
+            FromUi::ClearHistory => {
+                if let Some(p) = self.history_path() {
+                    let _ = History::default().save(&p);
+                }
+                self.bridge.send(ToUi::History { receipts: Vec::new() });
+            }
+            FromUi::OpenLogs => return Effect::OpenLogs,
             FromUi::Run {
                 text,
                 mode,
@@ -332,6 +403,9 @@ impl Controller {
                 talk_key,
                 voice_local,
                 island_idle,
+                daily_cap_usd,
+                show_aed,
+                instant,
             } => {
                 // The trust lists and talk key are checked first: a bad
                 // entry saves nothing.
@@ -362,6 +436,15 @@ impl Controller {
                     if let Some(v) = island_idle {
                         s.island_idle = v;
                     }
+                    if let Some(v) = daily_cap_usd.filter(|v| v.is_finite() && *v >= 0.0 && *v <= 1000.0) {
+                        s.daily_cap_usd = v;
+                    }
+                    if let Some(v) = show_aed {
+                        s.show_aed = v;
+                    }
+                    if let Some(v) = instant {
+                        s.instant = v;
+                    }
                     settings::save(self.settings_path.as_deref(), &s)
                 });
                 let saved = r.is_ok();
@@ -370,6 +453,7 @@ impl Controller {
                     error: r.err(),
                 });
                 self.bridge.send(self.settings_msg());
+                self.bridge.send(ToUi::Budget(self.budget()));
                 if saved {
                     return Effect::Prefs(self.prefs());
                 }
@@ -440,6 +524,9 @@ impl Controller {
             talk_keys: crate::ptt::KEYS.iter().map(|(k, _)| k.to_string()).collect(),
             voice_local: s.voice_local,
             island_idle: s.island_idle,
+            daily_cap_usd: s.daily_cap_usd,
+            show_aed: s.show_aed,
+            instant: s.instant,
             voice: if s.stt(self.keys.as_ref()).0 == settings::GEMINI_STT {
                 "gemini".into()
             } else {
@@ -462,6 +549,26 @@ impl Controller {
             self.keys.set(s.provider().key_env, &key)?;
         }
         settings::save(self.settings_path.as_deref(), &s)
+    }
+
+    /// A file kept beside the settings (spend.json, history.json).
+    fn data_file(settings: Option<&std::path::Path>, name: &str) -> Option<PathBuf> {
+        settings.and_then(|p| p.parent()).map(|d| d.join(name))
+    }
+
+    fn ledger_path(&self) -> Option<PathBuf> {
+        Self::data_file(self.settings_path.as_deref(), "spend.json")
+    }
+
+    fn history_path(&self) -> Option<PathBuf> {
+        Self::data_file(self.settings_path.as_deref(), "history.json")
+    }
+
+    /// Today's Budget from the ledger and the settings.
+    pub fn budget(&self) -> crate::ledger::Budget {
+        let s = self.settings();
+        let l = self.ledger_path().map(|p| Ledger::load(&p)).unwrap_or_default();
+        crate::ledger::budget(&l, &today(), s.daily_cap_usd, s.show_aed, days_before)
     }
 
     /// Stop the running task as Esc twice does, and deny the question it
@@ -506,6 +613,8 @@ impl Controller {
             None
         };
         let max_turns = s.max_turns.min(settings::MAX_TURNS);
+        let (ledger_path, history_path) = (self.ledger_path(), self.history_path());
+        let typed = text.to_string();
         let stop = StopHandle::new();
         if let Ok(mut s) = self.stop.lock() {
             *s = Some(stop.clone());
@@ -552,6 +661,13 @@ impl Controller {
                 tl.await_words();
             }
             let tb = b.clone();
+            // The receipt: what the brain called the task, how many turns
+            // it took, and what it spent (also added to today's ledger).
+            let started = (now_text(), std::time::Instant::now());
+            let seen: Arc<Mutex<Seen>> = Arc::new(Mutex::new((None, 0, None)));
+            let seen_in = seen.clone();
+            let (ledger, cap, aed) = (ledger_path.clone(), s.daily_cap_usd, s.show_aed);
+            let stopped = stop.clone();
             let ui = Ui {
                 consent: Gate::new(consent_path, false, bridge::consent_ask(b.clone()))
                     .sharing(freefall_windows::disclosure(&a)),
@@ -559,6 +675,30 @@ impl Controller {
                 confirmer: Some(crate::trust::confirmer(b.clone(), trust_cfg, here)),
                 drive_consent: a.mode == Mode::Drive && drive_ok,
                 activity: Some(Box::new(move |act: &Activity| {
+                    match act {
+                        Activity::Task { title, .. } if !title.trim().is_empty() => {
+                            if let Ok(mut s) = seen_in.lock() {
+                                s.0.get_or_insert_with(|| title.clone());
+                            }
+                        }
+                        Activity::Turn { turn, .. } => {
+                            if let Ok(mut s) = seen_in.lock() {
+                                s.1 = s.1.max(*turn);
+                            }
+                        }
+                        Activity::Spent(u) => {
+                            if let Ok(mut s) = seen_in.lock() {
+                                s.2 = Some(u.clone());
+                            }
+                            if let Some(p) = &ledger {
+                                let mut l = Ledger::load(p);
+                                l.add(&today(), u);
+                                let _ = l.save(p);
+                                tb.send(ToUi::Budget(crate::ledger::budget(&l, &today(), cap, aed, days_before)));
+                            }
+                        }
+                        _ => {}
+                    }
                     for m in tl.on(act) {
                         tb.send(m);
                     }
@@ -590,7 +730,32 @@ impl Controller {
                 _ => Ok(()),
             };
             let result = opened.and_then(|()| run(&a, ui, &mut out));
+            let (title, turns, usage) = seen.lock().map(|s| s.clone()).unwrap_or_default();
+            let receipt = Receipt {
+                at: started.0,
+                mode: a.mode.as_str().to_string(),
+                title: title.unwrap_or_else(|| typed.clone()),
+                outcome: match &result {
+                    Ok(()) => "done",
+                    Err(_) if stopped.is_requested() => "stopped",
+                    Err(_) => "failed",
+                }
+                .into(),
+                detail: result
+                    .as_ref()
+                    .err()
+                    .map(|e| e.lines().next().unwrap_or("").to_string()),
+                turns,
+                seconds: started.1.elapsed().as_secs() as u32,
+                usage,
+            };
+            if let Some(p) = &history_path {
+                let mut h = History::load(p);
+                h.push(receipt.clone());
+                let _ = h.save(p);
+            }
             finish(&b, result);
+            b.send(ToUi::Receipt(receipt));
             if let Ok(mut s) = stop_slot.lock() {
                 *s = None;
             }
@@ -603,6 +768,15 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_before_crosses_months_years_and_leap_days() {
+        assert_eq!(days_before("2026-03-01", 1), "2026-02-28");
+        assert_eq!(days_before("2028-03-01", 1), "2028-02-29");
+        assert_eq!(days_before("2027-01-03", 6), "2026-12-28");
+        assert_eq!(days_before("2026-12-19", 0), "2026-12-19");
+        assert_eq!(days_before("not a date", 3), "not a date");
+    }
     use crate::settings::MemKeys;
     use freefall_client_core::protocol::ConfirmRequest;
     use std::sync::Mutex;

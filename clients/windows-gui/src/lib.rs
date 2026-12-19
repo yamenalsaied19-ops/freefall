@@ -17,6 +17,7 @@ pub mod fonts;
 pub mod hotkey;
 pub mod island;
 pub mod island_model;
+pub mod ledger;
 pub mod msg;
 pub mod pill;
 pub mod presets;

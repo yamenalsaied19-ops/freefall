@@ -609,3 +609,19 @@ def test_open_refusals_stay_instant_and_never_call_planner(
 
     asyncio.run(run())
     assert net.calls == []
+
+
+def test_instant_commands_can_be_switched_off(monkeypatch):
+    # The app's Skills switch sends FREEFALL_INSTANT=off: "next tab" goes to
+    # the model (here: no key, so it asks for one) and nothing is pressed.
+    NoNetwork(monkeypatch)
+    monkeypatch.setenv("FREEFALL_INSTANT", "off")
+
+    async def run():
+        async with client("background") as (ws, s):
+            await send(ws, "input.text.append", text="next tab")
+            err = await until(ws, "error")
+            assert "key" in err["message"].lower()
+            assert not s.acted
+
+    asyncio.run(run())

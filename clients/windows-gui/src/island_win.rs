@@ -1563,6 +1563,7 @@ impl BarWin {
             .with_html(html)
             .with_transparent(see_through)
             .with_initialization_script(crate::fonts::init_script())
+            .with_initialization_script(backdrop::look_init(theme, glass))
             .with_ipc_handler(ipc)
             .build(&window)
             .map_err(|e| e.to_string())?;

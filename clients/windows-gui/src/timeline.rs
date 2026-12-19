@@ -314,7 +314,10 @@ impl Timeline {
                 self.awaiting_words = false;
                 vec![ToUi::Heard { text: title.clone() }]
             }
-            Activity::Question { .. } | Activity::Answered { .. } | Activity::Task { .. } => Vec::new(),
+            // Spend goes to the ledger (the controller), not to a card.
+            Activity::Question { .. } | Activity::Answered { .. } | Activity::Task { .. } | Activity::Spent(_) => {
+                Vec::new()
+            }
         }
     }
 }

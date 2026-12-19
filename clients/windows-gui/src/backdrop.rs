@@ -201,6 +201,17 @@ pub fn apply(h: HWND, kind: Kind, theme: Theme) -> bool {
     }
 }
 
+/// The same, set before the page's own script runs (an initialization
+/// script): the page reads `window.__ffLook` when it starts.
+pub fn look_init(theme: Theme, glass: bool) -> String {
+    let t = match theme {
+        Theme::Dark => "dark",
+        Theme::Light => "light",
+        Theme::Contrast => "contrast",
+    };
+    format!(r#"window.__ffLook={{"t":"look","theme":"{t}","glass":{glass}}};"#)
+}
+
 /// What the pages need to know: {"t":"look","theme":…,"glass":…}.
 pub fn look_script(theme: Theme, glass: bool) -> String {
     let t = match theme {

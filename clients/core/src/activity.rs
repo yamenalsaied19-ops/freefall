@@ -78,6 +78,8 @@ pub enum Activity {
     BrainError { code: String, message: String },
     /// The brain's task changed state (running, done, stopped...).
     Task { state: String, title: String },
+    /// A finished task's model use (tokens and dollars), for the Budget.
+    Spent(crate::protocol::TaskUsage),
     /// A planner turn started: turn N of the run's limit.
     Turn { turn: u32, max_turns: u32 },
     /// The planner's checklist (model text: show as text only).

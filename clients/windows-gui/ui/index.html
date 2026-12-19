@@ -7,30 +7,115 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Freefall</title>
 <style>
+  /* Design tokens (V3 spec › Design system). Dark is the default; the app
+     says which theme is on ({"t":"look"}); before it does, the system's. */
   :root {
-    --bg: #f7f7f8; --panel: #ffffff; --text: #16181d; --muted: #6b7280; --line: #e5e7eb;
-    --accent: #2563eb; --accent-text: #ffffff; --me: #2563eb; --me-text: #ffffff; --bot: #eef0f3;
-    --warn: #b45309; --warn-bg: #fff7ed; --danger: #b91c1c; --danger-bg: #fef2f2; --ok: #047857;
-    color-scheme: light dark;
+    --bg: #0D0F13; --panel: #121418; --raised: #1A1D23; --text: #F2F4F8; --muted: #A3ABB8;
+    --line: rgba(255,255,255,.09); --accent: #5B8CFF; --accent-text: #FFFFFF; --me: #3F72F0; --me-text: #FFFFFF;
+    --bot: #1C2027; --warn: #FBBF24; --warn-bg: #2A2111; --danger: #F87171; --danger-bg: #2B1515; --ok: #34D399;
+    --rec: #FF5A5F; --shadow: 0 12px 40px rgba(0,0,0,.45); --glass: 58%;
+    --ease: cubic-bezier(.2,.9,.25,1); --fade: 180ms; --fade-delay: 40ms;
+    color-scheme: dark;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #111316; --panel: #1a1d22; --text: #e8eaed; --muted: #9aa0a6; --line: #2c3036;
-      --accent: #4f8cff; --me: #3b6fe0; --bot: #23272e; --warn: #fbbf24; --warn-bg: #2a2111;
-      --danger: #f87171; --danger-bg: #2b1515; --ok: #34d399;
-    }
+  @media (prefers-color-scheme: light) { :root:not([data-theme]) {
+    --bg: #F3F4F6; --panel: #FFFFFF; --raised: #F7F8FA; --text: #0F1218; --muted: #4B5563;
+    --line: rgba(15,18,24,.11); --accent: #2F6BFF; --me: #2F6BFF; --bot: #EEF0F3; --warn: #B45309; --warn-bg: #FFF7ED;
+    --danger: #B91C1C; --danger-bg: #FEF2F2; --ok: #047857; --rec: #E5484D; --shadow: 0 12px 40px rgba(15,18,24,.18); --glass: 70%;
+    color-scheme: light;
+  } }
+  :root[data-theme=light] {
+    --bg: #F3F4F6; --panel: #FFFFFF; --raised: #F7F8FA; --text: #0F1218; --muted: #4B5563;
+    --line: rgba(15,18,24,.11); --accent: #2F6BFF; --me: #2F6BFF; --bot: #EEF0F3; --warn: #B45309; --warn-bg: #FFF7ED;
+    --danger: #B91C1C; --danger-bg: #FEF2F2; --ok: #047857; --rec: #E5484D; --shadow: 0 12px 40px rgba(15,18,24,.18); --glass: 70%;
+    color-scheme: light;
   }
+  /* High contrast: Windows' own colors, solid surfaces, 2 px outlines. */
+  :root[data-theme=contrast] {
+    --bg: Canvas; --panel: Canvas; --raised: Canvas; --text: CanvasText; --muted: CanvasText; --line: CanvasText;
+    --accent: Highlight; --accent-text: HighlightText; --me: Highlight; --me-text: HighlightText; --bot: Canvas;
+    --warn: CanvasText; --warn-bg: Canvas; --danger: CanvasText; --danger-bg: Canvas; --ok: CanvasText; --rec: Highlight;
+    --shadow: none;
+  }
+  @media (forced-colors: active) { button, .card, .tab, .chip, .receipt { border: 1px solid CanvasText !important; forced-color-adjust: auto; } }
+  @media (prefers-reduced-motion: reduce) { :root { --fade: 120ms; --fade-delay: 0ms; } }
+  :root[data-theme=contrast] button, :root[data-theme=contrast] .card, :root[data-theme=contrast] .receipt { border-width: 2px; }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body {
-    font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", Tahoma, system-ui, sans-serif;
+    /* IBM Plex Sans Arabic covers Arabic only (unicode-range, bundled by the
+       app); everything else falls through to Segoe UI Variable. */
+    font: 14px/1.5 "IBM Plex Sans Arabic", "Segoe UI Variable Text", "Segoe UI", Tahoma, system-ui, sans-serif;
     background: var(--bg); color: var(--text); display: flex; flex-direction: column;
   }
+  /* Mica behind the page: the window shows through, surfaces go translucent. */
+  :root.glass body { background: transparent; }
+  :root.glass header, :root.glass footer, :root.glass nav.tabs { background: color-mix(in srgb, var(--panel) var(--glass), transparent); }
+  :root.glass .card, :root.glass .receipt, :root.glass .panel-card { background: color-mix(in srgb, var(--panel) 80%, transparent); }
   header {
     display: flex; align-items: center; gap: 8px; padding: 10px 12px;
     background: var(--panel); border-bottom: 1px solid var(--line);
   }
-  header .title { font-weight: 600; font-size: 15px; flex: 1; }
+  header .title { font-weight: 600; font-size: 15px; flex: 1; letter-spacing: -.01em; }
+  /* Spend meter: today's spend, USD and ~AED; opens Budget. */
+  button.spend { font-size: 12px; padding: 3px 9px; border-radius: 999px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  button.spend.near { color: var(--warn); border-color: var(--warn); }
+  button.spend.over { color: var(--danger); border-color: var(--danger); }
+  /* Tabs */
+  nav.tabs { display: flex; gap: 2px; padding: 4px 8px 0; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }
+  nav.tabs .tab { border: 0; border-radius: 8px 8px 0 0; background: transparent; color: var(--muted); padding: 6px 11px; position: relative; font-size: 13px; }
+  nav.tabs .tab[aria-selected=true] { color: var(--text); font-weight: 600; }
+  nav.tabs .tab[aria-selected=true]::after { content: ""; position: absolute; inset-inline: 10px; bottom: 0; height: 2px; border-radius: 2px; background: var(--accent); }
+  nav.tabs .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .pane { flex: 1; overflow-y: auto; padding: 12px; display: none; flex-direction: column; gap: 8px; }
+  .pane.on { display: flex; animation: paneIn var(--fade) var(--ease) var(--fade-delay) both; }
+  @keyframes paneIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { @keyframes paneIn { from { opacity: 0; } to { opacity: 1; } } }
+  .empty { color: var(--muted); text-align: center; font-size: 13px; margin: auto 16px; }
+  /* Receipts */
+  .receipt { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+  .receipt .top { display: flex; gap: 8px; align-items: baseline; }
+  .receipt .rt { font-weight: 600; flex: 1; min-width: 0; unicode-bidi: plaintext; overflow-wrap: anywhere; }
+  .receipt .meta { color: var(--muted); font-size: 12px; display: flex; flex-wrap: wrap; gap: 4px 10px; font-variant-numeric: tabular-nums; }
+  .receipt .why2 { color: var(--danger); font-size: 12px; unicode-bidi: plaintext; }
+  .chip { font-size: 11px; border-radius: 999px; padding: 1px 8px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .chip.done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
+  .chip.stopped { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+  .chip.failed { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 50%, transparent); }
+  .hrow { display: flex; gap: 8px; align-items: baseline; padding: 6px 2px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .hrow .rt { flex: 1; min-width: 0; unicode-bidi: plaintext; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hrow .when, .hrow .cost { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .toolbar { display: flex; gap: 8px; align-items: center; }
+  /* Budget */
+  .panel-card { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .panel-card h3, .dialog h3 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .ringrow { display: flex; gap: 14px; align-items: center; }
+  .ring { --p: 0; width: 92px; height: 92px; border-radius: 50%; flex: none; display: grid; place-items: center;
+    background: conic-gradient(var(--ring, var(--accent)) calc(var(--p) * 1%), color-mix(in srgb, var(--text) 10%, transparent) 0);
+    transition: --p 300ms var(--ease); }
+  .ring::before { content: ""; grid-area: 1 / 1; width: 74px; height: 74px; border-radius: 50%; background: var(--panel); }
+  .ring b { grid-area: 1 / 1; font-size: 15px; font-variant-numeric: tabular-nums; z-index: 1; }
+  .big { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .sub2 { color: var(--muted); font-size: 12px; }
+  .bars { display: flex; gap: 6px; align-items: flex-end; height: 84px; }
+  .bars .b { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px; height: 100%; justify-content: flex-end; }
+  .bars .b i { display: block; width: 100%; min-height: 2px; border-radius: 4px 4px 2px 2px; background: color-mix(in srgb, var(--accent) 55%, transparent); }
+  .bars .b.today i { background: var(--accent); }
+  .bars .b.over i { background: var(--danger); }
+  .bars .b span { font-size: 10px; color: var(--muted); }
+  .models { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+  .models div { display: flex; gap: 8px; }
+  .models .mn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .models .mc { font-variant-numeric: tabular-nums; color: var(--muted); }
+  /* Skills */
+  .skill { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 7px 2px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .skill .say { font-weight: 600; unicode-bidi: plaintext; }
+  .skill .does { color: var(--muted); font-size: 12px; grid-column: 1 / -1; }
+  .skill kbd, .about kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font: 11px Consolas, monospace; white-space: nowrap; }
+  .about { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 12px; }
+  .about dt { color: var(--muted); }
+  .about dd { margin: 0; font-family: Consolas, monospace; overflow-wrap: anywhere; }
+  /* Developer details: coordinates and the raw log, off unless asked for. */
+  :root:not(.dev) .coord, :root:not(.dev) details.raw { display: none; }
   header .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); display: inline-block; margin-inline-end: 6px; }
   header .dot.busy { background: var(--warn); animation: pulse 1s infinite; }
   @keyframes pulse { 50% { opacity: .35; } }
@@ -38,13 +123,16 @@
     font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
     border-radius: 8px; padding: 6px 12px; cursor: pointer;
   }
+  button { transition: border-color 120ms var(--ease), background-color 120ms var(--ease), transform 120ms var(--ease); }
   button:hover { border-color: var(--accent); }
+  button:active { transform: scale(.97); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
   button.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
   button:disabled { opacity: .5; cursor: default; }
   button.icon { padding: 4px 9px; }
-  #chat { flex: 1; overflow-y: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 8px; }
-  .msg { max-width: 86%; padding: 8px 12px; border-radius: 14px; white-space: pre-wrap; word-wrap: break-word; unicode-bidi: plaintext; }
+  #chat { padding: 14px 12px; } /* a .pane: shown when its tab is on */
+  .msg { max-width: 86%; padding: 8px 12px; border-radius: 14px; animation: paneIn var(--fade) var(--ease) both; white-space: pre-wrap; word-wrap: break-word; unicode-bidi: plaintext; }
   .me { align-self: flex-end; background: var(--me); color: var(--me-text); border-end-end-radius: 4px; }
   .bot { align-self: flex-start; background: var(--bot); border-end-start-radius: 4px; }
   .log { align-self: stretch; color: var(--muted); font-size: 12px; white-space: pre-wrap; unicode-bidi: plaintext; padding: 0 4px; }
@@ -72,7 +160,7 @@
   .notice { align-self: center; font-size: 12px; font-weight: 600; color: var(--warn); }
   .tip { color: var(--accent, #4f8cff); }
   .inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  body.listening #status { color: #e5484d; }
+  body.listening #status { color: var(--rec); }
   body.listening #status::before { content: "● "; }
   details.raw { align-self: stretch; font-size: 11px; color: var(--muted); }
   details.raw summary { cursor: pointer; }
@@ -93,7 +181,7 @@
   .approw.other .app { display: block; }
   .approw #appOpen { display: none; }
   .approw.other #appOpen { display: inline-block; }
-  input[type=text], input[type=password], select, textarea {
+  input[type=text], input[type=password], input[type=number], select, textarea {
     font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; width: 100%;
   }
   input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb, var(--accent) 50%, transparent); border-color: var(--accent); }
@@ -103,8 +191,8 @@
   .esc kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; font: 11px Consolas, monospace; }
   /* Dialogs */
   .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
-  .overlay.show { display: flex; }
-  .dialog { background: var(--panel); border-radius: 14px; padding: 18px; width: 100%; max-width: 400px; box-shadow: 0 12px 40px rgba(0,0,0,.3); display: flex; flex-direction: column; gap: 12px; max-height: 100%; overflow-y: auto; }
+  .overlay.show { display: flex; animation: paneIn var(--fade) var(--ease) both; }
+  .dialog { background: var(--panel); border-radius: 14px; padding: 18px; width: 100%; max-width: 400px; box-shadow: var(--shadow); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 12px; max-height: 100%; overflow-y: auto; }
   .dialog > * { flex-shrink: 0; }
   .dialog h2 { margin: 0; font-size: 16px; }
   .dialog .body { white-space: pre-wrap; unicode-bidi: plaintext; }
@@ -130,7 +218,7 @@
   .note.ok { color: var(--ok); }
   /* Drive pill: the window shrinks to this bar while Drive works */
   #pill { display: none; }
-  body.pill > header, body.pill > main, body.pill > footer { display: none !important; }
+  body.pill > header, body.pill > main, body.pill > footer, body.pill > nav, body.pill > section { display: none !important; }
   body.pill #pill {
     display: flex; align-items: center; gap: 8px; height: 100vh; padding: 0 10px;
     background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
@@ -167,6 +255,7 @@
   <span class="model" id="modelChip" dir="ltr"></span>
   <span class="status" id="status"></span>
   <span class="progress" id="progress"></span>
+  <button class="spend" id="spend" dir="ltr" data-t-title="spend_title" title="Today's spend" hidden></button>
   <button class="stop" id="stopBtn" data-t="stop">Stop</button>
   <button class="icon" id="lang" title="English / العربية">ع</button>
   <button class="icon" id="settingsBtn" data-t-title="settings" title="Settings">⚙</button>
@@ -181,9 +270,70 @@
   <button class="stop" id="pillStop" data-t="stop">Stop</button>
 </div>
 
-<main id="chat">
+<nav class="tabs" role="tablist" id="tabs">
+  <button class="tab" role="tab" data-tab="now" id="tab-now" aria-controls="chat" aria-selected="true" data-t="tab_now">Now</button>
+  <button class="tab" role="tab" data-tab="receipts" id="tab-receipts" aria-controls="receiptsPane" aria-selected="false" tabindex="-1" data-t="tab_receipts">Receipts</button>
+  <button class="tab" role="tab" data-tab="skills" id="tab-skills" aria-controls="skillsPane" aria-selected="false" tabindex="-1" data-t="tab_skills">Skills</button>
+  <button class="tab" role="tab" data-tab="history" id="tab-history" aria-controls="historyPane" aria-selected="false" tabindex="-1" data-t="tab_history">History</button>
+  <button class="tab" role="tab" data-tab="budget" id="tab-budget" aria-controls="budgetPane" aria-selected="false" tabindex="-1" data-t="tab_budget">Budget</button>
+</nav>
+
+<main id="chat" class="pane on" role="tabpanel" aria-labelledby="tab-now">
   <div class="hint" id="hint"></div>
 </main>
+
+<!-- Receipts: today's tasks, one card each (kept in history.json) -->
+<section class="pane" id="receiptsPane" role="tabpanel" aria-labelledby="tab-receipts">
+  <div id="receiptList"></div>
+  <div class="empty" id="receiptEmpty" data-t="no_receipts"></div>
+</section>
+
+<!-- Skills: what runs at once, without a model -->
+<section class="pane" id="skillsPane" role="tabpanel" aria-labelledby="tab-skills">
+  <div class="panel-card">
+    <label class="check inline"><input type="checkbox" id="instantOn"><b data-t="instant_on">Instant commands</b></label>
+    <small class="sub2" data-t="instant_help"></small>
+  </div>
+  <div class="panel-card">
+    <h3 data-t="instant_list">You can say</h3>
+    <div id="skillList"></div>
+  </div>
+</section>
+
+<!-- History: every kept receipt, newest first -->
+<section class="pane" id="historyPane" role="tabpanel" aria-labelledby="tab-history">
+  <div class="toolbar">
+    <input type="text" id="histSearch" dir="auto" data-t-ph="search_ph" placeholder="Search tasks" aria-label="Search tasks">
+    <button id="histClear" data-t="clear">Clear</button>
+  </div>
+  <div id="histList"></div>
+  <div class="empty" id="histEmpty" data-t="no_history"></div>
+</section>
+
+<!-- Budget: today against the daily cap, by model, the last 7 days -->
+<section class="pane" id="budgetPane" role="tabpanel" aria-labelledby="tab-budget">
+  <div class="panel-card">
+    <div class="ringrow">
+      <div class="ring" id="ring" role="img"><b id="ringPct">0%</b></div>
+      <div>
+        <div class="big" id="budToday" dir="ltr">$0.00</div>
+        <div class="sub2" id="budAed" dir="ltr"></div>
+        <div class="sub2" id="budCap"></div>
+        <div class="sub2" id="budNote"></div>
+      </div>
+    </div>
+  </div>
+  <div class="panel-card"><h3 data-t="by_model">By model, today</h3><div class="models" id="budModels" dir="ltr"></div></div>
+  <div class="panel-card"><h3 data-t="last7">Last 7 days</h3><div class="bars" id="budWeek" dir="ltr"></div></div>
+  <div class="panel-card">
+    <h3 data-t="limits">Limits</h3>
+    <div class="inline"><label for="capIn" data-t="cap">Daily cap (USD)</label>
+      <input type="number" id="capIn" min="0" max="1000" step="0.5" dir="ltr" style="width:100px">
+      <button id="capSave" data-t="save">Save</button></div>
+    <label class="check inline"><input type="checkbox" id="aedOn"><span data-t="show_aed">Show ~AED beside dollars (3.6725)</span></label>
+    <small class="sub2" data-t="cap_help"></small>
+  </div>
+</section>
 
 <footer>
   <div class="modes" role="radiogroup">
@@ -236,8 +386,9 @@
 
 <!-- Settings -->
 <div class="overlay" id="setOv">
-  <div class="dialog" role="dialog" aria-modal="true">
-    <h2 data-t="settings">Settings</h2>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="setTitle">
+    <h2 data-t="settings" id="setTitle">Settings</h2>
+    <h3 data-t="sec_models">Models</h3>
     <div class="field">
       <label for="prov" data-t="provider">Model service</label>
       <select id="prov"></select>
@@ -250,18 +401,18 @@
       <small id="modelNote" class="note"></small>
     </div>
     <div class="field">
+      <label for="key" data-t="key">API key</label>
+      <input type="password" id="key" dir="ltr" spellcheck="false" autocomplete="off">
+      <small><span class="keystate" id="keyState"></span> · <span data-t="key_help">Stored in Windows Credential Manager, never in a file.</span></small>
+    </div>
+    <div class="field">
       <label for="turns" data-t="turns">Turn limit</label>
       <input type="number" id="turns" min="0" step="1" dir="ltr" style="width:110px">
       <small data-t="turns_help">How many planning steps a task may take. 0 keeps the default (6, Drive 24). Esc twice always stops.</small>
     </div>
+    <h3 data-t="voice">Voice</h3>
     <div class="field">
-      <label for="hotkey" data-t="hotkey">Show/hide hotkey</label>
-      <input type="text" id="hotkey" dir="ltr" spellcheck="false" autocomplete="off" style="width:200px" placeholder="Ctrl+Alt+Space">
-      <small><span id="hotkeyState"></span> <span data-t="hotkey_help">Ctrl, Alt or Win plus a key, e.g. Ctrl+Alt+Space.</span></small>
-    </div>
-    <label class="field check"><input type="checkbox" id="onTop"><span data-t="on_top">Keep Freefall above other windows</span></label>
-    <div class="field">
-      <span data-t="voice">Voice</span>
+      
       <div class="inline">
         <label for="talkKey" data-t="talk_key">Hold to talk</label>
         <select id="talkKey" dir="ltr"></select>
@@ -270,6 +421,32 @@
       <label class="check"><input type="checkbox" id="voiceLocal"><span data-t="voice_local">Keep my voice on this computer</span></label>
       <div class="inline"><button id="voiceDl" type="button" data-t="voice_dl">Download on-device speech</button> <small id="voiceState"></small></div>
     </div>
+    <h3 data-t="trust">Autonomy</h3>
+    <div class="field">
+      
+      <div class="presets" role="radiogroup">
+        <label class="preset"><input type="radio" name="trust" value="careful"><div><div data-t="trust_careful">Careful</div><div class="sc" data-t="trust_careful_help"></div></div></label>
+        <label class="preset"><input type="radio" name="trust" value="smart"><div><div data-t="trust_smart">Smart Auto</div><div class="sc" data-t="trust_smart_help"></div></div></label>
+      </div>
+      <small data-t="trust_always"></small>
+    </div>
+    <div class="field">
+      <label for="trustApps" data-t="trust_apps">Trusted apps</label>
+      <input type="text" id="trustApps" dir="ltr" spellcheck="false" autocomplete="off" placeholder="notepad, code">
+      <small data-t="trust_apps_help"></small>
+    </div>
+    <div class="field">
+      <label for="sendSites" data-t="send_sites">More sites Smart Auto may send to</label>
+      <input type="text" id="sendSites" dir="ltr" spellcheck="false" autocomplete="off" placeholder="chat.example.com">
+      <small><span data-t="send_sites_help"></span> <bdi id="aiSites" dir="ltr"></bdi></small>
+    </div>
+    <h3 data-t="sec_look">Appearance</h3>
+    <div class="field">
+      <label for="hotkey" data-t="hotkey">Show/hide hotkey</label>
+      <input type="text" id="hotkey" dir="ltr" spellcheck="false" autocomplete="off" style="width:200px" placeholder="Ctrl+Alt+Space">
+      <small><span id="hotkeyState"></span> <span data-t="hotkey_help">Ctrl, Alt or Win plus a key, e.g. Ctrl+Alt+Space.</span></small>
+    </div>
+    <label class="field check"><input type="checkbox" id="onTop"><span data-t="on_top">Keep Freefall above other windows</span></label>
     <div class="field inline">
       <label for="islandIdle" data-t="island_idle">Island when idle</label>
       <select id="islandIdle">
@@ -287,29 +464,10 @@
         <option value="fast" data-t="speed_fast">Fast</option>
       </select>
     </div>
-    <div class="field">
-      <span data-t="trust">Autonomy</span>
-      <div class="presets" role="radiogroup">
-        <label class="preset"><input type="radio" name="trust" value="careful"><div><div data-t="trust_careful">Careful</div><div class="sc" data-t="trust_careful_help"></div></div></label>
-        <label class="preset"><input type="radio" name="trust" value="smart"><div><div data-t="trust_smart">Smart Auto</div><div class="sc" data-t="trust_smart_help"></div></div></label>
-      </div>
-      <small data-t="trust_always"></small>
-    </div>
-    <div class="field">
-      <label for="trustApps" data-t="trust_apps">Trusted apps</label>
-      <input type="text" id="trustApps" dir="ltr" spellcheck="false" autocomplete="off" placeholder="notepad, code">
-      <small data-t="trust_apps_help"></small>
-    </div>
-    <div class="field">
-      <label for="sendSites" data-t="send_sites">More sites Smart Auto may send to</label>
-      <input type="text" id="sendSites" dir="ltr" spellcheck="false" autocomplete="off" placeholder="chat.example.com">
-      <small><span data-t="send_sites_help"></span> <bdi id="aiSites" dir="ltr"></bdi></small>
-    </div>
-    <div class="field">
-      <label for="key" data-t="key">API key</label>
-      <input type="password" id="key" dir="ltr" spellcheck="false" autocomplete="off">
-      <small><span class="keystate" id="keyState"></span> · <span data-t="key_help">Stored in Windows Credential Manager, never in a file.</span></small>
-    </div>
+    <label class="field check"><input type="checkbox" id="devOn"><span data-t="dev_on">Show developer details (coordinates, raw log)</span></label>
+    <h3 data-t="sec_about">About &amp; diagnostics</h3>
+    <dl class="about" id="about" dir="ltr"><dt>Version</dt><dd id="abVersion">–</dd><dt>Build</dt><dd id="abBuild">–</dd><dt>Engine</dt><dd id="abEngine">–</dd><dt>Log</dt><dd id="abLog">–</dd></dl>
+    <div class="inline"><button id="openLogs" type="button" data-t="open_logs">Open log folder</button></div>
     <div class="note" id="setNote"></div>
     <div class="row">
       <button id="forget" data-t="forget">Remove key</button>
@@ -391,6 +549,23 @@ const T = {
     e_engine_unreachable: "Freefall's engine is not running and could not be started. Reinstall Freefall, or run freefall-brain.cmd (details in the raw log).",
     e_engine_failed: "Freefall's engine could not start (details in the raw log). Check your API key and model in Settings.",
     e_engine_stopped: "Freefall's engine stopped during the task. It is starting again; send the task again.",
+    tab_now: "Now", tab_receipts: "Receipts", tab_skills: "Skills", tab_history: "History", tab_budget: "Budget",
+    spend_title: "Today's spend: open Budget", no_receipts: "No tasks yet today. Each finished task leaves a receipt here.",
+    no_history: "Nothing here yet.", search_ph: "Search tasks", clear: "Clear", clear_sure: "Clear all? Click again",
+    o_done: "Done", o_stopped: "Stopped", o_failed: "Didn't finish",
+    m_plan: "Plan only", m_app: "In one app", m_drive: "Drive", m_background: "In one app",
+    turns_n: n => `${n} ${n === 1 ? "turn" : "turns"}`, secs: n => n < 60 ? `${n} s` : `${Math.floor(n / 60)} min ${n % 60} s`,
+    no_price: "price unknown", est: "estimated", tokens: n => `${n.toLocaleString("en")} tokens`,
+    by_model: "By model, today", last7: "Last 7 days", limits: "Limits", cap: "Daily cap (USD)",
+    show_aed: "Show ~AED beside dollars (1 USD = 3.6725 AED)",
+    cap_help: "Freefall warns you as today's spend nears the cap. 0 turns the warning off.",
+    cap_of: (c) => `of $${c.toFixed(2)} today`, no_cap: "No daily cap", tasks_today: n => `${n} ${n === 1 ? "task" : "tasks"} today`,
+    est_note: "Some costs are estimated from the service's price list.", unpriced: n => `${n.toLocaleString("en")} tokens with no known price.`,
+    no_spend: "No model use today.",
+    instant_on: "Instant commands", instant_help: "Short commands run at once, without a model and at no cost. Turn off to send everything to the model.",
+    instant_list: "You can say",
+    sec_models: "Models", sec_look: "Appearance", sec_about: "About & diagnostics",
+    dev_on: "Show developer details (coordinates, raw log)", open_logs: "Open log folder",
   },
   ar: {
     title: "Freefall", settings: "الإعدادات", hide: "إخفاء إلى شريط المهام",
@@ -461,6 +636,23 @@ const T = {
     e_engine_unreachable: "محرك Freefall لا يعمل وتعذّر تشغيله. أعد تثبيت Freefall أو شغّل freefall-brain.cmd (التفاصيل في السجل الخام).",
     e_engine_failed: "تعذّر تشغيل محرك Freefall (التفاصيل في السجل الخام). تحقق من مفتاح API والنموذج في الإعدادات.",
     e_engine_stopped: "توقف محرك Freefall أثناء المهمة. تتم إعادة تشغيله الآن؛ أرسل المهمة مرة أخرى.",
+    tab_now: "الآن", tab_receipts: "الإيصالات", tab_skills: "المهارات", tab_history: "السجل", tab_budget: "الميزانية",
+    spend_title: "إنفاق اليوم: افتح الميزانية", no_receipts: "لا مهام اليوم بعد. كل مهمة تنتهي تترك إيصالاً هنا.",
+    no_history: "لا شيء هنا بعد.", search_ph: "ابحث في المهام", clear: "مسح", clear_sure: "مسح الكل؟ انقر مرة أخرى",
+    o_done: "تمت", o_stopped: "أوقفت", o_failed: "لم تكتمل",
+    m_plan: "تخطيط فقط", m_app: "داخل تطبيق واحد", m_drive: "تحكم كامل", m_background: "داخل تطبيق واحد",
+    turns_n: n => `${n} ${n === 1 ? "خطوة" : "خطوات"}`, secs: n => n < 60 ? `${n} ث` : `${Math.floor(n / 60)} د ${n % 60} ث`,
+    no_price: "السعر غير معروف", est: "تقديري", tokens: n => `${n.toLocaleString("en")} رمز`,
+    by_model: "حسب النموذج، اليوم", last7: "آخر 7 أيام", limits: "الحدود", cap: "الحد اليومي (دولار)",
+    show_aed: "إظهار ~درهم بجانب الدولار (1 دولار = 3.6725 درهم)",
+    cap_help: "ينبّهك Freefall حين يقترب إنفاق اليوم من الحد. 0 يوقف التنبيه.",
+    cap_of: (c) => `من $${c.toFixed(2)} اليوم`, no_cap: "لا حد يومي", tasks_today: n => `${n} ${n === 1 ? "مهمة" : "مهام"} اليوم`,
+    est_note: "بعض التكاليف تقديرية من قائمة أسعار الخدمة.", unpriced: n => `${n.toLocaleString("en")} رمز بلا سعر معروف.`,
+    no_spend: "لم تُستخدم النماذج اليوم.",
+    instant_on: "الأوامر الفورية", instant_help: "الأوامر القصيرة تُنفَّذ فوراً، دون نموذج ودون تكلفة. أوقفها لإرسال كل شيء إلى النموذج.",
+    instant_list: "يمكنك قول",
+    sec_models: "النماذج", sec_look: "المظهر", sec_about: "حول ومعلومات التشخيص",
+    dev_on: "إظهار تفاصيل المطوّرين (الإحداثيات، السجل الخام)", open_logs: "فتح مجلد السجلات",
   },
 };
 function saved() { try { return localStorage.getItem("ff_lang"); } catch (_) { return null; } }
@@ -485,6 +677,8 @@ function applyLang() {
   renderKeyState();
   renderHotkey();
   if ($("appRow").classList.contains("show")) renderApps();
+  renderSkills(); renderReceipts(); renderBudget();
+  if (Date.now() - clearArmed > 4000) $("histClear").textContent = t("clear");
 }
 // Whether the hotkey registered; a clear line when another app holds it.
 function renderHotkey() {
@@ -537,8 +731,9 @@ function cardText(c) {
   else if (c.keys) detail = c.keys.split("+").map(k => k.length === 1 ? k.toUpperCase() : k[0].toUpperCase() + k.slice(1)).join("+");
   else if (c.dir) detail = t("d_" + c.dir);
   else if (c.ms != null) detail = t("ms")(c.ms);
-  if (!on && c.at && !c.dir) on = t("at")(c.at[0], c.at[1]);
-  return { what: t("v_" + c.verb) || t("v_other"), on, detail };
+  let coord = false;
+  if (!on && c.at && !c.dir) { on = t("at")(c.at[0], c.at[1]); coord = true; }
+  return { what: t("v_" + c.verb) || t("v_other"), on, detail, coord };
 }
 function addCard(c) {
   const box = el("div", "card" + (c.quiet ? " quiet" : ""));
@@ -551,7 +746,7 @@ function addCard(c) {
     // The element's own name in its own direction: an English name in an Arabic line keeps its quotes right.
     if (c.role) head.append(" ", el("span", "on", roleName(c.role)));
     const name = el("bdi", "on", `“${c.name}”`); name.dir = "auto"; head.append(" ", name);
-  } else if (x.on) { const on = el("bdi", "on", x.on); on.dir = "auto"; head.append(" ", on); }
+  } else if (x.on) { const on = el("bdi", "on" + (x.coord ? " coord" : ""), x.on); on.dir = "auto"; head.append(" ", on); }
   main.appendChild(head);
   if (x.detail) { const d = el("div", "detail", x.detail); d.dir = "auto"; main.appendChild(d); }
   box.append(el("span", "ic", ICONS[c.verb] || "•"), main, el("span", "badges"));
@@ -744,6 +939,13 @@ function showModel() {
 $("prov").onchange = () => { renderPresets(""); renderKeyState(); };
 $("settingsBtn").onclick = () => { post({ t: "speech_model" }); fillSettings(); $("setNote").textContent = ""; $("key").value = ""; $("setOv").classList.add("show"); $("key").focus(); };
 $("setClose").onclick = () => $("setOv").classList.remove("show");
+// A save from a tab (Budget, Skills): everything else as it is saved now.
+function saveFromState(extra) {
+  post(Object.assign({ t: "save_settings", provider: state.provider, model: state.model, key: "",
+    max_turns: state.maxTurns || 0, hotkey: state.hotkey, always_on_top: state.onTop, trust: state.trust || "careful",
+    trusted_apps: state.trustedApps || [], send_sites: state.sendSites || [], talk_key: state.talkKey || undefined,
+    voice_local: state.voiceLocal, sounds: state.sounds, cursor_speed: state.cursorSpeed, island_idle: state.islandIdle }, extra));
+}
 $("setSave").onclick = () => post({ t: "save_settings", provider: $("prov").value, model: chosenModel(), key: $("key").value,
   max_turns: Math.max(0, Math.min(state.maxTurnsLimit || 30, parseInt($("turns").value || "0", 10) || 0)),
   hotkey: $("hotkey").value.trim(), always_on_top: $("onTop").checked,
@@ -775,6 +977,9 @@ window.ff = function (m) {
       state.hotkey = m.hotkey || ""; state.onTop = !!m.always_on_top;
       state.talkKey = m.talk_key || ""; state.talkKeys = m.talk_keys || []; state.voiceLocal = !!m.voice_local;
       state.voice = m.voice || "local"; state.sounds = m.sounds !== false; state.cursorSpeed = m.cursor_speed || "normal"; state.islandIdle = m.island_idle || "always";
+      state.cap = typeof m.daily_cap_usd === "number" ? m.daily_cap_usd : 3; state.showAed = m.show_aed !== false; state.instant = m.instant !== false;
+      $("instantOn").checked = state.instant; $("aedOn").checked = state.showAed;
+      if (document.activeElement !== $("capIn")) $("capIn").value = state.cap;
       state.trust = m.trust || "careful"; state.trustedApps = m.trusted_apps || []; state.sendSites = m.send_sites || []; state.aiSites = m.ai_sites || [];
       if ($("setOv").classList.contains("show")) {
         const v = $("prov").value; fillSettings(); $("prov").value = v;
@@ -831,9 +1036,17 @@ window.ff = function (m) {
         setTimeout(() => post({ t: "list_apps" }), 3500);
       } else $("appNote").textContent = t("open_failed") + " " + (m.error || m.name);
       break;
+    case "look": look(m); break;
+    case "budget": budget = m; renderBudget(); break;
+    case "receipt": receipts.unshift(m); receipts.length = Math.min(receipts.length, 200); renderReceipts(); break;
+    case "history": receipts = m.receipts || []; renderReceipts(); break;
+    case "about":
+      $("abVersion").textContent = m.version; $("abBuild").textContent = m.build_id;
+      $("abEngine").textContent = m.engine; $("abLog").textContent = m.log || "–";
+      break;
     case "ask": openAsk(m); break;
     case "ask_closed": if (ask && ask.id === m.id) closeAsk(); break;
-    case "busy": setBusy(m.busy); if (m.busy) add("log", t("busy")); break;
+    case "busy": setBusy(m.busy); if (m.busy) { add("log", t("busy")); showTab("now"); } break;
     case "done": {
       if (m.ok) { add("log", t("done_ok")); break; }
       // Our own sentence for a known failure; the app name is shown as text only.
@@ -844,6 +1057,156 @@ window.ff = function (m) {
     }
   }
 };
+
+// ---- Look: theme and glass from the app (Mica behind the page)
+function look(m) {
+  const r = document.documentElement;
+  if (m.theme === "dark" || m.theme === "light" || m.theme === "contrast") r.dataset.theme = m.theme;
+  r.classList.toggle("glass", !!m.glass && m.theme !== "contrast");
+}
+if (window.__ffLook) look(window.__ffLook);
+// Developer details: this page's own preference.
+function dev(on) { document.documentElement.classList.toggle("dev", on); $("devOn").checked = on; }
+$("devOn").onchange = () => { try { localStorage.setItem("ff_dev", $("devOn").checked ? "1" : ""); } catch (_) {} dev($("devOn").checked); };
+dev((() => { try { return localStorage.getItem("ff_dev") === "1"; } catch (_) { return false; } })());
+$("openLogs").onclick = () => post({ t: "open_logs" });
+
+// ---- Tabs (arrow keys move between them, as tablists do)
+const TABS = ["now", "receipts", "skills", "history", "budget"];
+const PANES = { now: "chat", receipts: "receiptsPane", skills: "skillsPane", history: "historyPane", budget: "budgetPane" };
+function showTab(name) {
+  for (const n of TABS) {
+    const on = n === name, b = $("tab-" + n);
+    b.setAttribute("aria-selected", on ? "true" : "false"); b.tabIndex = on ? 0 : -1;
+    $(PANES[n]).classList.toggle("on", on);
+  }
+}
+document.querySelectorAll("nav.tabs .tab").forEach(b => {
+  b.onclick = () => showTab(b.dataset.tab);
+  b.onkeydown = e => {
+    const rtl = document.documentElement.dir === "rtl";
+    const step = { ArrowRight: rtl ? -1 : 1, ArrowLeft: rtl ? 1 : -1, Home: -99, End: 99 }[e.key];
+    if (step == null) return;
+    e.preventDefault();
+    const i = Math.max(0, Math.min(TABS.length - 1, TABS.indexOf(b.dataset.tab) + step));
+    showTab(TABS[i]); $("tab-" + TABS[i]).focus();
+  };
+});
+$("spend").onclick = () => showTab("budget");
+
+// ---- Money: USD, and ~AED when asked for (pegged, 3.6725)
+const AED = 3.6725;
+function usd(v) { return "$" + (v < 0.995 && v > 0 ? v.toFixed(3).replace(/0$/, "") : v.toFixed(2)); }
+function aed(v) { return "~AED " + (v * AED).toFixed(2); }
+function money(v, est) { return (est ? "≈ " : "") + usd(v) + (state.showAed !== false ? " · " + aed(v) : ""); }
+
+// ---- Receipts and History (text from the run: textContent only)
+let receipts = [], budget = null, clearArmed = 0;
+function today() { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+function costText(u) {
+  if (!u) return "";
+  if (u.cost_usd == null) return t("no_price") + " · " + t("tokens")(u.input_tokens + u.output_tokens);
+  return money(u.cost_usd, u.estimated);
+}
+function receiptCard(r) {
+  const box = el("article", "receipt");
+  const top = el("div", "top");
+  const title = el("span", "rt", r.title); title.dir = "auto";
+  top.append(title, el("span", "chip " + r.outcome, t("o_" + r.outcome) || r.outcome));
+  const meta = el("div", "meta");
+  meta.append(el("span", null, r.at.slice(11) || r.at), el("span", null, t("m_" + r.mode) || r.mode));
+  if (r.turns) meta.append(el("span", null, t("turns_n")(r.turns)));
+  meta.append(el("span", null, t("secs")(r.seconds || 0)));
+  if (r.usage) { const c = el("span", null, costText(r.usage)); c.dir = "ltr"; meta.append(c); const mn = el("span", null, r.usage.model.split(/[/:]/).pop()); mn.dir = "ltr"; mn.title = r.usage.model; meta.append(mn); }
+  box.append(top, meta);
+  if (r.detail) { const w = el("div", "why2", r.detail); w.dir = "auto"; box.append(w); }
+  return box;
+}
+function renderReceipts() {
+  const day = today(), mine = receipts.filter(r => r.at.startsWith(day));
+  $("receiptList").replaceChildren(...mine.map(receiptCard));
+  $("receiptEmpty").style.display = mine.length ? "none" : "";
+  renderHistory();
+}
+function renderHistory() {
+  const q = $("histSearch").value.trim().toLowerCase();
+  const list = receipts.filter(r => !q || r.title.toLowerCase().includes(q) || (r.detail || "").toLowerCase().includes(q));
+  $("histList").replaceChildren(...list.map(r => {
+    const row = el("div", "hrow");
+    const tt = el("span", "rt", r.title); tt.dir = "auto"; tt.title = r.title;
+    const when = el("span", "when", r.at); when.dir = "ltr";
+    const cost = el("span", "cost", r.usage && r.usage.cost_usd != null ? usd(r.usage.cost_usd) : ""); cost.dir = "ltr";
+    row.append(el("span", "chip " + r.outcome, t("o_" + r.outcome) || r.outcome), tt, cost, when);
+    return row;
+  }));
+  $("histEmpty").style.display = list.length ? "none" : "";
+}
+$("histSearch").addEventListener("input", renderHistory);
+$("histClear").onclick = () => {
+  // Two clicks within 4 s: a slip never clears the history.
+  if (Date.now() - clearArmed > 4000) { clearArmed = Date.now(); $("histClear").textContent = t("clear_sure"); setTimeout(() => { if (Date.now() - clearArmed >= 4000) $("histClear").textContent = t("clear"); }, 4100); return; }
+  clearArmed = 0; $("histClear").textContent = t("clear"); post({ t: "clear_history" });
+};
+
+// ---- Budget
+function renderBudget() {
+  const b = budget; if (!b) return;
+  state.showAed = b.aed;
+  const sp = $("spend"); sp.hidden = false;
+  sp.textContent = money(b.today_usd, b.estimated);
+  const pct = b.cap_usd > 0 ? b.today_usd / b.cap_usd * 100 : 0;
+  sp.classList.toggle("near", b.cap_usd > 0 && pct >= 80 && pct < 100);
+  sp.classList.toggle("over", b.cap_usd > 0 && pct >= 100);
+  const ring = $("ring");
+  ring.style.setProperty("--p", Math.min(100, pct).toFixed(1));
+  ring.style.setProperty("--ring", pct >= 100 ? "var(--danger)" : pct >= 80 ? "var(--warn)" : "var(--accent)");
+  $("ringPct").textContent = b.cap_usd > 0 ? Math.round(pct) + "%" : "–";
+  ring.setAttribute("aria-label", b.cap_usd > 0 ? `${Math.round(pct)}% ` + t("cap_of")(b.cap_usd) : t("no_cap"));
+  $("budToday").textContent = (b.estimated ? "≈ " : "") + usd(b.today_usd);
+  $("budAed").textContent = b.aed ? aed(b.today_usd) : "";
+  $("budCap").textContent = (b.cap_usd > 0 ? t("cap_of")(b.cap_usd) : t("no_cap")) + " · " + t("tasks_today")(b.tasks);
+  $("budNote").textContent = [b.estimated ? t("est_note") : "", b.unpriced_tokens ? t("unpriced")(b.unpriced_tokens) : ""].filter(Boolean).join(" ");
+  $("budModels").replaceChildren(...(b.by_model.length ? b.by_model.map(([m, v]) => {
+    const d = el("div"); const n = el("span", "mn", m); n.title = m; d.append(n, el("span", "mc", money(v, false))); return d;
+  }) : [el("div", "sub2", t("no_spend"))]));
+  const top = Math.max(b.cap_usd || 0, ...b.week.map(w => w[1]), 0.01), day = today();
+  $("budWeek").replaceChildren(...b.week.map(([date, v]) => {
+    const col = el("div", "b" + (date === day ? " today" : "") + (b.cap_usd > 0 && v > b.cap_usd ? " over" : ""));
+    const bar = el("i"); bar.style.height = Math.max(2, v / top * 64) + "px"; bar.title = date + " · " + usd(v);
+    col.append(bar, el("span", null, date.slice(8))); return col;
+  }));
+}
+$("capSave").onclick = () => {
+  const v = Math.max(0, Math.min(1000, parseFloat($("capIn").value) || 0));
+  saveFromState({ daily_cap_usd: v, show_aed: $("aedOn").checked });
+};
+$("aedOn").onchange = () => saveFromState({ show_aed: $("aedOn").checked });
+
+// ---- Skills: the instant commands (instant.py), in both languages
+const SKILLS = [
+  { en: "scroll down / up, scroll down 3", ar: "انزل، اطلع، نزّل ٣", keys: "Wheel", en_does: "Scrolls where the pointer is.", ar_does: "يمرّر حيث المؤشر." },
+  { en: "page down / page up", ar: "صفحة تحت، صفحة فوق", keys: "PgDn", en_does: "One screen at a time.", ar_does: "شاشة كاملة في كل مرة." },
+  { en: "next tab / previous tab", ar: "التبويب التالي، السابق", keys: "Ctrl+Tab", en_does: "Switches the app's tabs.", ar_does: "ينتقل بين تبويبات التطبيق." },
+  { en: "go back / go forward", ar: "ارجع، قدّام", keys: "Alt+←", en_does: "In a browser.", ar_does: "في المتصفح." },
+  { en: "reload", ar: "حدّث الصفحة", keys: "F5", en_does: "In a browser.", ar_does: "في المتصفح." },
+  { en: "new tab", ar: "تبويب جديد", keys: "Ctrl+T", en_does: "In a browser.", ar_does: "في المتصفح." },
+  { en: "find on page", ar: "ابحث في الصفحة", keys: "Ctrl+F", en_does: "In a browser.", ar_does: "في المتصفح." },
+  { en: "zoom in / zoom out", ar: "كبّر، صغّر", keys: "Ctrl +", en_does: "Changes the zoom.", ar_does: "يغيّر التكبير." },
+  { en: "undo", ar: "تراجع", keys: "Ctrl+Z", en_does: "Undoes the last change.", ar_does: "يتراجع عن آخر تغيير." },
+  { en: "click, double-click, right-click", ar: "انقر، نقر مزدوج", keys: "Mouse", en_does: "Where the pointer is now.", ar_does: "حيث المؤشر الآن." },
+  { en: "open notepad", ar: "افتح notepad", keys: "Run", en_does: "Starts an app by its name.", ar_does: "يشغّل تطبيقاً باسمه." },
+  { en: "again, once more", ar: "مرة ثانية", keys: "↺", en_does: "Repeats the last instant command (15 s).", ar_does: "يكرر آخر أمر فوري (١٥ ث)." },
+];
+function renderSkills() {
+  $("skillList").replaceChildren(...SKILLS.map(k => {
+    const row = el("div", "skill");
+    const say = el("span", "say", "“" + k[lang] + "”"); say.dir = "auto";
+    const kb = el("kbd", null, k.keys); kb.dir = "ltr";
+    row.append(say, kb, el("span", "does", k[lang + "_does"]));
+    return row;
+  }));
+}
+$("instantOn").onchange = () => saveFromState({ instant: $("instantOn").checked });
 
 // ---- Input
 function grow() { const a = $("text"); a.style.height = "auto"; a.style.height = Math.min(a.scrollHeight, 140) + "px"; }

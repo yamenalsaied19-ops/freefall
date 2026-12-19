@@ -699,10 +699,15 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(t) => self.report(Activity::Task {
-                state: t.state.clone(),
-                title: t.title.clone(),
-            }),
+            BrainEvent::TaskUpdated(t) => {
+                self.report(Activity::Task {
+                    state: t.state.clone(),
+                    title: t.title.clone(),
+                });
+                if let Some(u) = &t.usage {
+                    self.report(Activity::Spent(u.clone()));
+                }
+            }
             BrainEvent::TaskProgress(p) => self.report(Activity::Turn {
                 turn: p.turn,
                 max_turns: p.max_turns,

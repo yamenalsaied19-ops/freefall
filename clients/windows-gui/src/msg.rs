@@ -67,7 +67,17 @@ pub enum FromUi {
         voice_local: Option<bool>,
         #[serde(default)]
         island_idle: Option<crate::island_model::IdleMode>,
+        #[serde(default)]
+        daily_cap_usd: Option<f64>,
+        #[serde(default)]
+        show_aed: Option<bool>,
+        #[serde(default)]
+        instant: Option<bool>,
     },
+    /// Forget every receipt (History › Clear).
+    ClearHistory,
+    /// Open the log folder in Explorer (About › Diagnostics).
+    OpenLogs,
     /// Remove the stored key of `provider`.
     ForgetKey { provider: String },
     /// Hide the window to the tray.
@@ -124,6 +134,9 @@ pub enum ToUi {
         talk_keys: Vec<String>,
         voice_local: bool,
         island_idle: crate::island_model::IdleMode,
+        daily_cap_usd: f64,
+        show_aed: bool,
+        instant: bool,
         /// What push to talk uses now: "gemini" or "local".
         voice: String,
     },
@@ -240,6 +253,21 @@ pub enum ToUi {
     Engine {
         ok: bool,
         text: String,
+    },
+    /// Today's spend against the cap (ledger.rs).
+    Budget(crate::ledger::Budget),
+    /// A task just ended: its receipt (newest first in History).
+    Receipt(crate::ledger::Receipt),
+    /// Every kept receipt, newest first.
+    History {
+        receipts: Vec<crate::ledger::Receipt>,
+    },
+    /// About › Diagnostics.
+    About {
+        version: String,
+        build_id: String,
+        engine: String,
+        log: String,
     },
     Done {
         ok: bool,

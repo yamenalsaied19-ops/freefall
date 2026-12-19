@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import os
 import struct
 import sys
 import time
@@ -15,7 +16,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import __version__, build_id, draw, instant
+from .. import __version__, build_id, draw, instant, spend
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -318,6 +319,10 @@ class Session:
         # Tasks whose last run ended on a question to the user (public #1164):
         # MCP reports them as needing input, not completed.
         self.asked = set()
+        # Each planned task's model use (spend.py), and the price list.
+        self.usage: dict[str, spend.Meter] = {}
+        self.prices: dict[str, tuple[float, float]] = {}
+        self._prices_job = None
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
@@ -534,8 +539,22 @@ class Session:
             engine_source=build_id.engine_source(),
         )
         await self.emit("computer.label.updated", label=self.status)
+        if self._prices_job is None:
+            self._prices_job = asyncio.create_task(self._load_prices())
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
+
+    async def _load_prices(self):
+        """The model price list for spend estimates, off the event loop."""
+        data_dir = getattr(self.cfg, "data_dir", "") or None
+        self.prices = await asyncio.to_thread(spend.load_prices, data_dir)
+
+    async def _metered(self, task_id, model, coro):
+        """Run a task's job with its spend meter (spend.py) in context."""
+        meter = spend.Meter(model=model or "")
+        self.usage[task_id] = meter
+        spend.CURRENT.set(meter)
+        return await coro
 
     async def warm_provider(self):
         """Get the configured planner ready while the user is still speaking:
@@ -946,7 +965,7 @@ class Session:
     def describe(self, t):
         if t is None:
             raise ValueError("unknown task")
-        return dict(
+        d = dict(
             task_id=t.id,
             title=t.title,
             state="stopped" if t.id in self.stopped else t.status,
@@ -955,6 +974,14 @@ class Session:
             # memory keeps only these, never a task the model added.
             origin="user" if t.id in self.user_tasks else "model",
         )
+        # Finished: what the task spent (tokens, dollars), for the Budget.
+        if (d["state"] in ("done", "stopped")) and (u := self._usage(t.id)) is not None:
+            d["usage"] = u
+        return d
+
+    def _usage(self, task_id):
+        meter = self.usage.get(task_id)
+        return meter.summary(self.prices) if meter is not None else None
 
     def describe_mcp(self, t):
         """`describe` plus `outcome`, for MCP clients only (the app's
@@ -1146,7 +1173,9 @@ class Session:
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
-        if routine is None and key is None and provider is None:
+        # FREEFALL_INSTANT=off (the app's Skills switch): every task goes to the model.
+        instant_on = os.environ.get("FREEFALL_INSTANT", "on") != "off"
+        if routine is None and key is None and provider is None and instant_on:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
@@ -1178,7 +1207,7 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
+        self.job = asyncio.create_task(self._metered(t.id, provider or self.cfg.provider, self.plan(b, t, routine)))
         return self.describe(t)
 
     def note_frames_held(self, reason):

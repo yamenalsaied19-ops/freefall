@@ -96,6 +96,7 @@ fn handle_ipc(body: &str, controller: &Controller, send: &dyn Fn(Ev)) {
         Effect::Hide => send(Ev::Hide),
         Effect::Show => send(Ev::Show),
         Effect::Prefs(p) => send(Ev::Prefs(p)),
+        Effect::OpenLogs => open_logs(),
         Effect::None => {}
     }
 }
@@ -368,6 +369,35 @@ fn webview2_runtime_installed() -> bool {
     found.is_ok() && !version.is_null()
 }
 
+/// About › Diagnostics: show the log folder in File Explorer.
+fn open_logs() {
+    let Some(dir) = freefall_windows::diag::current_file().and_then(|f| f.parent().map(std::path::Path::to_path_buf))
+    else {
+        return freefall_windows::diag::line("about", "no log folder to open");
+    };
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (verb, path) = (wide("explore"), wide(&dir.display().to_string()));
+    // SAFETY: NUL-terminated strings that outlive the call; our own folder.
+    let r = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(path.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (r.0 as isize) <= 32 {
+        freefall_windows::diag::line(
+            "about",
+            &format!("could not open the log folder (code {})", r.0 as isize),
+        );
+    }
+}
+
 /// Start an app by program name, as the Run dialog would (App Paths, PATH):
 /// ShellExecute "open" with no arguments. The name is checked by the
 /// controller to be a program name, never a path or a command line.
@@ -429,8 +459,15 @@ pub fn run() -> ! {
         // The drawer: hidden at launch (the tray and the island open it),
         // except on first run.
         .with_visible(false)
+        // See-through so Mica shows behind the page; the page paints its
+        // own background unless it is told the glass is on.
+        .with_transparent(crate::backdrop::allowed())
         .build(&event_loop)
         .unwrap_or_else(|e| fail(&format!("Freefall cannot open its window: {e}")));
+    let mut drawer_theme = crate::backdrop::theme();
+    let drawer_glass =
+        crate::backdrop::allowed() && crate::backdrop::apply(hwnd(&window), crate::backdrop::Kind::Mica, drawer_theme);
+    diag::line("drawer", &format!("Mica {}", if drawer_glass { "on" } else { "off" }));
 
     let to_ui = {
         let send = send.clone();
@@ -573,6 +610,9 @@ pub fn run() -> ! {
     let webview = {
         WebViewBuilder::new_with_web_context(&mut web_context)
             .with_html(INDEX_HTML)
+            .with_transparent(crate::backdrop::allowed())
+            .with_initialization_script(crate::fonts::init_script())
+            .with_initialization_script(crate::backdrop::look_init(drawer_theme, drawer_glass))
             .with_ipc_handler(make_ipc())
             .build(&window)
             .unwrap_or_else(|e| {
@@ -946,6 +986,17 @@ pub fn run() -> ! {
             },
             Event::UserEvent(Ev::IslandIn(input)) => {
                 let action = island.as_mut().and_then(|i| i.input(input, &pill_state.slot));
+                // Light, dark or high contrast changed: the island has redrawn;
+                // the drawer and the bar follow.
+                if let Some(t) = island.as_ref().map(|i| i.theme()).filter(|t| *t != drawer_theme) {
+                    drawer_theme = t;
+                    let glass = crate::backdrop::allowed()
+                        && crate::backdrop::apply(hwnd(&window), crate::backdrop::Kind::Mica, t);
+                    let _ = webview.evaluate_script(&crate::backdrop::look_script(t, glass));
+                    if let Some(b) = bar.as_mut() {
+                        b.set_theme(t);
+                    }
+                }
                 match action {
                     Some(Action::Answer(id, text)) => {
                         let body = serde_json::json!({"t": "answer", "id": id, "text": text}).to_string();
