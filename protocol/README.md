@@ -61,6 +61,20 @@ on one side and not here fails the tests.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
+## Progress events and confirmation categories
+
+A client that shows progress lists `progress` in `session.create`
+capabilities; only then does the brain send `task.progress` (turn N of the
+limit), `task.checklist` (the planner's living checklist, model text: show it
+as text only), `task.verified` (verified / unverified / unchecked) and
+`model.active`. An older client never gets them.
+
+`confirm.request.category` says why the brain asks: `unknown_focus`, `send`
+or `risk` (absent: treat as risk). A client may let the user pre-approve the
+first two; it never pre-approves `risk`. Clients that report `ax_focus` in
+`client.state` turn most `unknown_focus` questions into decisions the gate can
+make itself.
+
 ## Saved routines
 
 A client that owns local routines advertises `routines` in `session.create`.
