@@ -113,6 +113,7 @@ fn client_payloads_fit_the_spec() {
             }],
             escalate_to: Some("openrouter:anthropic/claude-sonnet-5.5".into()),
             vision_read: true,
+            budget_usd: Some(0.42),
         },
     );
     let platforms: Vec<&str> = s["$defs"]["SessionCreate"]["properties"]["platform"]["enum"]

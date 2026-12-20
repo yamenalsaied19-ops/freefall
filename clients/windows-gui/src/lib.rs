@@ -8,6 +8,7 @@
 //! call Windows and are compiled on Windows.
 
 pub mod aim;
+pub mod brand;
 pub mod bridge;
 pub mod build;
 pub mod controller;
@@ -38,6 +39,8 @@ pub mod voice;
 pub mod app;
 #[cfg(windows)]
 pub mod backdrop;
+#[cfg(windows)]
+pub mod guide_win;
 #[cfg(windows)]
 pub mod island_uia;
 #[cfg(windows)]

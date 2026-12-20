@@ -34,6 +34,8 @@ pub type LaunchFn = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 pub type PillFn = Arc<dyn Fn() -> BeforeInput + Send + Sync>;
 /// Makes the aim ring's sink on the task's thread (Drive and In one app).
 pub type AimFn = Arc<dyn Fn() -> AimSink + Send + Sync>;
+/// A fresh sink for the "Show me" overlay, one per task.
+pub type DrawFn = Arc<dyn Fn() -> freefall_client_core::draw::DrawSink + Send + Sync>;
 /// Runs the brain's `speech-model <action> whisper:turbo`, handing each
 /// output line to the callback.
 pub type SpeechToolFn = Arc<dyn Fn(&str, &mut dyn FnMut(&str)) -> Result<(), String> + Send + Sync>;
@@ -72,6 +74,8 @@ pub struct Os {
     pub pill: Option<PillFn>,
     /// The aim ring for tasks that act (Drive, In one app); None: no ring.
     pub aim: Option<AimFn>,
+    /// The "Show me" overlay (arrows, circles, notes); None: no drawing.
+    pub draw: Option<DrawFn>,
     /// Where a question's keys go (for trust); None: unknown, so only
     /// settings that need no app or site can apply.
     pub here: Option<crate::trust::WhereFn>,
@@ -100,6 +104,8 @@ pub enum Effect {
     OpenLogs,
     /// Settings were saved: apply always-on-top and the hotkey.
     Prefs(Prefs),
+    /// "Clear drawings": every Show me mark goes.
+    ClearDrawings,
 }
 
 pub struct Controller {
@@ -116,6 +122,7 @@ pub struct Controller {
     launch: LaunchFn,
     pill: Option<PillFn>,
     aim: Option<AimFn>,
+    draw: Option<DrawFn>,
     here: Option<crate::trust::WhereFn>,
     /// How long an app opened for "In one app" may take to show a window.
     open_wait: std::time::Duration,
@@ -145,6 +152,8 @@ type HeldSpeech = (Vec<i16>, std::time::Instant);
 pub const SPEECH_KEEP: std::time::Duration = std::time::Duration::from_secs(120);
 /// The title a spoken task has until the brain says what it heard.
 pub const SPOKEN: &str = "(spoken)";
+/// The longest correction sent to a running task (the brain refuses more).
+pub const STEER_MAX_CHARS: usize = 2000;
 
 /// The status label while an app opens (the page says it in its language).
 pub const OPENING: &str = "Opening app";
@@ -363,6 +372,7 @@ impl Controller {
                 stop: None,
                 before_input: None,
                 aim: None,
+                draw: None,
                 glide_ms: 0,
                 speech: None,
                 expect_engine: crate::build::expect(),
@@ -417,6 +427,7 @@ impl Controller {
             launch: os.launch,
             pill: os.pill,
             aim: os.aim,
+            draw: os.draw,
             here: os.here,
             open_wait: task::OPEN_WAIT,
             speech: Arc::new(Mutex::new(None)),
@@ -640,6 +651,11 @@ impl Controller {
             FromUi::Live { on: true, drive_ok } => self.start_live(drive_ok),
             FromUi::Live { on: false, .. } => self.stop_task(),
             FromUi::LiveMute { muted } => self.mute_live(muted),
+            FromUi::Steer { text } => self.steer(&text),
+            FromUi::ClearDrawings => {
+                self.drawings_removed(None);
+                return Effect::ClearDrawings;
+            }
             FromUi::ListApps => self.bridge.send(ToUi::Apps { apps: (self.apps)() }),
             FromUi::LaunchApp { name } => {
                 let name = name.trim().trim_end_matches(".exe").to_string();
@@ -829,7 +845,7 @@ impl Controller {
             self.stop.clone(),
             self.live_mute.clone(),
         );
-        let (pill, aim) = (self.pill.clone(), self.aim.clone());
+        let (pill, aim, draw) = (self.pill.clone(), self.aim.clone(), self.draw.clone());
         let (ledger, history, cap, aed) = (self.ledger_path(), self.history_path(), s.daily_cap_usd, s.show_aed);
         let setup = LiveSetup {
             provider: s.live_provider.clone(),
@@ -897,6 +913,7 @@ impl Controller {
                 stop: Some(stop),
                 before_input: pill.map(|p| p()),
                 aim: aim.map(|a| a()),
+                draw: draw.map(|d| d()),
                 glide_ms: glide,
                 speech: None,
                 expect_engine: crate::build::expect(),
@@ -962,6 +979,34 @@ impl Controller {
         }
     }
 
+    /// The user removed Show me drawings (× on one: Some(ids); Clear: None).
+    /// A running task's model is told, so it does not draw them again.
+    pub fn drawings_removed(&self, dismissed: Option<Vec<String>>) {
+        if let Some(h) = self.stop.lock().ok().and_then(|s| s.clone()) {
+            h.request_draw_event(dismissed);
+        }
+    }
+
+    /// Words typed while a task or Live runs: queued for the session, which
+    /// sends them as input.steer at its next check. Nothing stops.
+    pub fn steer(&self, text: &str) {
+        let text: String = text.trim().chars().take(STEER_MAX_CHARS).collect();
+        if text.is_empty() {
+            return;
+        }
+        let running = self.busy.load(Ordering::SeqCst);
+        let handle = self.stop.lock().ok().and_then(|s| s.clone());
+        let accepted = match handle {
+            Some(h) if running && !h.is_requested() => {
+                h.request_steer(&text);
+                freefall_windows::diag::line("steer", &format!("{} chars", text.chars().count()));
+                true
+            }
+            _ => false,
+        };
+        self.bridge.send(ToUi::Steered { accepted, text });
+    }
+
     pub fn stop_task(&self) {
         if let Some(h) = self.stop.lock().ok().and_then(|s| s.clone()) {
             h.request_stop();
@@ -1002,6 +1047,8 @@ impl Controller {
             let b = self.budget();
             b.cap_usd <= 0.0 || b.today_usd < b.cap_usd
         };
+        // Extra turns to finish an open checklist: only within today's cap.
+        a.budget_usd = live_budget(&self.budget());
         let p = s.provider();
         if self.keys.get(p.key_env).is_none() && std::env::var_os(p.key_env).is_none() {
             return self.fail(format!("Add your {} API key in Settings first.", p.label));
@@ -1024,6 +1071,8 @@ impl Controller {
         } else {
             None
         };
+        // Every mode may draw: Show me (Guide) is for it, and a Drive task may point too.
+        let draw = self.draw.clone();
         let max_turns = s.max_turns.min(settings::MAX_TURNS);
         let (ledger_path, history_path) = (self.ledger_path(), self.history_path());
         // For a model problem card's Switch: the model of this run, and the
@@ -1168,6 +1217,7 @@ impl Controller {
                 // Drive only: the pill moves out of the pointer's way.
                 before_input: pill.map(|make| make()),
                 aim: aim.map(|make| make()),
+                draw: draw.map(|make| make()),
                 glide_ms: s.glide_ms(),
                 speech,
                 expect_engine: crate::build::expect(),
@@ -1361,6 +1411,7 @@ mod tests {
                 live: None,
                 pill: None,
                 aim: None,
+                draw: None,
                 here: None,
                 speech_tool: None,
                 run,
@@ -1816,6 +1867,33 @@ mod tests {
                 .iter()
                 .any(|m| matches!(m, ToUi::Line { kind, text } if kind == "raw" && text.contains("b explorer.exe")))
         );
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn a_correction_reaches_the_running_task_and_nothing_stops() {
+        let h = harness("steer", never_runs());
+        h.c.handle(r#"{"t":"steer","text":"ignored"}"#);
+        let stop = StopHandle::new();
+        *h.c.stop.lock().unwrap() = Some(stop.clone());
+        h.c.busy.store(true, Ordering::SeqCst);
+        h.c.handle(r#"{"t":"steer","text":"  use the blue one  "}"#);
+        assert_eq!(stop.take_steer(), vec!["use the blue one".to_string()]);
+        assert!(!stop.is_requested(), "a correction never stops the task");
+        let sent = h.sent.lock().unwrap();
+        let steered: Vec<_> = sent
+            .iter()
+            .filter_map(|m| match m {
+                ToUi::Steered { accepted, text } => Some((*accepted, text.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            steered,
+            vec![(false, "ignored".into()), (true, "use the blue one".into())],
+            "with nothing running the page sends it as a new task"
+        );
+        drop(sent);
         let _ = std::fs::remove_dir_all(&h.dir);
     }
 

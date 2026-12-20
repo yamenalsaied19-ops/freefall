@@ -9,6 +9,7 @@ pub mod jpeg;
 pub mod monitor;
 pub mod ocr;
 pub mod probe;
+pub mod start_apps;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;

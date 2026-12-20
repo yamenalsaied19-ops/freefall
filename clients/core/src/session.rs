@@ -55,6 +55,8 @@ pub struct ClientConfig {
     pub escalate_to: Option<String>,
     /// wait_answer may ask the model to read a reply (`vision_read`).
     pub vision_read: bool,
+    /// What is left of today's cap (`budget_usd`); None: no cap.
+    pub budget_usd: Option<f64>,
     /// A Live session: capabilities `live` and `voice.out` (live.rs).
     pub live: bool,
 }
@@ -72,6 +74,7 @@ impl ClientConfig {
             recent: Vec::new(),
             escalate_to: None,
             vision_read: false,
+            budget_usd: None,
             live: false,
         }
     }
@@ -201,6 +204,8 @@ pub struct Client<T: Transport> {
     before_input: Option<BeforeInput>,
     /// The app's aim ring, and the step whose aim is showing.
     aim: Option<AimSink>,
+    /// "Show me": the app's overlay for draw lines (capability `draw`).
+    draw: Option<crate::draw::DrawSink>,
     /// Plays the Live agent's voice (media kind 3) and drops it on barge-in.
     voice: Option<crate::live::VoiceSink>,
     /// live.state off: why Live ended (live.rs ends its loop on it).
@@ -254,6 +259,7 @@ impl<T: Transport> Client<T> {
             activity: None,
             before_input: None,
             aim: None,
+            draw: None,
             audio_seq: 0,
             voice: None,
             live_end: None,
@@ -304,6 +310,12 @@ impl<T: Transport> Client<T> {
     /// Where live activity goes; without a sink nothing is reported.
     pub fn set_activity(&mut self, sink: ActivitySink) {
         self.activity = Some(sink);
+    }
+
+    /// The overlay that shows the brain's draw lines (arrows, circles,
+    /// notes). With it the session says it draws (capability `draw`).
+    pub fn set_draw(&mut self, sink: crate::draw::DrawSink) {
+        self.draw = Some(sink);
     }
 
     /// Who is told where Drive input will point before it goes out.
@@ -442,6 +454,9 @@ impl<T: Transport> Client<T> {
         if self.cfg.live {
             capabilities.extend(LIVE_CAPABILITIES.iter().map(|c| c.to_string()));
         }
+        if self.draw.is_some() {
+            capabilities.push("draw".to_string()); // never draw.visible: the overlay is not captured
+        }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -477,6 +492,7 @@ impl<T: Transport> Client<T> {
                 .collect(),
             escalate_to: self.cfg.escalate_to.clone(),
             vision_read: self.cfg.vision_read,
+            budget_usd: self.cfg.budget_usd.map(|b| b.max(0.0)),
         };
         let mut expected = None;
         if let Some(token) = &self.cfg.owner_token {
@@ -966,9 +982,50 @@ impl<T: Transport> Client<T> {
         }
     }
 
+    /// A draw line: shown on the overlay, never input (any mode, Guide too).
+    fn run_draw(&mut self, c: &WireCommand) -> Result<Value, String> {
+        if self.draw.is_none() {
+            return Err("bad_command: this client does not draw".into());
+        }
+        let mapping = match c.frame_seq.or(c.seq) {
+            Some(seq) => self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m),
+            None => None,
+        }
+        .or_else(|| self.frames.back().map(|(_, m)| *m))
+        .ok_or("no_frame_mapping")?;
+        let element = c.element.as_ref().and_then(|r| {
+            let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table)?;
+            let el = table.iter().find(|e| e.n == Some(r.n))?;
+            let m = self.frames.back()?.1;
+            let (sx, sy) = (m.region[2] / f64::from(m.frame[0]), m.region[3] / f64::from(m.frame[1]));
+            Some([
+                m.region[0] + el.x as f64 * sx,
+                m.region[1] + el.y as f64 * sy,
+                el.w as f64 * sx,
+                el.h as f64 * sy,
+            ])
+        });
+        let cmd = crate::draw::parse(&c.line, &mapping, element).map_err(|e| {
+            if e.starts_with("no_element") {
+                e
+            } else {
+                format!("bad_command: {e}")
+            }
+        })?;
+        if let Some(sink) = self.draw.as_mut() {
+            sink(cmd);
+        }
+        self.log
+            .push(format!("draw {}", c.line.split_whitespace().next().unwrap_or_default()));
+        Ok(json!({ "via": "overlay" }))
+    }
+
     fn run(&mut self, c: &WireCommand) -> Result<Value, String> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
+        }
+        if crate::draw::is_draw_line(&c.line) {
+            return self.run_draw(c);
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
@@ -1127,6 +1184,29 @@ impl<T: Transport> Client<T> {
     pub fn poll_user(&mut self) -> Result<Decision, String> {
         if self.app_stop()? {
             return Ok(Decision::KillAll);
+        }
+        // Drawings the user dismissed (×) or cleared: the model is told.
+        for ev in self.stop.take_draw_events() {
+            let (kind, ids) = match ev {
+                None => (crate::protocol::brain::DrawKind::Cleared, None),
+                Some(ids) => (
+                    crate::protocol::brain::DrawKind::Dismissed,
+                    Some(ids).filter(|i| !i.is_empty()),
+                ),
+            };
+            self.send(
+                ev::DRAW_EVENT,
+                &crate::protocol::brain::DrawEvent {
+                    kind,
+                    ids,
+                    by: Some(crate::protocol::brain::DrawBy::User),
+                },
+            )?;
+        }
+        // Words while the run goes on: a correction, or typing into Live.
+        for text in self.stop.take_steer() {
+            self.log.push(format!("steer {} chars", text.chars().count()));
+            self.send(ev::INPUT_STEER, &InputSteer { text })?;
         }
         // The waiting card's Keep waiting or Cancel (never a re-send).
         if let Some(keep) = self.stop.take_wait() {

@@ -23,7 +23,7 @@ pub fn webview_data_dir(local_app_data: Option<OsString>) -> PathBuf {
 pub fn webview_failure(runtime_installed: bool, error: &str, data_dir: &std::path::Path) -> String {
     if runtime_installed {
         format!(
-            "Freefall could not open its window.\n\nReason: {error}\n\nBrowser data folder: {}",
+            "Qudra could not open its window.\n\nReason: {error}\n\nBrowser data folder: {}",
             data_dir.display()
         )
     } else {
@@ -37,7 +37,7 @@ pub fn webview_failure(runtime_installed: bool, error: &str, data_dir: &std::pat
 /// The message when the browser data folder cannot be created.
 pub fn data_dir_failure(error: &str, data_dir: &std::path::Path) -> String {
     format!(
-        "Freefall could not create its browser data folder:\n{}\n\nReason: {error}",
+        "Qudra could not create its browser data folder:\n{}\n\nReason: {error}",
         data_dir.display()
     )
 }

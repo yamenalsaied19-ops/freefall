@@ -66,7 +66,7 @@ pub fn parse(body: &str) -> Option<FromIsland> {
 /// "In one app" needs the app picker in the chat window).
 pub fn run_body(text: &str, mode: &str, drive_ok: bool) -> Option<String> {
     let mode = match mode {
-        "plan" | "drive" => mode,
+        "plan" | "show" | "drive" => mode,
         _ => return None,
     };
     Some(

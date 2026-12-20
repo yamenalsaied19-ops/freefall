@@ -274,6 +274,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
         stop: None,
         before_input: None,
         aim: None,
+        draw: None,
         glide_ms: 0,
         speech: None,
         expect_engine: None,

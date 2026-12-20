@@ -25,7 +25,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from .. import answers, evidence, stability
-from .. import checklist
+from .. import checklist, ocr_quality, self_prompt
 from ..commands import (
     BRAIN_ONLY_VERBS,
     GUIDE_VERBS,
@@ -86,6 +86,28 @@ SLOW_MODEL_S = 20.0
 # A done refused as a mere promise (evidence.py): this many times, then the
 # run ends as "couldn't finish" instead of spending every turn on it.
 MAX_PROMISES = 2
+# done while the checklist still has open steps: refused this many times,
+# then reported as not finished (never as done).
+MAX_OPEN_DONE = 2
+# Turns run out with open checklist steps: add EXTRA_TURNS (and time), at most
+# MAX_EXTENSIONS times, only while the task's spend is under the app's budget.
+EXTRA_TURNS = 8
+EXTRA_SECONDS = 240.0
+MAX_EXTENSIONS = 2
+# Extend only while the task has spent less than this share of the budget
+# left: the extra turns themselves cost money too.
+EXTEND_BELOW = 0.8
+
+
+def open_steps_feedback(steps: list[str]) -> str:
+    listed = "; ".join(steps[:6])
+    return (
+        f"You wrote done, but your checklist still has unfinished steps: {listed}. "
+        "Do them now. If a step is already finished, send the checklist again with it marked [x] together with "
+        "done; if a step turned out to be unneeded, send the checklist without it."
+    )
+
+
 PROMISE_FEEDBACK = (
     "You wrote done, but you only said you would do it: nothing was written and nothing on screen changed. "
     "A promise is not done. If the user asked you to write something (an ad, a reply, a summary) and named no "
@@ -203,6 +225,9 @@ class BrainConfig:
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
+    # What is left of the user's daily cap (session.create budget_usd): the
+    # ceiling for extra turns. None: no cap (extra turns are still bounded).
+    budget_usd: float | None = None
     dry_run: bool = True
     verify_done: bool = True
     done_threshold: float = 0.5  # step_done below this: keep going, or report unverified
@@ -537,6 +562,13 @@ class Brain:
         # wait_answer (answers.py): "keep" or "cancel" from the app, the
         # reply read (text, source), or how the wait ended without one.
         self.wait_control: asyncio.Queue[str] = asyncio.Queue()
+        self.steered: list[str] = []  # the user's corrections during this run
+        self._answer_before: Frame | None = None
+        self.ocr_problem: str | None = None  # "language_missing": Windows has no OCR for the reply's language
+        self._open_done_refused = 0
+        self._extensions = 0
+        # What this task has spent so far in USD (None: not known); the session sets it.
+        self.spent: Callable[[], float | None] = lambda: None
         self._answer: tuple[str, str] | None = None
         self._wait_end: str | None = None
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
@@ -719,6 +751,8 @@ class Brain:
             return True
         if not self.cfg.guide and not self._releasing and (self._refused_turn or self._type_too_long(cmd)):
             return True  # a type line too long for this backend, and the rest of its turn
+        if not self.cfg.guide and not self._releasing and self._self_prompt(cmd):
+            return True  # the planner's own words typed into an app
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
 
     def _lets_go(self, cmd: Command) -> bool:
@@ -735,6 +769,11 @@ class Brain:
         if cmd.verb != "type" or limit is None:
             return None
         return type_refusal(len(cmd.args.get("text", "")), limit)
+
+    def _self_prompt(self, cmd: Command) -> str | None:
+        if cmd.verb not in ("type", "el_type"):
+            return None
+        return self_prompt.why(cmd.args.get("text", ""), getattr(self, "task", "") or "")
 
     def _not_run(self, cmd: Command) -> None:
         """A line that did not run (refused, skipped, denied or failed) was
@@ -754,6 +793,13 @@ class Brain:
                 self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
             else:
                 self._refused_turn = True
+                if (why := self._self_prompt(cmd)) is not None:
+                    self.confirmed.append("type [redacted] (refused: the planner's own words)")
+                    self.feedback.append(self_prompt.FEEDBACK.format(why=why))
+                    self.print(f"  REFUSED type: {why}")
+                    self._log("self_prompt_refused", reason=why)
+                    self._finish_timing(timing)
+                    return
                 if (why := self._type_too_long(cmd)) is not None:
                     n = len(cmd.args.get("text", ""))
                     self.confirmed.append(f"type ({n} characters) (refused: too long for one type line)")
@@ -2435,6 +2481,7 @@ class Brain:
         """Wait for another app's reply to finish, then read it (answers.py).
         The question was already sent; nothing here sends it again."""
         self._sent_in_run = True
+        self._answer_before = self.ring.newest()  # the screen as the question went: OCR crops to what changed
         while not self.wait_control.empty():  # a stale keep or cancel from before
             self.wait_control.get_nowait()
         period = self.cfg.answer_wait_s
@@ -2498,6 +2545,11 @@ class Brain:
             self._wait_end = f"{app}'s answer could not be read" + (
                 "" if self.cfg.vision_read else " (screen reading by the model is off or over today's cap)"
             )
+            if self.ocr_problem == "language_missing":
+                self._wait_end += (
+                    ". Windows has no Arabic text reader: add Arabic in Settings › Time & language › Language "
+                    "(with its optical character recognition) to read Arabic replies"
+                )
 
     async def _read_answer(self) -> tuple[str | None, str | None]:
         """UI Automation, then Windows OCR, then (when allowed) the model."""
@@ -2507,9 +2559,26 @@ class Brain:
         frame = self.ring.newest()
         if frame is None:
             return None, None
-        text = answers.clean(await self._ocr(frame.jpeg, self.cfg.language or ""))
-        if text:
-            return text, "ocr"
+        # OCR reads only the reply: the part that changed since the question
+        # went (never the taskbar, tabs or notifications around it).
+        box = None
+        before = self._answer_before
+        if before is not None and before.jpeg is not frame.jpeg:
+            try:
+                box = ocr_quality.changed_box(before.jpeg, frame.jpeg)
+            except Exception:
+                box = None
+        lang = ocr_quality.language(self.task, self.cfg.language or "")
+        try:
+            jpeg = ocr_quality.crop(frame.jpeg, box)
+        except Exception:
+            jpeg = frame.jpeg
+        raw = answers.clean(await self._ocr(jpeg, lang))
+        if raw and ocr_quality.usable(raw, expect_arabic=lang == "ar"):
+            return raw, "ocr"
+        if raw:
+            self._log("ocr_rejected", chars=len(raw), lang=lang)
+            self.print("ocr text rejected: garbled or the wrong script")
         if self.cfg.vision_read:
             text = answers.from_vision(await self._vision_read(frame))
             if text:
@@ -2546,6 +2615,47 @@ class Brain:
 
     async def _answer_shown(self, text: str, source: str) -> None:
         """The app shows the reply and keeps it in the receipt."""
+
+    def open_steps(self) -> list[str]:
+        """The checklist's steps not marked done ([ ] and [>])."""
+        return [i["text"] for i in self._checklist_items if i["state"] != "done"]
+
+    def _extend(self, turn: int) -> bool:
+        """Out of turns with the plan unfinished: a few more turns, within the
+        budget. Never in dry-run, never after a stop, at most MAX_EXTENSIONS."""
+        if self.cfg.dry_run or self.killswitch.stopped or self._extensions >= MAX_EXTENSIONS:
+            return False
+        if turn < self.cfg.max_turns or not self.open_steps():
+            return False
+        budget, spent = self.cfg.budget_usd, self.spent()
+        if budget is not None:
+            if budget <= 0:
+                return False
+            # Unknown spend under a cap: one extension at most.
+            if spent is None and self._extensions >= 1:
+                return False
+            if spent is not None and spent >= budget * EXTEND_BELOW:
+                return False
+        self._extensions += 1
+        self.cfg = replace(
+            self.cfg, max_turns=self.cfg.max_turns + EXTRA_TURNS, max_seconds=self.cfg.max_seconds + EXTRA_SECONDS
+        )
+        self.print(f"turns extended to {self.cfg.max_turns}: {len(self.open_steps())} plan steps still open")
+        self._log("extend", turns=self.cfg.max_turns, open=len(self.open_steps()), spent=spent, budget=budget)
+        self.feedback.append(
+            "You have more turns to finish the plan. Continue with the next unfinished step; do not start over."
+        )
+        return True
+
+    def steer(self, text: str) -> None:
+        """A correction the user typed or said while this task runs: the next
+        turn follows it, without starting over. Never a reason to stop."""
+        self.steered.append(text)
+        self.feedback.append(
+            f"The user just said, while you work (their own words, a correction to this task): {text!r}. "
+            "Follow it from where you are now; keep what is already done unless it says otherwise."
+        )
+        self._log("steer", chars=len(text))
 
     def _only_promised(self, summary: str) -> bool:
         """Nothing acted in this run, and all Freefall wrote is a promise
@@ -2625,7 +2735,7 @@ class Brain:
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
-        while turn < self.cfg.max_turns:
+        while turn < self.cfg.max_turns or self._extend(turn):
             if self.killswitch.stopped:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
@@ -2790,6 +2900,18 @@ class Brain:
                     continue
                 result.status, result.summary = "unverified", self._done_summary
                 result.error = "the model only said it would do it, and produced nothing"
+                break
+            if self._done_summary is not None and (open_steps := self.open_steps()):
+                # The plan still has unfinished steps: that is not done.
+                self._open_done_refused += 1
+                self.print(f"done refused: {len(open_steps)} checklist steps still open")
+                self._log("done_check", ok=False, reason="open checklist steps", open=len(open_steps))
+                if self._open_done_refused <= MAX_OPEN_DONE and (turn < self.cfg.max_turns or self._extend(turn)):
+                    self.feedback.append(open_steps_feedback(open_steps))
+                    self._done_summary = None
+                    continue
+                result.status, result.summary = "unverified", self._done_summary
+                result.error = "the plan still had unfinished steps: " + "; ".join(open_steps[:4])
                 break
             if self._done_summary is not None:
                 summary = self._done_summary

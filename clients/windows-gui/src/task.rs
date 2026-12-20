@@ -29,7 +29,7 @@ pub fn seconds_for(max_turns: u32) -> u64 {
     (u64::from(max_turns) * 30).clamp(SECONDS, 900)
 }
 
-/// The window's three modes and what each means for the client.
+/// The window's modes and what each means for the client.
 pub fn client_mode(mode: &str) -> Result<Mode, String> {
     match mode {
         // Plan only: shows what it would do, touches nothing.
@@ -38,6 +38,9 @@ pub fn client_mode(mode: &str) -> Result<Mode, String> {
         "app" => Ok(Mode::Background),
         // Real mouse and keyboard, after the Drive dialog.
         "drive" => Ok(Mode::Drive),
+        // Show me: arrows, circles and notes on screen; the pointer and
+        // keyboard stay the user's (Guide: nothing is ever posted).
+        "show" => Ok(Mode::Guide),
         _ => Err("unknown mode".into()),
     }
 }
@@ -63,7 +66,7 @@ pub fn valid_app_name(app: &str) -> Result<(), String> {
 pub fn args(text: &str, mode: &str, app: &str, max_turns: u32) -> Result<Args, String> {
     let text = text.trim();
     if text.is_empty() {
-        return Err("type what Freefall should do".into());
+        return Err("type what Qudra should do".into());
     }
     let mode = client_mode(mode)?;
     let app = app.trim().trim_end_matches(".exe").trim();

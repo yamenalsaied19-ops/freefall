@@ -16,7 +16,7 @@ pub struct Tidy {
 }
 
 /// Said when the brain died during a task.
-pub const ENGINE_STOPPED: &str = "the engine stopped during the task; Freefall is starting it again";
+pub const ENGINE_STOPPED: &str = "the engine stopped during the task; Qudra is starting it again";
 /// Said when an app did not open in time.
 pub const APP_NOT_STARTED: &str = "did not open";
 
@@ -56,6 +56,7 @@ pub fn tidy(error: &str) -> Tidy {
         None => first.clone(),
     };
     let raw = (error.trim() != short).then(|| error.to_string());
+    let short = crate::brand::rename(&short);
     Tidy { short, code, arg, raw }
 }
 

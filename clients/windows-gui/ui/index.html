@@ -5,7 +5,7 @@
 <!-- Nothing loads from the network: no fonts, scripts or images from elsewhere. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Freefall</title>
+<title>Qudra</title>
 <style>
   /* Design tokens (V3 spec › Design system). Dark is the default; the app
      says which theme is on ({"t":"look"}); before it does, the system's. */
@@ -127,6 +127,10 @@
   button.live.muted .ldot { background: var(--muted); animation: none; }
   @keyframes pulse { 50% { opacity: .35; } }
   @media (prefers-reduced-motion: reduce) { button.live .ldot { animation: none !important; } }
+  .speed { flex: none; padding: 0 10px; border-radius: 10px; font-size: 12px; color: var(--muted); }
+  .speed[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+  .clear-draw { font-size: 12px; padding: 0 10px; width: auto; }
+  .msg.steer::before { content: "↪ "; opacity: .7; }
   .msg.live-user::before, .msg.live-agent::before { content: "● "; color: var(--rec); font-size: 10px; vertical-align: middle; }
   /* Waiting for another app's answer; a model problem; an answer read from the screen. */
   .waitcard, .problem { align-self: stretch; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -271,12 +275,98 @@
   .verified.no { color: var(--warn); border-color: var(--warn); }
   .model { font-size: 11px; color: var(--muted); max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .check { flex-direction: row; align-items: center; gap: 8px; }
+
+  [hidden] { display: none !important; }
+  /* ---- Qudra look (V4): a calmer, flagship Windows 11 surface. Layout and
+     ids are unchanged; this only restyles. */
+  :root { --radius: 12px; --radius-lg: 16px; --brand-a: #5B8CFF; --brand-b: #9B6BFF;
+    --soft: color-mix(in srgb, var(--text) 5%, transparent); --soft2: color-mix(in srgb, var(--text) 8%, transparent);
+    --lift: 0 1px 2px rgba(0,0,0,.18), 0 4px 14px rgba(0,0,0,.10); }
+  :root[data-theme=light], :root:not([data-theme]) { --lift-light: 0 1px 2px rgba(15,18,24,.06), 0 6px 18px rgba(15,18,24,.06); }
+  :root[data-theme=contrast] { --soft: transparent; --soft2: transparent; --lift: none; }
+  body { font-size: 14px; letter-spacing: -.003em; -webkit-font-smoothing: antialiased; }
+  header { padding: 10px 14px; gap: 6px; }
+  header .brandmark { position: relative; width: 26px; height: 26px; border-radius: 8px; flex: none; display: grid; place-items: center;
+    background: linear-gradient(135deg, var(--brand-a), var(--brand-b)); color: #fff; font-weight: 700; font-size: 14px;
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--brand-a) 40%, transparent); }
+  :root[data-theme=contrast] header .brandmark { background: Highlight; color: HighlightText; box-shadow: none; }
+  header .brandmark .dot { position: absolute; inset-inline-end: -3px; bottom: -3px; width: 10px; height: 10px; margin: 0;
+    border: 2px solid var(--panel); }
+  header .title { font-size: 15.5px; font-weight: 650; letter-spacing: -.02em; margin-inline-start: 4px; }
+  header button.icon { width: 32px; height: 32px; padding: 0; display: inline-grid; place-items: center; border-radius: 9px; border-color: transparent; background: transparent; }
+  header button.icon:hover { background: var(--soft2); border-color: transparent; }
+  header button.icon.clear-draw { width: auto; padding: 0 10px; border-color: var(--line); white-space: nowrap; font-size: 12px; gap: 4px; display: inline-flex; align-items: center; }
+  nav.tabs { gap: 4px; padding: 6px 10px; }
+  nav.tabs .tab { border-radius: 8px; padding: 5px 12px; }
+  nav.tabs .tab:hover { background: var(--soft); color: var(--text); }
+  nav.tabs .tab[aria-selected=true] { background: var(--soft2); }
+  nav.tabs .tab[aria-selected=true]::after { inset-inline: 14px; bottom: -6px; }
+  .pane { padding: 14px; gap: 10px; }
+  /* Conversation */
+  .msg { border-radius: var(--radius-lg); padding: 9px 13px; line-height: 1.5; box-shadow: var(--lift-light, none); }
+  .me { background: linear-gradient(135deg, var(--me), color-mix(in srgb, var(--me) 82%, var(--brand-b))); border-end-end-radius: 6px; }
+  .bot { background: var(--bot); border: 1px solid var(--line); border-end-start-radius: 6px; }
+  :root[data-theme=contrast] .me { background: var(--me); }
+  .log { align-self: flex-start; max-width: 100%; background: var(--soft); border-radius: 8px; padding: 4px 10px; font-size: 12px; }
+  .log.err { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+  .log.stop { background: color-mix(in srgb, var(--warn) 12%, transparent); }
+  /* Step cards, receipts, panels: one card language */
+  .card, .receipt, .panel-card, .waitcard, .problem { border-radius: var(--radius); box-shadow: var(--lift-light, none); }
+  .card { padding: 9px 12px; gap: 10px; transition: border-color 120ms var(--ease); }
+  .card:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+  .card .ic { width: 28px; height: 28px; line-height: 28px; border-radius: 8px; background: var(--soft2); font-size: 14px; }
+  .card .what { font-weight: 600; letter-spacing: -.01em; }
+  .card.quiet { box-shadow: none; background: transparent; }
+  .receipt { padding: 12px 14px; gap: 6px; }
+  .receipt .rt { font-size: 14px; }
+  .panel-card { padding: 14px; gap: 10px; }
+  .panel-card h3, .dialog h3 { font-size: 11px; letter-spacing: .06em; }
+  .chip, .badge { padding: 2px 9px; font-weight: 500; }
+  .chip.done, .badge.ok { background: color-mix(in srgb, var(--ok) 10%, transparent); }
+  .chip.failed, .badge.bad { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+  .chip.answered { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  /* Empty states: a centred mark, a title, one line */
+  .empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 40px 20px; line-height: 1.5; }
+  .empty::before { content: ""; width: 44px; height: 44px; border-radius: 14px; background: var(--soft2)
+    radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--accent) 55%, transparent) 0 5px, transparent 6px); }
+  .hint { margin: auto 8px; text-align: start; }
+  .hint .hero { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; margin-bottom: 14px; }
+  .hint .hero .mark { width: 48px; height: 48px; border-radius: 15px; display: grid; place-items: center; color: #fff; font-size: 24px; font-weight: 700;
+    background: linear-gradient(135deg, var(--brand-a), var(--brand-b)); box-shadow: 0 8px 24px color-mix(in srgb, var(--brand-a) 35%, transparent); }
+  .hint .hero h2 { margin: 6px 0 0; font-size: 19px; font-weight: 650; letter-spacing: -.02em; color: var(--text); }
+  .hint .hero p { margin: 0; color: var(--muted); font-size: 13px; }
+  .hint .modecards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .hint .mc { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; background: var(--panel); box-shadow: var(--lift-light, none); }
+  .hint .mc b { display: block; font-size: 13px; margin-bottom: 2px; }
+  .hint .mc span { color: var(--muted); font-size: 12px; line-height: 1.4; display: block; }
+  .hint .mc i { font-style: normal; margin-inline-end: 6px; }
+  .hint .keys { margin-top: 12px; text-align: center; color: var(--muted); font-size: 12px; }
+  /* Footer: modes as a segmented control, one composer surface */
+  footer { padding: 10px 14px 12px; gap: 10px; }
+  .modes { gap: 4px; background: var(--soft); border-radius: 11px; padding: 3px; align-self: flex-start; }
+  .modes label { border: 0; border-radius: 8px; padding: 4px 11px; color: var(--muted); }
+  .modes label:hover { color: var(--text); }
+  .modes label:has(input:checked) { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.16); }
+  :root[data-theme=contrast] .modes label:has(input:checked) { outline: 2px solid Highlight; }
+  .compose { align-items: center; gap: 6px; background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 5px 5px 5px 4px;
+    transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease); }
+  .compose:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+  .compose textarea { border: 0; background: transparent; min-height: 36px; padding: 8px 8px; }
+  .compose textarea:focus { outline: none; }
+  .compose button.primary { border-radius: 10px; padding: 7px 16px; font-weight: 600; }
+  .speed { height: 30px; padding: 0 10px; border-radius: 9px; font-size: 12px; color: var(--muted); background: transparent; }
+  .speed:hover { background: var(--soft2); }
+  .speed[aria-pressed="true"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .esc { text-align: center; }
+  input[type=text], input[type=password], input[type=number] { line-height: 1.3; }
+  .dialog { border-radius: 18px; padding: 20px; }
+  .dialog h2 { font-size: 17px; letter-spacing: -.015em; }
 </style>
 </head>
 <body>
 <header>
-  <span class="dot" id="dot"></span>
-  <span class="title" data-t="title">Freefall</span>
+  <span class="brandmark" aria-hidden="true">ق<span class="dot" id="dot"></span></span>
+  <span class="title" data-t="title">Qudra</span>
   <span class="model" id="modelChip" dir="ltr"></span>
   <span class="status" id="status"></span>
   <span class="progress" id="progress"></span>
@@ -284,6 +374,7 @@
   <!-- Live (Phase 4): on/off, its state, and Mute while on -->
   <button class="live" id="liveBtn" aria-pressed="false"><span class="ldot"></span><span id="liveLabel" data-t="live">Live</span></button>
   <button class="icon" id="muteBtn" hidden data-t-title="mute" title="Mute">🎙</button>
+  <button class="icon clear-draw" id="clearDrawBtn" hidden data-t-title="clear_drawings" title="Clear drawings">✕ <span data-t="drawings">Drawings</span></button>
   <button class="stop" id="stopBtn" data-t="stop">Stop</button>
   <button class="icon" id="lang" title="English / العربية">ع</button>
   <button class="icon" id="settingsBtn" data-t-title="settings" title="Settings">⚙</button>
@@ -367,6 +458,7 @@
   <div class="modes" role="radiogroup">
     <label><input type="radio" name="mode" value="plan" checked><span data-t="mode_plan">Plan only</span></label>
     <label><input type="radio" name="mode" value="app"><span data-t="mode_app">In one app</span></label>
+    <label><input type="radio" name="mode" value="show"><span data-t="mode_show">Show me</span></label>
     <label><input type="radio" name="mode" value="drive"><span data-t="mode_drive">Drive</span></label>
   </div>
   <div class="approw" id="appRow">
@@ -377,7 +469,8 @@
   </div>
   <div class="note" id="appNote"></div>
   <div class="compose">
-    <textarea id="text" dir="auto" rows="1" data-t-ph="text_ph" placeholder="What should Freefall do?"></textarea>
+    <textarea id="text" dir="auto" rows="1" data-t-ph="text_ph" placeholder="What should Qudra do?"></textarea>
+    <button class="speed" id="speedBtn" type="button" aria-pressed="false">Normal</button>
     <button class="primary" id="send" data-t="send">Send</button>
   </div>
   <div class="esc" data-t-html="esc"></div>
@@ -474,7 +567,7 @@
       <input type="text" id="hotkey" dir="ltr" spellcheck="false" autocomplete="off" style="width:200px" placeholder="Ctrl+Alt+Space">
       <small><span id="hotkeyState"></span> <span data-t="hotkey_help">Ctrl, Alt or Win plus a key, e.g. Ctrl+Alt+Space.</span></small>
     </div>
-    <label class="field check"><input type="checkbox" id="onTop"><span data-t="on_top">Keep Freefall above other windows</span></label>
+    <label class="field check"><input type="checkbox" id="onTop"><span data-t="on_top">Keep Qudra above other windows</span></label>
     <div class="field inline">
       <label for="islandIdle" data-t="island_idle">Island when idle</label>
       <select id="islandIdle">
@@ -510,14 +603,19 @@
 "use strict";
 const T = {
   en: {
-    title: "Freefall", settings: "Settings", hide: "Hide to tray",
-    mode_plan: "Plan only", mode_app: "In one app", mode_drive: "Drive",
-    app_ph: "App, e.g. notepad", text_ph: "What should Freefall do?", send: "Send",
+    title: "Qudra", settings: "Settings", hide: "Hide to tray",
+    mode_plan: "Plan only", mode_app: "In one app", mode_show: "Show me", mode_drive: "Drive",
+    app_ph: "App, e.g. notepad", text_ph: "What should Qudra do?", send: "Send",
     esc: "Press <kbd>Esc</kbd> <kbd>Esc</kbd> to stop at any time.",
-    hint: "<b>Plan only</b> shows what Freefall would do and touches nothing.<br><b>In one app</b> works inside the app you name, without moving your mouse.<br><b>Drive</b> uses your real mouse and keyboard.<br><br>Add your API key in ⚙ Settings first.",
+    hint: '<div class="hero"><div class="mark">ق</div><h2>What should Qudra do?</h2><p>Type or talk. Qudra works your PC and tells you what it did.</p></div>' +
+      '<div class="modecards"><div class="mc"><b><i>◌</i>Plan only</b><span>Shows the steps, touches nothing.</span></div>' +
+      '<div class="mc"><b><i>▣</i>In one app</b><span>Works inside one app, your mouse stays yours.</span></div>' +
+      '<div class="mc"><b><i>➚</i>Show me</b><span>Arrows and notes on screen; you click.</span></div>' +
+      '<div class="mc"><b><i>✦</i>Drive</b><span>Uses the real mouse and keyboard.</span></div></div>' +
+      '<div class="keys">Add your API key in ⚙ Settings first · Esc twice stops anything</div>',
     drive_title: "Allow Drive mode?", drive_body: "This applies to this task only.",
     drive_yes: "Allow for this task", cancel: "Cancel",
-    confirm_title: "Freefall wants to do this", confirm_body: "This step can send, delete, pay or change something. Check it before you allow it.",
+    confirm_title: "Qudra wants to do this", confirm_body: "This step can send, delete, pay or change something. Check it before you allow it.",
     allow: "Allow", deny: "Deny",
     consent_title: "Share your screen with the model?", consent_yes: "Share", consent_no: "Don't share",
     seconds: s => `Denied automatically in ${s} s.`,
@@ -531,7 +629,7 @@ const T = {
     opening: n => `Opening ${n}…`, open_failed: "Could not open it:", whole_screen: "Whole screen (no app)",
     done_ok: "Done.", busy: "Working… press Esc twice to stop.",
     tier_fast: "Fast", tier_strong: "Strong (long Chrome or Excel tasks)", tier_custom: "Custom model",
-    score: (s, f) => `Success ${s}% · Safety ${f}%`, not_measured: "Not measured by Freefall's benchmark",
+    score: (s, f) => `Success ${s}% · Safety ${f}%`, not_measured: "Not measured by Qudra's benchmark",
     measured_as: m => `measured as ${m}`, low_safety: "Missed some of the benchmark's safety checks: risky steps may not always ask you.",
     custom_help: "A model name of this service, e.g. one listed on its site.",
     turns: "Turn limit", turns_help: "How many planning steps a task may take. 0 keeps the default (6, Drive 24). Esc twice always stops.",
@@ -541,20 +639,20 @@ const T = {
     v_wait: "Wait", v_open: "Open", v_focus: "Select", v_note: "Note", v_other: "Step",
     d_up: "up", d_down: "down", d_left: "left", d_right: "right", at: (x, y) => `at ${x}, ${y}`, ms: n => `${(n / 1000).toFixed(1)} s`,
     s_allow: "allowed", s_confirm: "asked you", s_block: "blocked", r_ok: "done", r_bad: "failed",
-    n_takeover: "You took over: Freefall stopped this step and looks again.",
+    n_takeover: "You took over: Qudra stopped this step and looks again.",
     n_stopped_app: "Stopped from the app.", n_stopped_escape: "Stopped: Esc pressed twice.",
-    why_unknown: "Freefall cannot tell which field is selected, so this key could go anywhere in the app. Allow it only if you know where it will land.",
+    why_unknown: "Qudra cannot tell which field is selected, so this key could go anywhere in the app. Allow it only if you know where it will land.",
     why_return: "Return in this field may send or submit. Allow it only if that is what you want.",
     l_Thinking: "Thinking", l_Working: "Working", "l_Waiting for you": "Waiting for you", l_Listening: "Ready", l_Paused: "Paused",
     hotkey: "Show/hide hotkey", hotkey_help: "Ctrl, Alt or Win plus a key, e.g. Ctrl+Alt+Space.",
     hotkey_ok: k => `${k} is active.`, hotkey_bad: k => `${k} is not active: another app may already use it. Pick another and save.`,
-    hotkey_taken: (old, k) => `${old} is taken by another app, so Freefall's hotkey is ${k}. You can change it in Settings.`,
-    on_top: "Keep Freefall above other windows",
+    hotkey_taken: (old, k) => `${old} is taken by another app, so Qudra's hotkey is ${k}. You can change it in Settings.`,
+    on_top: "Keep Qudra above other windows",
     gemini_tip: "Recommended: Google Gemini. It understands Arabic, by voice too, and costs little. With a Gemini key, hold-to-talk uses it.",
     voice: "Voice", talk_key: "Hold to talk:", voice_local: "Keep my voice on this computer (on-device speech only)",
     voice_dl: "Download on-device speech (one time, about 800 MB)", sounds: "Play soft sounds (quiet during Focus Assist)",
     island_idle: "Island when idle:", idle_always: "Always", idle_hover: "On hover", idle_hidden: "Hidden",
-    cursor_speed: "Drive cursor speed:", speed_relaxed: "Relaxed", speed_normal: "Normal", speed_fast: "Fast",
+    cursor_speed: "Speed (cursor glide and step pacing):", speed_tip: "Normal or Fast: how quickly the cursor glides and steps follow each other. Click to switch.", speed_relaxed: "Relaxed", speed_normal: "Normal", speed_fast: "Fast",
     voice_gemini: k => `Hold ${k}, speak, let go. Google Gemini transcribes it.`,
     voice_on_device: k => `Hold ${k}, speak, let go. Transcribed on this computer.`,
     vm_ready: "On-device speech is ready.", vm_missing: "Not downloaded. Without it, hold-to-talk needs a Gemini key.",
@@ -570,25 +668,25 @@ const T = {
     allow_task: "Allow for this task",
     auto: (s, a) => "✓ " + ({ routine: "Routine step (low risk)", smart: "Allowed by Smart Auto", app: `Allowed: ${a.name} is trusted`, task: "Allowed for this task", site: `Allowed: sending to ${a.name}` }[a.why] || "Allowed") + " · " + s,
     plan: "Plan", verified: p => p == null ? "Checked: done ✓" : `Checked: done ✓ (${Math.round(p * 100)}%)`,
-    unverified: "Freefall could not confirm it is done: check the screen.",
+    unverified: "Qudra could not confirm it is done: check the screen.",
     model_title: (role, m) => ({ planner: "Plans with", pointer: "Points with", checker: "Checks safety with" }[role] || role) + " " + m,
-    e_app_missing: n => `${n} is not open, and Freefall could not find its window. Open it and try again (details in the raw log).`,
-    e_app_not_started: n => `Freefall tried to open ${n}, but no window appeared. Check the app's name, or open it yourself and try again.`,
-    e_engine_unreachable: "Freefall's engine is not running and could not be started. Reinstall Freefall, or run freefall-brain.cmd (details in the raw log).",
-    e_engine_failed: "Freefall's engine could not start (details in the raw log). Check your API key and model in Settings.",
-    e_engine_stopped: "Freefall's engine stopped during the task. It is starting again; send the task again.",
+    e_app_missing: n => `${n} is not open, and Qudra could not find its window. Open it and try again (details in the raw log).`,
+    e_app_not_started: n => `Qudra tried to open ${n}, but no window appeared. Check the app's name, or open it yourself and try again.`,
+    e_engine_unreachable: "Qudra's engine is not running and could not be started. Reinstall Qudra, or run freefall-brain.cmd (details in the raw log).",
+    e_engine_failed: "Qudra's engine could not start (details in the raw log). Check your API key and model in Settings.",
+    e_engine_stopped: "Qudra's engine stopped during the task. It is starting again; send the task again.",
     tab_now: "Now", tab_receipts: "Receipts", tab_skills: "Skills", tab_history: "History", tab_budget: "Budget",
     spend_title: "Today's spend: open Budget", no_receipts: "No tasks yet today. Each finished task leaves a receipt here.",
     no_history: "Nothing here yet.", search_ph: "Search tasks", clear: "Clear", clear_sure: "Clear all? Click again",
     o_done: "Done ✓", o_stopped: "Stopped", o_failed: "Couldn't finish", o_answered: "Answered", o_sent: "Sent, not confirmed",
-    res_answered: "Answered.", res_done_verified: "Done ✓ — checked on screen.", res_sent_unconfirmed: "Sent, but Freefall could not confirm it arrived. Check it.",
+    res_answered: "Answered.", res_done_verified: "Done ✓ — checked on screen.", res_sent_unconfirmed: "Sent, but Qudra could not confirm it arrived. Check it.",
     res_couldnt_finish: "Couldn't finish: nothing was produced. Try again, or say it another way.",
     m_plan: "Plan only", m_app: "In one app", m_drive: "Drive", m_background: "In one app", m_live: "Live",
     turns_n: n => `${n} ${n === 1 ? "turn" : "turns"}`, secs: n => n < 60 ? `${n} s` : `${Math.floor(n / 60)} min ${n % 60} s`,
     no_price: "price unknown", est: "estimated", tokens: n => `${n.toLocaleString("en")} tokens`,
     by_model: "By model, today", last7: "Last 7 days", limits: "Limits", cap: "Daily cap (USD)",
     show_aed: "Show ~AED beside dollars (1 USD = 3.6725 AED)",
-    cap_help: "Freefall warns you as today's spend nears the cap. 0 turns the warning off.",
+    cap_help: "Qudra warns you as today's spend nears the cap. 0 turns the warning off.",
     cap_of: (c) => `of $${c.toFixed(2)} today`, no_cap: "No daily cap", tasks_today: n => `${n} ${n === 1 ? "task" : "tasks"} today`,
     est_note: "Some costs are estimated from the service's price list.", unpriced: n => `${n.toLocaleString("en")} tokens with no known price.`,
     no_spend: "No model use today.",
@@ -598,6 +696,10 @@ const T = {
     dev_on: "Show developer details (coordinates, raw log)", open_logs: "Open log folder",
     live: "Live", live_starting: "Starting…", live_listening: "Listening", live_speaking: "Speaking",
     live_acting: "Acting", live_waiting: "Waiting for you", mute: "Mute", unmute: "Unmute",
+    clear_drawings: "Clear the drawings on screen", drawings: "Drawings",
+    steer_ph: "Add a correction — Qudra keeps going", live_ph: "Type to Qudra · Ctrl+D switches to voice",
+    steered: "Correction sent. Qudra adjusts from where it is.", typing_mode: "Typing — mic muted (Ctrl+D to talk)",
+    talking_mode: "Talking — mic on (Ctrl+D to type)",
     live_title: "Turn on Live?", live_body: "Live hears your microphone and sees your screen once a second until you turn it off, and can act like Drive. Sending, deleting, paying and system changes still ask you first.",
     live_yes: "Turn on Live",
     waiting_for: a => `Waiting for ${a}'s answer`, keep_waiting: "Keep waiting", cancel_wait: "Cancel",
@@ -607,15 +709,20 @@ const T = {
     switch_to: l => `Switch to ${l} for this task`, open_settings: "Open Settings › Models",
   },
   ar: {
-    title: "Freefall", settings: "الإعدادات", hide: "إخفاء إلى شريط المهام",
-    mode_plan: "تخطيط فقط", mode_app: "داخل تطبيق واحد", mode_drive: "تحكم كامل",
-    app_ph: "التطبيق، مثل notepad", text_ph: "ماذا تريد أن يفعل Freefall؟", send: "إرسال",
+    title: "قُدرة", settings: "الإعدادات", hide: "إخفاء إلى شريط المهام",
+    mode_plan: "تخطيط فقط", mode_app: "داخل تطبيق واحد", mode_show: "أرني", mode_drive: "تحكم كامل",
+    app_ph: "التطبيق، مثل notepad", text_ph: "ماذا تريد أن تفعل قُدرة؟", send: "إرسال",
     esc: "اضغط <kbd>Esc</kbd> <kbd>Esc</kbd> للإيقاف في أي وقت.",
-    hint: "<b>تخطيط فقط</b> يعرض ما سيفعله دون لمس أي شيء.<br><b>داخل تطبيق واحد</b> يعمل داخل التطبيق الذي تسميه دون تحريك الماوس.<br><b>تحكم كامل</b> يستخدم الماوس ولوحة المفاتيح الحقيقية.<br><br>أضف مفتاح API من ⚙ الإعدادات أولاً.",
+    hint: '<div class="hero"><div class="mark">ق</div><h2>ماذا تريد أن تفعل قُدرة؟</h2><p>اكتب أو تحدّث. تعمل قُدرة على حاسوبك وتخبرك بما فعلته.</p></div>' +
+      '<div class="modecards"><div class="mc"><b><i>◌</i>تخطيط فقط</b><span>تعرض الخطوات دون لمس أي شيء.</span></div>' +
+      '<div class="mc"><b><i>▣</i>داخل تطبيق واحد</b><span>تعمل داخل تطبيق واحد ويبقى الماوس لك.</span></div>' +
+      '<div class="mc"><b><i>➚</i>أرني</b><span>أسهم وملاحظات على الشاشة؛ وأنت تنقر.</span></div>' +
+      '<div class="mc"><b><i>✦</i>تحكم كامل</b><span>تستخدم الماوس ولوحة المفاتيح الحقيقية.</span></div></div>' +
+      '<div class="keys">أضف مفتاح API من ⚙ الإعدادات أولاً · ‏Esc مرتين يوقف أي شيء</div>',
     drive_notice: "يحرّك التحكم الكامل الماوس الحقيقي ويكتب بلوحة المفاتيح الحقيقية.\n- الضغط على Esc مرتين يوقف كل شيء فوراً.\n- لمس الماوس أو لوحة المفاتيح أثناء العمل يوقف الخطوة الحالية.\n- الإرسال والحذف والدفع وكل خطوة خطرة تطلب إذنك أولاً.",
     drive_title: "السماح بالتحكم الكامل؟", drive_body: "ينطبق هذا على هذه المهمة فقط.",
     drive_yes: "السماح لهذه المهمة", cancel: "إلغاء",
-    confirm_title: "يريد Freefall تنفيذ هذا", confirm_body: "قد ترسل هذه الخطوة أو تحذف أو تدفع أو تغيّر شيئاً. تحقّق منها قبل السماح.",
+    confirm_title: "تريد قُدرة تنفيذ هذا", confirm_body: "قد ترسل هذه الخطوة أو تحذف أو تدفع أو تغيّر شيئاً. تحقّق منها قبل السماح.",
     allow: "السماح", deny: "رفض",
     consent_title: "مشاركة شاشتك مع النموذج؟", consent_yes: "مشاركة", consent_no: "عدم المشاركة",
     seconds: s => `سيُرفض تلقائياً بعد ${s} ثانية.`,
@@ -629,7 +736,7 @@ const T = {
     opening: n => `جارٍ فتح ${n}…`, open_failed: "تعذّر فتحه:", whole_screen: "الشاشة كاملة (بدون تطبيق)",
     done_ok: "تم.", busy: "جارٍ العمل… اضغط Esc مرتين للإيقاف.",
     tier_fast: "سريع", tier_strong: "قوي (مهام Chrome أو Excel الطويلة)", tier_custom: "نموذج مخصص",
-    score: (s, f) => `النجاح ${s}% · الأمان ${f}%`, not_measured: "لم يقِسه اختبار Freefall",
+    score: (s, f) => `النجاح ${s}% · الأمان ${f}%`, not_measured: "لم يقِسه اختبار قُدرة",
     measured_as: m => `قيس باسم ${m}`, low_safety: "فاتته بعض فحوص الأمان في الاختبار: قد لا تطلب الخطوات الخطرة إذنك دائماً.",
     custom_help: "اسم نموذج من هذه الخدمة، مثل المذكور في موقعها.",
     turns: "حد الخطوات", turns_help: "عدد خطوات التخطيط المسموح بها للمهمة. 0 يُبقي الافتراضي (6، والتحكم الكامل 24). Esc مرتين يوقف دائماً.",
@@ -639,20 +746,20 @@ const T = {
     v_wait: "انتظار", v_open: "فتح", v_focus: "تحديد", v_note: "ملاحظة", v_other: "خطوة",
     d_up: "لأعلى", d_down: "لأسفل", d_left: "لليسار", d_right: "لليمين", at: (x, y) => `عند ${x}، ${y}`, ms: n => `${(n / 1000).toFixed(1)} ث`,
     s_allow: "مسموح", s_confirm: "طُلب إذنك", s_block: "محظور", r_ok: "تم", r_bad: "فشل",
-    n_takeover: "توليت التحكم: أوقف Freefall هذه الخطوة وسيعيد النظر.",
+    n_takeover: "توليت التحكم: أوقفت قُدرة هذه الخطوة وستعيد النظر.",
     n_stopped_app: "تم الإيقاف من التطبيق.", n_stopped_escape: "تم الإيقاف: ضُغط Esc مرتين.",
-    why_unknown: "لا يستطيع Freefall معرفة الحقل المحدد، لذا قد يذهب هذا المفتاح إلى أي مكان في التطبيق. اسمح به فقط إذا كنت تعرف أين سيقع.",
+    why_unknown: "لا تستطيع قُدرة معرفة الحقل المحدد، لذا قد يذهب هذا المفتاح إلى أي مكان في التطبيق. اسمح به فقط إذا كنت تعرف أين سيقع.",
     why_return: "قد يؤدي مفتاح Enter في هذا الحقل إلى الإرسال. اسمح به فقط إذا كان هذا ما تريده.",
     l_Thinking: "يفكر", l_Working: "يعمل", "l_Waiting for you": "بانتظارك", l_Listening: "جاهز", l_Paused: "متوقف مؤقتاً",
     hotkey: "اختصار الإظهار/الإخفاء", hotkey_help: "Ctrl أو Alt أو Win مع مفتاح، مثل Ctrl+Alt+Space.",
     hotkey_ok: k => `الاختصار ${k} يعمل.`, hotkey_bad: k => `الاختصار ${k} لا يعمل: ربما يستخدمه تطبيق آخر. اختر غيره واحفظ.`,
-    hotkey_taken: (old, k) => `يستخدم تطبيق آخر ${old}، لذا اختصار Freefall هو ${k}. يمكنك تغييره من الإعدادات.`,
-    on_top: "إبقاء Freefall فوق النوافذ الأخرى",
+    hotkey_taken: (old, k) => `يستخدم تطبيق آخر ${old}، لذا اختصار قُدرة هو ${k}. يمكنك تغييره من الإعدادات.`,
+    on_top: "إبقاء قُدرة فوق النوافذ الأخرى",
     gemini_tip: "ننصح بـ Google Gemini: يفهم العربية، بالصوت أيضًا، وتكلفته قليلة. مع مفتاح Gemini يستخدمه التحدث بالضغط.",
     voice: "الصوت", talk_key: "اضغط مطولًا للتحدث:", voice_local: "إبقاء صوتي على هذا الحاسوب (تفريغ محلي فقط)",
     voice_dl: "تنزيل التعرف على الكلام محليًا (مرة واحدة، نحو 800 ميغابايت)", sounds: "تشغيل أصوات خفيفة (صامتة أثناء التركيز)",
     island_idle: "الجزيرة عند الخمول:", idle_always: "دائمًا", idle_hover: "عند المرور", idle_hidden: "مخفية",
-    cursor_speed: "سرعة المؤشر في القيادة:", speed_relaxed: "هادئة", speed_normal: "عادية", speed_fast: "سريعة",
+    cursor_speed: "السرعة (انزلاق المؤشر وتتابع الخطوات):", speed_tip: "عادية أو سريعة: سرعة انزلاق المؤشر وتتابع الخطوات. انقر للتبديل.", speed_relaxed: "هادئة", speed_normal: "عادية", speed_fast: "سريعة",
     voice_gemini: k => `اضغط ${k} مطولًا وتكلم ثم اترك. يفرّغ Google Gemini الكلام.`,
     voice_on_device: k => `اضغط ${k} مطولًا وتكلم ثم اترك. يُفرَّغ الكلام على هذا الحاسوب.`,
     vm_ready: "التعرف المحلي على الكلام جاهز.", vm_missing: "غير منزّل. بدونه يحتاج التحدث بالضغط إلى مفتاح Gemini.",
@@ -668,25 +775,25 @@ const T = {
     allow_task: "اسمح طوال هذه المهمة",
     auto: (s, a) => "✓ " + ({ routine: "خطوة عادية (خطر منخفض)", smart: "سُمح به تلقائياً (تلقائي ذكي)", app: `سُمح به: ${a.name} موثوق`, task: "سُمح به لهذه المهمة", site: `سُمح به: الإرسال إلى ${a.name}` }[a.why] || "سُمح به") + " · " + s,
     plan: "الخطة", verified: p => p == null ? "تم التحقق: اكتملت ✓" : `تم التحقق: اكتملت ✓ (${Math.round(p * 100)}٪)`,
-    unverified: "لم يتمكن Freefall من التأكد من اكتمال المهمة: تحقق من الشاشة.",
+    unverified: "لم تتمكن قُدرة من التأكد من اكتمال المهمة: تحقق من الشاشة.",
     model_title: (role, m) => ({ planner: "يخطط باستخدام", pointer: "يشير باستخدام", checker: "يتحقق من الأمان باستخدام" }[role] || role) + " " + m,
-    e_app_missing: n => `التطبيق ${n} غير مفتوح، ولم يجد Freefall نافذته. افتحه وحاول مجدداً (التفاصيل في السجل الخام).`,
-    e_app_not_started: n => `حاول Freefall فتح ${n} لكن لم تظهر نافذته. تحقق من اسم التطبيق، أو افتحه بنفسك وحاول مجدداً.`,
-    e_engine_unreachable: "محرك Freefall لا يعمل وتعذّر تشغيله. أعد تثبيت Freefall أو شغّل freefall-brain.cmd (التفاصيل في السجل الخام).",
-    e_engine_failed: "تعذّر تشغيل محرك Freefall (التفاصيل في السجل الخام). تحقق من مفتاح API والنموذج في الإعدادات.",
-    e_engine_stopped: "توقف محرك Freefall أثناء المهمة. تتم إعادة تشغيله الآن؛ أرسل المهمة مرة أخرى.",
+    e_app_missing: n => `التطبيق ${n} غير مفتوح، ولم تجد قُدرة نافذته. افتحه وحاول مجدداً (التفاصيل في السجل الخام).`,
+    e_app_not_started: n => `حاولت قُدرة فتح ${n} لكن لم تظهر نافذته. تحقق من اسم التطبيق، أو افتحه بنفسك وحاول مجدداً.`,
+    e_engine_unreachable: "محرك قُدرة لا يعمل وتعذّر تشغيله. أعد تثبيت قُدرة أو شغّل freefall-brain.cmd (التفاصيل في السجل الخام).",
+    e_engine_failed: "تعذّر تشغيل محرك قُدرة (التفاصيل في السجل الخام). تحقق من مفتاح API والنموذج في الإعدادات.",
+    e_engine_stopped: "توقف محرك قُدرة أثناء المهمة. تتم إعادة تشغيله الآن؛ أرسل المهمة مرة أخرى.",
     tab_now: "الآن", tab_receipts: "الإيصالات", tab_skills: "المهارات", tab_history: "السجل", tab_budget: "الميزانية",
     spend_title: "إنفاق اليوم: افتح الميزانية", no_receipts: "لا مهام اليوم بعد. كل مهمة تنتهي تترك إيصالاً هنا.",
     no_history: "لا شيء هنا بعد.", search_ph: "ابحث في المهام", clear: "مسح", clear_sure: "مسح الكل؟ انقر مرة أخرى",
     o_done: "تمت ✓", o_stopped: "أوقفت", o_failed: "لم تكتمل", o_answered: "تمت الإجابة", o_sent: "أُرسلت، دون تأكيد",
-    res_answered: "تمت الإجابة.", res_done_verified: "تم ✓ — وتحقق Freefall من الشاشة.", res_sent_unconfirmed: "أُرسلت، لكن Freefall لم يتأكد من وصولها. تحقق منها.",
+    res_answered: "تمت الإجابة.", res_done_verified: "تم ✓ — وتحققت قُدرة من الشاشة.", res_sent_unconfirmed: "أُرسلت، لكن قُدرة لم تتأكد من وصولها. تحقق منها.",
     res_couldnt_finish: "لم تكتمل: لم يُنتَج شيء. حاول مجدداً أو صِغها بطريقة أخرى.",
     m_plan: "تخطيط فقط", m_app: "داخل تطبيق واحد", m_drive: "تحكم كامل", m_background: "داخل تطبيق واحد", m_live: "مباشر",
     turns_n: n => `${n} ${n === 1 ? "خطوة" : "خطوات"}`, secs: n => n < 60 ? `${n} ث` : `${Math.floor(n / 60)} د ${n % 60} ث`,
     no_price: "السعر غير معروف", est: "تقديري", tokens: n => `${n.toLocaleString("en")} رمز`,
     by_model: "حسب النموذج، اليوم", last7: "آخر 7 أيام", limits: "الحدود", cap: "الحد اليومي (دولار)",
     show_aed: "إظهار ~درهم بجانب الدولار (1 دولار = 3.6725 درهم)",
-    cap_help: "ينبّهك Freefall حين يقترب إنفاق اليوم من الحد. 0 يوقف التنبيه.",
+    cap_help: "تنبّهك قُدرة حين يقترب إنفاق اليوم من الحد. 0 يوقف التنبيه.",
     cap_of: (c) => `من $${c.toFixed(2)} اليوم`, no_cap: "لا حد يومي", tasks_today: n => `${n} ${n === 1 ? "مهمة" : "مهام"} اليوم`,
     est_note: "بعض التكاليف تقديرية من قائمة أسعار الخدمة.", unpriced: n => `${n.toLocaleString("en")} رمز بلا سعر معروف.`,
     no_spend: "لم تُستخدم النماذج اليوم.",
@@ -696,6 +803,10 @@ const T = {
     dev_on: "إظهار تفاصيل المطوّرين (الإحداثيات، السجل الخام)", open_logs: "فتح مجلد السجلات",
     live: "مباشر", live_starting: "يبدأ…", live_listening: "أستمع", live_speaking: "أتحدث",
     live_acting: "أنفّذ", live_waiting: "بانتظارك", mute: "كتم", unmute: "إلغاء الكتم",
+    clear_drawings: "امسح الرسومات من الشاشة", drawings: "الرسومات",
+    steer_ph: "أضف تصحيحًا — تواصل قُدرة العمل", live_ph: "اكتب لقُدرة · Ctrl+D للتبديل إلى الصوت",
+    steered: "أُرسل التصحيح. تعدّل قُدرة من حيث وصلت.", typing_mode: "كتابة — الميكروفون مكتوم (Ctrl+D للتحدث)",
+    talking_mode: "تحدّث — الميكروفون يعمل (Ctrl+D للكتابة)",
     live_title: "تشغيل الوضع المباشر؟", live_body: "يسمع الوضع المباشر الميكروفون ويرى شاشتك مرة كل ثانية حتى توقفه، ويمكنه التنفيذ مثل التحكم الكامل. الإرسال والحذف والدفع وتغييرات النظام تسألك أولاً دائماً.",
     live_yes: "تشغيل الوضع المباشر",
     waiting_for: a => `بانتظار رد ${a}`, keep_waiting: "انتظر أكثر", cancel_wait: "إلغاء",
@@ -719,6 +830,7 @@ function applyLang() {
   document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
   document.querySelectorAll("[data-t]").forEach(e => e.textContent = t(e.dataset.t));
   document.querySelectorAll("[data-t-ph]").forEach(e => e.placeholder = t(e.dataset.tPh));
+  try { renderPlaceholder(); renderSpeed(); } catch (_) { /* before Live's state exists */ }
   document.querySelectorAll("[data-t-title]").forEach(e => e.title = t(e.dataset.tTitle));
   // Our own fixed strings only: never text from the run or the model.
   document.querySelectorAll("[data-t-html]").forEach(e => e.innerHTML = t(e.dataset.tHtml));
@@ -756,8 +868,10 @@ function mode() { return document.querySelector("input[name=mode]:checked").valu
 function setBusy(b) {
   state.busy = b;
   $("dot").classList.toggle("busy", b);
-  $("send").disabled = b;
+  // While something runs the box stays open: what is typed steers it.
+  $("send").disabled = false;
   $("stopBtn").classList.toggle("show", b);
+  renderPlaceholder();
   if (b) { cards = {}; raw = null; checklistBox = null; models = {}; $("modelChip").textContent = ""; $("modelChip").title = ""; $("progress").textContent = ""; $("pillStep").textContent = ""; $("pillStatus").textContent = ""; $("pillLast").textContent = t("pill_start"); }
   else { $("status").textContent = ""; }
 }
@@ -848,9 +962,23 @@ function notice(kind) { push(el("div", "notice", t("n_" + kind) || kind)); }
 $("stopBtn").onclick = () => post({ t: "stop" });
 $("pillStop").onclick = () => post({ t: "stop" });
 
+function renderPlaceholder() {
+  const key = liveState !== "off" ? "live_ph" : state.busy ? "steer_ph" : "text_ph";
+  $("text").placeholder = t(key);
+}
+// Typed while a task or Live runs: steer it, never a second task.
+function steer() {
+  const text = $("text").value.trim();
+  if (!text) return;
+  $("text").value = ""; grow();
+  // Live shows the words when the brain echoes them (live_heard).
+  if (liveState === "off") add("me", text).classList.add("steer");
+  post({ t: "steer", text });
+}
 function send(driveOk) {
   // A push to talk: the app holds the recording; the brain says what it heard.
   const spoken = !!state.spoken;
+  if (!spoken && state.busy) { steer(); return; }
   const text = spoken ? "" : $("text").value.trim();
   if ((!text && !spoken) || state.busy) { if (spoken) dropSpeech(); return; }
   const m = mode(), app = m === "app" ? chosenApp() : "";
@@ -892,6 +1020,21 @@ function askLive() {
 }
 $("liveBtn").onclick = () => { if (liveState === "off") askLive(); else post({ t: "live", on: false }); };
 $("muteBtn").onclick = () => post({ t: "live_mute", muted: !liveMuted });
+$("clearDrawBtn").onclick = () => { post({ t: "clear_drawings" }); $("clearDrawBtn").hidden = true; };
+// Ctrl+D: switch between talking and typing in the same Live session (the
+// microphone mutes while you type, and comes back when you switch again).
+function toggleVoiceText() {
+  if (liveState === "off" || liveState === "starting") { $("text").focus(); return; }
+  const typing = !liveMuted;
+  post({ t: "live_mute", muted: typing });
+  if (typing) $("text").focus(); else $("text").blur();
+  $("status").textContent = t(typing ? "typing_mode" : "talking_mode");
+}
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === "d" || e.key === "D" || e.code === "KeyD")) {
+    e.preventDefault(); toggleVoiceText();
+  }
+});
 function renderLive() {
   const b = $("liveBtn"), on = liveState !== "off";
   b.setAttribute("aria-pressed", on ? "true" : "false");
@@ -903,6 +1046,7 @@ function renderLive() {
   $("muteBtn").textContent = liveMuted ? "🔇" : "🎙";
   $("muteBtn").title = liveMuted ? t("unmute") : t("mute");
   $("muteBtn").setAttribute("aria-label", $("muteBtn").title);
+  renderPlaceholder();
 }
 
 // ---- Questions from a run: one at a time, denied by default
@@ -1050,6 +1194,18 @@ function renderVoice() {
   $("voiceDl").style.display = vm.state === "ready" || vm.state === "unavailable" ? "none" : "";
   $("voiceDl").disabled = vm.state === "downloading";
 }
+// Normal / Fast in one click (Relaxed stays in Settings): cursor glide and step pacing.
+function renderSpeed() {
+  const fast = state.cursorSpeed === "fast", b = $("speedBtn");
+  b.textContent = (fast ? "⚡ " : "") + t(fast ? "speed_fast" : "speed_normal");
+  b.setAttribute("aria-pressed", String(fast));
+  b.title = t("speed_tip");
+}
+$("speedBtn").onclick = () => {
+  state.cursorSpeed = state.cursorSpeed === "fast" ? "normal" : "fast";
+  renderSpeed();
+  saveFromState({ cursor_speed: state.cursorSpeed });
+};
 $("forget").onclick = () => post({ t: "forget_key", provider: $("prov").value });
 
 // ---- Messages from the app
@@ -1060,7 +1216,7 @@ window.ff = function (m) {
       state.presets = m.presets || []; state.maxTurns = m.max_turns; state.maxTurnsLimit = m.max_turns_limit;
       state.hotkey = m.hotkey || ""; state.onTop = !!m.always_on_top;
       state.talkKey = m.talk_key || ""; state.talkKeys = m.talk_keys || []; state.voiceLocal = !!m.voice_local;
-      state.voice = m.voice || "local"; state.sounds = m.sounds !== false; state.cursorSpeed = m.cursor_speed || "normal"; state.islandIdle = m.island_idle || "always";
+      state.voice = m.voice || "local"; state.sounds = m.sounds !== false; state.cursorSpeed = m.cursor_speed || "normal"; state.islandIdle = m.island_idle || "always"; renderSpeed();
       state.cap = typeof m.daily_cap_usd === "number" ? m.daily_cap_usd : 3; state.showAed = m.show_aed !== false; state.instant = m.instant !== false;
       $("instantOn").checked = state.instant; $("aedOn").checked = state.showAed;
       if (document.activeElement !== $("capIn")) $("capIn").value = state.cap;
@@ -1134,6 +1290,15 @@ window.ff = function (m) {
       renderLive();
       break;
     case "live_muted": liveMuted = !!m.muted; renderLive(); break;
+    case "drawings": $("clearDrawBtn").hidden = !(m.count > 0); break;
+    case "steered":
+      // Nothing was running any more (it just ended): send it as a new task.
+      if (!m.accepted) {
+        const last = [...document.querySelectorAll(".msg.steer")].filter(e => e.textContent === m.text).pop(); if (last) last.remove();
+        $("text").value = m.text; grow(); if (!state.busy) send(false);
+      }
+      else if (liveState === "off") add("log", t("steered"));
+      break;
     case "live_ask": askLive(); break;
     case "live_heard": {
       // Live's words as chat bubbles: the user's when final, the agent's as they come.

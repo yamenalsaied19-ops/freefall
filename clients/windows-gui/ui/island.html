@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>Freefall Island</title>
+<title>Qudra Island</title>
 <style>
   /* Design tokens (V3 spec › Design system); the app says which theme is
      on ({"t":"look"}), and whether Acrylic is behind the page. */
@@ -150,6 +150,7 @@
       <input id="q" autocomplete="off" spellcheck="false" dir="auto">
       <div class="modes" role="group">
         <button data-mode="plan" data-t="plan"></button>
+        <button data-mode="show" data-t="show"></button>
         <button data-mode="drive" data-t="drive"></button>
       </div>
       <button class="ghost" id="drawer2" data-t-title="drawer">⌄</button>
@@ -169,9 +170,9 @@
 <script>
 const T = {
   en: {
-    idle: k => `Freefall · ${k}`, stop: "Stop", deny: "Deny", allow: "Allow", allow_task: "Allow for this task",
-    ask_title: "Freefall needs your OK", left: s => `Denied in ${s}s`, plan: "Plan", drive: "Drive",
-    placeholder: "What should Freefall do?", bar_hint: "Enter to run · Esc to close · Tab switches Plan / Drive",
+    idle: k => `Qudra · ${k}`, stop: "Stop", deny: "Deny", allow: "Allow", allow_task: "Allow for this task",
+    ask_title: "Qudra needs your OK", left: s => `Denied in ${s}s`, plan: "Plan", show: "Show me", drive: "Drive",
+    placeholder: "What should Qudra do?", steer_ph: "Add a correction — Qudra keeps going", bar_hint: "Enter to run · Esc to close · Tab switches Plan / Drive",
     cancel: "Cancel", drive_yes: "Allow Drive for this task", drawer: "Open the chat window",
     working: "Working", thinking: "Thinking", step: (n, m) => `Step ${n} of ${m}`, listening: "Listening… let go to send",
     heard: s => `“${s}”`, done: "Done", failed: "Couldn't finish", r_answered: "Answered", r_done_verified: "Done ✓ checked", r_sent_unconfirmed: "Sent, not confirmed", esc: "Esc twice stops",
@@ -180,9 +181,9 @@ const T = {
     l: { Thinking: "Thinking", Working: "Working", Paused: "Paused" },
   },
   ar: {
-    idle: k => `Freefall · ${k}`, stop: "إيقاف", deny: "رفض", allow: "سماح", allow_task: "سماح لهذه المهمة",
-    ask_title: "يحتاج Freefall إلى موافقتك", left: s => `يُرفض بعد ${s} ث`, plan: "خطة", drive: "قيادة",
-    placeholder: "ماذا تريد أن يفعل Freefall؟", bar_hint: "Enter للتنفيذ · Esc للإغلاق · Tab للتبديل بين الخطة والقيادة",
+    idle: k => `قُدرة · ${k}`, stop: "إيقاف", deny: "رفض", allow: "سماح", allow_task: "سماح لهذه المهمة",
+    ask_title: "تحتاج قُدرة إلى موافقتك", left: s => `يُرفض بعد ${s} ث`, plan: "خطة", show: "أرني", drive: "قيادة",
+    placeholder: "ماذا تريد أن تفعل قُدرة؟", steer_ph: "أضف تصحيحًا — تواصل قُدرة العمل", bar_hint: "Enter للتنفيذ · Esc للإغلاق · Tab للتبديل بين الخطة والقيادة",
     cancel: "إلغاء", drive_yes: "السماح بالقيادة لهذه المهمة", drawer: "فتح نافذة المحادثة",
     working: "يعمل", thinking: "يفكر", step: (n, m) => `الخطوة ${n} من ${m}`, listening: "أستمع… اترك المفتاح للإرسال",
     heard: s => `«${s}»`, done: "تم", failed: "لم تكتمل", r_answered: "تمت الإجابة", r_done_verified: "تم ✓ وتحققت", r_sent_unconfirmed: "أُرسل، دون تأكيد", esc: "Esc مرتين للإيقاف",
@@ -199,7 +200,7 @@ const t = k => T[lang][k];
 
 const st = { s: "idle", busy: false, hotkey: "Ctrl+Alt+Space", driveNotice: "", step: 0, max: 0, label: "", what: "",
   ask: null, askTimer: null, doneTimer: null, mode: "plan", listening: false };
-try { const m = localStorage.getItem("ff_bar_mode"); if (m === "plan" || m === "drive") st.mode = m; } catch (_) {}
+try { const m = localStorage.getItem("ff_bar_mode"); if (m === "plan" || m === "show" || m === "drive") st.mode = m; } catch (_) {}
 
 function applyLang() {
   document.documentElement.lang = lang;
@@ -260,6 +261,7 @@ function openBar() {
   if (st.ask) return;
   $("driveAsk").classList.remove("show");
   show("bar");
+  $("q").placeholder = t(st.busy ? "steer_ph" : "placeholder");
   $("q").focus(); $("q").select();
 }
 function closeBar() {
@@ -271,7 +273,9 @@ function closeBar() {
 }
 function runBar(driveOk) {
   const text = $("q").value.trim();
-  if (!text || st.busy) return;
+  if (!text) return;
+  // A task runs: what is typed here steers it (it keeps going).
+  if (st.busy) { $("q").value = ""; post({ t: "steer", text }); closeBar(); return; }
   // Drive asks here first, as the chat window does: never without a yes.
   if (st.mode === "drive" && !driveOk) {
     $("driveNotice").textContent = st.driveNotice;
@@ -288,9 +292,15 @@ function runBar(driveOk) {
 $("q").addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); runBar(false); }
   else if (e.key === "Escape") { e.preventDefault(); closeBar(); }
-  else if (e.key === "Tab") { e.preventDefault(); setMode(st.mode === "plan" ? "drive" : "plan"); }
+  else if (e.key === "Tab") { e.preventDefault(); setMode({ plan: "show", show: "drive", drive: "plan" }[st.mode] || "plan"); }
 });
-document.addEventListener("keydown", e => { if (e.key === "Escape" && st.s === "bar") { e.preventDefault(); closeBar(); } });
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && st.s === "bar") { e.preventDefault(); closeBar(); }
+  // Ctrl+D: Live's talk/type switch, here as in the chat window.
+  else if (e.ctrlKey && !e.altKey && (e.key === "d" || e.key === "D") && st.live) {
+    e.preventDefault(); post({ t: "live_mute", muted: !st.liveMuted }); $("q").focus();
+  }
+});
 $("driveYes").onclick = () => runBar(true);
 $("driveNo").onclick = () => { $("driveAsk").classList.remove("show"); $("q").focus(); };
 $("drawer1").onclick = $("drawer2").onclick = () => { if (st.s === "bar") closeBar(); post({ t: "open_drawer" }); };
@@ -341,6 +351,8 @@ window.ff = function (m) {
     }
     case "lang": if (m.lang === "ar" || m.lang === "en") { lang = m.lang; applyLang(); } break;
     case "bar": if (m.on) openBar(); else closeBar(); break;
+    case "live": st.live = m.state !== "off"; st.liveMuted = !!m.muted; break;
+    case "live_muted": st.liveMuted = !!m.muted; break;
     case "busy":
       st.busy = !!m.busy;
       if (st.busy) { clearTimeout(st.doneTimer); st.doneTimer = null; st.what = ""; st.step = 0; st.max = 0; st.label = ""; }

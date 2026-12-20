@@ -40,7 +40,9 @@ def test_the_package_keeps_its_identity():
     pkg = wxs().find(f"{W}Package")
     # The same upgrade code, so a new MSI upgrades the v0.2.0 one in place.
     assert pkg.get("UpgradeCode") == "8CE23E8A-4ACA-422D-93C7-FC73103F1D20"
-    assert pkg.get("Scope") == "perMachine" and pkg.get("Name") == pkg.get("Manufacturer") == "Freefall"
+    assert (
+        pkg.get("Scope") == "perMachine" and pkg.get("Name") == pkg.get("Manufacturer") == "Qudra"
+    )  # the name users see (the install folder keeps Freefall)
     assert pkg.find(f"{W}MajorUpgrade") is not None
 
 
@@ -50,8 +52,8 @@ def test_start_menu_entries_open_the_app_and_the_console():
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
     app, console = comp.findall(f"{W}Shortcut")
-    assert app.get("Name") == "Freefall" and app.get("Target") == "[INSTALLFOLDER]bin\\freefall-gui.exe"
-    assert console.get("Name") == "Freefall (console)" and console.get("Target") == "[INSTALLFOLDER]freefall.cmd"
+    assert app.get("Name") == "Qudra" and app.get("Target") == "[INSTALLFOLDER]bin\\freefall-gui.exe"
+    assert console.get("Name") == "Qudra (console)" and console.get("Target") == "[INSTALLFOLDER]freefall.cmd"
     assert app.get("WorkingDirectory") == console.get("WorkingDirectory") == "INSTALLFOLDER"
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43

@@ -26,6 +26,7 @@ public enum EventType {
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
     public static let drawEvent = "draw.event"
     public static let taskWait = "task.wait"
+    public static let inputSteer = "input.steer"
     public static let ocrResult = "ocr.result"
     // brain -> client
     public static let liveState = "live.state"

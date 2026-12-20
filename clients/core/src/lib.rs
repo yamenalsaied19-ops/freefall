@@ -12,6 +12,7 @@ pub mod build_id;
 pub mod confirm;
 pub mod consent;
 pub mod disclosure;
+pub mod draw;
 pub mod engine;
 pub mod fakes;
 pub mod lines;

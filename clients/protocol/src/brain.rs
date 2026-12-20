@@ -78,6 +78,8 @@ pub struct SessionCreate {
     pub escalate_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vision_read: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -395,6 +397,7 @@ pub enum ClientEvent {
     AnswerInsert(AnswerInsert),
     DrawEvent(DrawEvent),
     TaskWait(crate::TaskWait),
+    InputSteer(crate::InputSteer),
     OcrResult(crate::OcrResult),
 }
 
@@ -435,6 +438,7 @@ impl ClientEvent {
             ev::ANSWER_INSERT => ClientEvent::AnswerInsert(d(kind, data)?),
             ev::DRAW_EVENT => ClientEvent::DrawEvent(d(kind, data)?),
             ev::TASK_WAIT => ClientEvent::TaskWait(d(kind, data)?),
+            ev::INPUT_STEER => ClientEvent::InputSteer(d(kind, data)?),
             ev::OCR_RESULT => ClientEvent::OcrResult(d(kind, data)?),
             other if BRAIN_TO_CLIENT.contains(&other) => return Err(format!("{other} goes brain to client")),
             other => return Err(format!("unknown event {other}")),
@@ -464,6 +468,7 @@ impl ClientEvent {
             ClientEvent::AnswerInsert(_) => ev::ANSWER_INSERT,
             ClientEvent::DrawEvent(_) => ev::DRAW_EVENT,
             ClientEvent::TaskWait(_) => ev::TASK_WAIT,
+            ClientEvent::InputSteer(_) => ev::INPUT_STEER,
             ClientEvent::OcrResult(_) => ev::OCR_RESULT,
         }
     }

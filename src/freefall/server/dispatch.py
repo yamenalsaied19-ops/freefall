@@ -486,6 +486,9 @@ class SessionBrain(Brain):
             jpeg_b64=base64.b64encode(jpeg).decode("ascii"),
             lang=language if language in ("ar", "en") else "",
         )
+        err = getattr(s, "ocr_error", None)
+        if isinstance(err, str) and err.startswith("ocr_language_missing"):
+            self.ocr_problem = "language_missing"
         return text if isinstance(text, str) else None
 
     async def _waiting(self, app, seconds, keeps_left, active):

@@ -442,7 +442,7 @@ mod win {
                     std::thread::sleep(std::time::Duration::from_millis(400));
                     continue;
                 }
-                notice("Freefall can't play Live's voice; its words still show on screen.".into());
+                notice("Qudra can't play Live's voice; its words still show on screen.".into());
                 return;
             }
         })

@@ -289,7 +289,7 @@ impl Timeline {
             }],
             Activity::BrainError { message, .. } => vec![ToUi::Line {
                 kind: "error".into(),
-                text: message.clone(),
+                text: crate::brand::rename(message),
             }],
             // Questions are shown by the window's dialog; task states are not news.
             Activity::Turn { turn, max_turns } => {

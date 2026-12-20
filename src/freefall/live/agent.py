@@ -25,7 +25,7 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
-from .. import draw
+from .. import brand, draw
 from ..audio.utterance import is_stop
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
@@ -316,7 +316,7 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        await self.backend.connect(brand.identity(LIVE_PROMPT), TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -525,6 +525,20 @@ class LiveAgent:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+
+    async def typed(self, text: str) -> None:
+        """Words the user typed while Live is on: the same session hears them
+        as a user turn (voice and text in one conversation). Typing also
+        counts as the user taking the turn: the agent's voice stops."""
+        s = self.s
+        self.heard_stop = False
+        if s.clock.now() < self.playing_until + PLAYBACK_SLACK_S:
+            self.playing_until = NOT_PLAYING
+            self.agent_text = ""
+            await s.emit("live.activity", who="agent", active=False, interrupted=True)
+        self.trace.append({"t": round(s.clock.now(), 3), "typed": text[-200:]})
+        await s.emit("live.transcript", role="user", text=text[-400:], final=True)
+        await self.backend.send_text(text)
 
     async def _barge_in(self) -> None:
         """The user started talking on a full-duplex backend, which sends no

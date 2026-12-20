@@ -171,7 +171,15 @@ pub type BeforeInput = Box<dyn FnMut(&[(f64, f64)])>;
 /// stops exactly as Esc twice does: held keys and buttons let go, queued
 /// steps cancelled, the brain told (`computer.input.nack`, scope escape).
 #[derive(Debug, Clone, Default)]
-pub struct StopHandle(Arc<AtomicBool>, Arc<std::sync::atomic::AtomicU8>);
+pub struct StopHandle(
+    Arc<AtomicBool>,
+    Arc<std::sync::atomic::AtomicU8>,
+    /// Words typed or said while the run goes on (input.steer), in order.
+    Arc<std::sync::Mutex<Vec<String>>>,
+    /// The user dismissed (Some(ids)) or cleared (None) drawings: told to
+    /// the brain as draw.event.
+    Arc<std::sync::Mutex<Vec<Option<Vec<String>>>>>,
+);
 
 /// No answer yet on the waiting card; Keep waiting; Cancel.
 const WAIT_NONE: u8 = 0;
@@ -188,6 +196,31 @@ impl StopHandle {
     pub fn request_wait(&self, keep: bool) {
         self.1
             .store(if keep { WAIT_KEEP } else { WAIT_CANCEL }, Ordering::SeqCst);
+    }
+
+    /// A correction for the running task, or words for Live: the session
+    /// sends it at its next check (`input.steer`), never stopping anything.
+    pub fn request_steer(&self, text: &str) {
+        if let Ok(mut q) = self.2.lock() {
+            q.push(text.to_string());
+        }
+    }
+
+    /// The user removed drawings: `Some(ids)` dismissed (ids may be empty
+    /// for an unnamed one), `None` cleared them all.
+    pub fn request_draw_event(&self, dismissed: Option<Vec<String>>) {
+        if let Ok(mut q) = self.3.lock() {
+            q.push(dismissed);
+        }
+    }
+
+    pub fn take_draw_events(&self) -> Vec<Option<Vec<String>>> {
+        self.3.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+    }
+
+    /// The words waiting to be sent, oldest first.
+    pub fn take_steer(&self) -> Vec<String> {
+        self.2.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
     }
 
     /// The waiting card's answer, once: Some(true) keep, Some(false) cancel.

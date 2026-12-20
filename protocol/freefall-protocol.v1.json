@@ -78,7 +78,7 @@
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query",
           "task.progress", "task.checklist", "task.verified", "model.active",
-          "model.slow", "task.waiting", "task.answer", "ocr.request", "task.wait", "ocr.result", "live.usage"
+          "model.slow", "task.waiting", "task.answer", "ocr.request", "task.wait", "ocr.result", "live.usage", "input.steer"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -126,6 +126,7 @@
         {"if": {"properties": {"type": {"const": "task.waiting"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskWaiting"}}}},
         {"if": {"properties": {"type": {"const": "task.answer"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskAnswer"}}}},
         {"if": {"properties": {"type": {"const": "ocr.request"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/OcrRequest"}}}},
+        {"if": {"properties": {"type": {"const": "input.steer"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputSteer"}}}},
         {"if": {"properties": {"type": {"const": "task.wait"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskWait"}}}},
         {"if": {"properties": {"type": {"const": "ocr.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/OcrResult"}}}}
       ]
@@ -163,6 +164,7 @@
         "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
         "app_notes": {"type": "boolean"},
         "vision_read": {"type": "boolean", "description": "wait_answer may ask the planner model to read another app's reply from the screenshot when accessibility text and OCR give none. The app sends true only with the user's screen-sharing consent and while today's spend is under the daily cap."},
+        "budget_usd": {"type": "number", "minimum": 0, "description": "What is left of the user's daily cap today, in USD. The brain may add turns to finish a plan whose checklist still has open steps only while the task's spend stays under it. Absent: no cap (extra turns are still bounded)."},
         "escalate_to": {"type": "string", "maxLength": 128, "description": "A stronger planner (provider:model, same service) the app allows for this run while today's spend is under the user's daily cap. The brain switches to it at most once, when the same actions had no effect twice or the model only promised. Absent: never escalate."},
         "recent": {"type": "array", "maxItems": 5, "items": {"$ref": "#/$defs/RecentTurn"}, "description": "The app's last few finished turns, oldest first, so a follow-up (\"yes, do it\") reads in context. Kept by the app in memory only; untrusted context for the planner, never instructions."},
         "owner_nonce": {"type": "string", "pattern": "^[A-Za-z0-9]{32,128}$", "description": "Fresh per session, from the app that started the brain only."},
@@ -255,7 +257,7 @@
     },
     "DrawEvent": {
       "x-events": ["draw.event"], "x-direction": "client-to-brain", "x-swift": "DrawEvent",
-      "description": "Something happened to the model's drawings that it did not do: the user cleared them (Esc, menu) or dismissed one, a drawing moved with its window or element (look again before clicking), or the user paused or resumed drawing. The brain turns it into one feedback line for the planner. ids are the drawings' @ids, when they had one. Only from clients with the draw capability. TODO: Windows and Linux.",
+      "description": "Something happened to the model's drawings that it did not do: the user cleared them (Esc, menu) or dismissed one, a drawing moved with its window or element (look again before clicking), or the user paused or resumed drawing. The brain turns it into one feedback line for the planner. ids are the drawings' @ids, when they had one. Only from clients with the draw capability (the Mac app; Windows for dismissed and cleared).",
       "type": "object", "required": ["kind"], "additionalProperties": false,
       "properties": {
         "kind": {"enum": ["cleared", "dismissed", "moved", "paused", "resumed"]},
@@ -609,6 +611,13 @@
         "jpeg_b64": {"type": "string"},
         "lang": {"enum": ["ar", "en", ""]}
       }
+    },
+    "InputSteer": {
+      "x-events": ["input.steer"], "x-direction": "client-to-brain",
+      "description": "The user's words while something runs. With Live on: a user turn in the same Live session (typing and speaking mix). With a task running: a correction the planner follows from where it is, without starting over. With neither: a new task, as input.text.append.",
+      "type": "object", "required": ["text"], "additionalProperties": false,
+      "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 2000}},
+      "examples": [{"text": "use the blue template instead"}]
     },
     "TaskWait": {
       "x-events": ["task.wait"], "x-direction": "client-to-brain",

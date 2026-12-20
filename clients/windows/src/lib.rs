@@ -26,6 +26,7 @@ pub mod diag;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod start_apps;
 pub mod uia;
 pub mod winlist;
 
@@ -100,6 +101,8 @@ pub struct Ui {
     pub before_input: Option<BeforeInput>,
     /// Where the agent is about to act, shortly before it does (the app's aim ring); None in the terminal.
     pub aim: Option<AimSink>,
+    /// "Show me": the overlay for the brain's draw lines; None in the terminal.
+    pub draw: Option<freefall_client_core::draw::DrawSink>,
     /// Drive's gliding cursor in ms (0: off).
     pub glide_ms: u64,
     /// A push to talk to send instead of the text (PCM16, 24 kHz, mono).
@@ -122,6 +125,7 @@ impl Ui {
             stop: None,
             before_input: None,
             aim: None,
+            draw: None,
             glide_ms: 0,
             speech: None,
             expect_engine: None,
@@ -231,6 +235,7 @@ fn real_live(
         stop: ui.stop,
         before_input: ui.before_input,
         aim: ui.aim,
+        draw: ui.draw,
         glide_ms: ui.glide_ms,
         speech: None,
         expect_engine: ui.expect_engine,
@@ -279,6 +284,7 @@ fn real(a: &Args, owner_token: Option<String>, ui: Ui, output: impl FnMut(String
         stop: ui.stop,
         before_input: ui.before_input,
         aim: ui.aim,
+        draw: ui.draw,
         glide_ms: ui.glide_ms,
         speech: ui.speech,
         expect_engine: ui.expect_engine,
@@ -299,6 +305,7 @@ fn real(_: &Args, owner_token: Option<String>, ui: Ui, _: impl FnMut(String)) ->
         stop: ui.stop,
         before_input: ui.before_input,
         aim: ui.aim,
+        draw: ui.draw,
         glide_ms: ui.glide_ms,
         speech: ui.speech,
         expect_engine: ui.expect_engine,
@@ -355,6 +362,7 @@ mod tests {
                     stop: None,
                     before_input: None,
                     aim: None,
+                    draw: None,
                     glide_ms: 0,
                     speech: None,
                     expect_engine: None,

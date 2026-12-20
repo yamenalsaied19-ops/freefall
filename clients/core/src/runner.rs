@@ -44,6 +44,8 @@ pub struct Args {
     pub escalate_to: Option<String>,
     /// wait_answer may ask the model to read a reply (consent, under the cap).
     pub vision_read: bool,
+    /// What is left of today's cap (`budget_usd`); None: no cap.
+    pub budget_usd: Option<f64>,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -58,6 +60,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         recent: Vec::new(),
         escalate_to: None,
         vision_read: false,
+        budget_usd: None,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -195,6 +198,8 @@ pub struct RunHooks {
     pub before_input: Option<BeforeInput>,
     /// The app's aim ring (see `Client::set_aim`); None in the terminal.
     pub aim: Option<AimSink>,
+    /// "Show me": the app's overlay for draw lines; None in the terminal.
+    pub draw: Option<crate::draw::DrawSink>,
     /// Drive's gliding cursor in ms (0: off, the terminal's default).
     pub glide_ms: u64,
     /// A push to talk to send instead of `--text` (PCM16, 24 kHz, mono).
@@ -220,6 +225,7 @@ impl RunHooks {
             stop: None,
             before_input: None,
             aim: None,
+            draw: None,
             glide_ms: 0,
             speech: None,
             expect_engine: None,
@@ -262,6 +268,7 @@ pub fn run_with_output(
     cfg.recent = a.recent.clone();
     cfg.escalate_to = a.escalate_to.clone();
     cfg.vision_read = a.vision_read;
+    cfg.budget_usd = a.budget_usd;
     if hooks.confirmer.is_some() {
         cfg.confirm = ConfirmPolicy::Ask;
     }
@@ -302,6 +309,9 @@ pub fn run_with_output(
     }
     if let Some(sink) = hooks.aim.take() {
         c.set_aim(sink);
+    }
+    if let Some(sink) = hooks.draw.take() {
+        c.set_draw(sink);
     }
     c.set_glide_ms(hooks.glide_ms);
     if let Some(hook) = hooks.before_input.take() {
@@ -420,6 +430,9 @@ pub fn run_live(
     }
     if let Some(sink) = hooks.aim.take() {
         c.set_aim(sink);
+    }
+    if let Some(sink) = hooks.draw.take() {
+        c.set_draw(sink);
     }
     c.set_glide_ms(hooks.glide_ms);
     if let Some(hook) = hooks.before_input.take() {

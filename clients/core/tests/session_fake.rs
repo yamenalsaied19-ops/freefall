@@ -1617,3 +1617,54 @@ fn open_runs_only_plain_names_and_https_addresses() {
         assert!(!open_target_ok(bad), "{bad}");
     }
 }
+
+#[test]
+fn show_me_draws_on_the_overlay_posts_nothing_and_reports_dismissals() {
+    use freefall_client_core::draw::{DrawCmd, Shape};
+    use std::sync::{Arc, Mutex};
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Guide;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    let drawn: Arc<Mutex<Vec<DrawCmd>>> = Arc::default();
+    let sink = drawn.clone();
+    c.set_draw(Box::new(move |d| sink.lock().unwrap().push(d)));
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    assert!(create["capabilities"].as_array().unwrap().contains(&json!("draw")));
+    assert!(
+        !create["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("draw.visible"))
+    );
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "circle 640 360 30 \"Export\" @exp", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c2", "line": "click 640 360", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c3", "line": "clear", "frame_seq": 1, "mode": "guide"},
+        ]),
+    );
+    assert_eq!(r[0]["observed"]["via"], json!("overlay"), "{}", r[0]);
+    assert!(r[1]["error"].as_str().unwrap().contains("guide mode never acts"));
+    assert_eq!(r[2]["ok"], json!(true));
+    let d = drawn.lock().unwrap().clone();
+    assert!(
+        matches!(&d[0], DrawCmd::Show(m) if matches!(m.shape, Shape::Circle { .. }) && m.id.as_deref() == Some("exp"))
+    );
+    assert_eq!(d[1], DrawCmd::Clear);
+    assert!(h.posted.borrow().is_empty(), "Show me never posts input");
+    // The user dismissed it: the brain is told at the next check.
+    c.stop_handle().request_draw_event(Some(vec!["exp".into()]));
+    c.poll_user().unwrap();
+    let ev = brain.try_expect("draw.event").expect("draw.event sent");
+    assert_eq!(ev, json!({"kind": "dismissed", "ids": ["exp"], "by": "user"}));
+}

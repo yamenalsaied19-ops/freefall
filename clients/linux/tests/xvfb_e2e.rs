@@ -227,6 +227,7 @@ fn xvfb_end_to_end() {
             recent: Vec::new(),
             escalate_to: None,
             vision_read: false,
+            budget_usd: None,
         };
         assert!(real.monitor.is_some(), "the XInput2 monitor started");
         let monitor = freefall_linux::require_monitor(Mode::DryRun, real.monitor).unwrap();
@@ -242,6 +243,7 @@ fn xvfb_end_to_end() {
             stop: None,
             before_input: None,
             aim: None,
+            draw: None,
             glide_ms: 0,
             speech: None,
             expect_engine: None,

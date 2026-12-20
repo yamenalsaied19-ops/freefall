@@ -17,7 +17,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import __version__, build_id, draw, evidence, instant, spend
+from .. import __version__, build_id, draw, evidence, instant, pace, spend
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -83,6 +83,7 @@ def memory_hint(text):
 
 
 LIVE_USAGE_EVERY_S = 5.0
+STEER_MAX_CHARS = 2000
 
 
 def live_cost(agent) -> float:
@@ -550,6 +551,8 @@ class Session:
         self.client_recent: list[tuple[str, str]] = []  # (user, assistant) from session.create
         self.results: dict[int, str] = {}  # task id -> evidence outcome of its last run
         self.escalate_to: str | None = None  # a stronger planner the app allows (session.create)
+        self.ocr_error: str | None = None  # the last ocr.result error (e.g. a missing language pack)
+        self.task_budget: float | None = None  # what is left of today's cap (session.create budget_usd)
         self.vision_read = False  # wait_answer may ask the model to read a reply (session.create)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.planning = None  # the Brain of the running task, for draw.event feedback
@@ -650,6 +653,10 @@ class Session:
         self.capabilities = {c for c in data.get("capabilities", []) if isinstance(c, str)}
         self.client_recent = recent_turns(data.get("recent"))
         self.vision_read = data.get("vision_read") is True
+        budget = data.get("budget_usd")
+        self.task_budget = (
+            float(budget) if isinstance(budget, (int, float)) and not isinstance(budget, bool) and budget >= 0 else None
+        )
         esc = data.get("escalate_to")
         self.escalate_to = esc if isinstance(esc, str) and 0 < len(esc) <= 128 and esc.isprintable() else None
         target = data.get("target_app")
@@ -703,6 +710,14 @@ class Session:
         """The model price list for spend estimates, off the event loop."""
         data_dir = getattr(self.cfg, "data_dir", "") or None
         self.prices = await asyncio.to_thread(spend.load_prices, data_dir)
+
+    def task_spent(self, task_id) -> float | None:
+        """What a task has spent so far in USD; None when it cannot be priced."""
+        meter = self.usage.get(task_id)
+        if meter is None:
+            return 0.0
+        usage = meter.summary(getattr(self, "prices", None) or {})
+        return 0.0 if usage is None else usage.get("cost_usd")
 
     async def _metered(self, task_id, model, coro):
         """Run a task's job with its spend meter (spend.py) in context."""
@@ -1015,6 +1030,13 @@ class Session:
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
                     await self.start(d["text"], user=not replay)
+            case "input.steer":
+                # Typed or spoken while something runs: a correction to the
+                # running task (it keeps going), or words for Live.
+                text = d.get("text")
+                if not isinstance(text, str) or not text.strip() or len(text) > STEER_MAX_CHARS:
+                    raise ValueError("invalid steer text")
+                await self.steer(text.strip())
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -1051,6 +1073,8 @@ class Session:
                     self.planning.wait_control.put_nowait(d["action"])
             case "ocr.result":
                 text = d.get("text")
+                err = d.get("error")
+                self.ocr_error = err[:300] if isinstance(err, str) and err else None
                 self.resolve("ocr:" + str(d.get("request_id")), text if isinstance(text, str) else None)
             case "computer.input.nack":
                 await self.stop()
@@ -1243,7 +1267,8 @@ class Session:
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
-                app_response_timeout_s=cfg.app_response_timeout_s,
+                app_response_timeout_s=pace.settle_s(cfg.app_response_timeout_s),
+                budget_usd=self.task_budget,
                 coordinate_space=cfg.coordinate_space,
                 language=cfg.stt_language,
                 guide=guide,
@@ -1343,6 +1368,20 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
+    async def steer(self, text):
+        """The user's words while Live is on (typed into the same Live
+        session) or while a task runs (a correction it follows without
+        starting over). With neither, it is a new task."""
+        if self.live is not None:
+            await self.live.typed(text)
+            return
+        b = self.planning
+        if b is not None and self.job is not None and not self.job.done():
+            b.steer(text)
+            log(f"steer: {len(text)} chars to task {self.current}")
+            return
+        await self.start(text, user=True)
+
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
@@ -1395,6 +1434,7 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
+        b.spent = lambda tid=t.id: self.task_spent(tid)
         self.job = asyncio.create_task(self._metered(t.id, provider or self.cfg.provider, self.plan(b, t, routine)))
         return self.describe(t)
 

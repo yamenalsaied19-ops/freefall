@@ -67,10 +67,11 @@ pub mod ev {
     pub const OCR_REQUEST: &str = "ocr.request";
     // client to brain (Pass C)
     pub const TASK_WAIT: &str = "task.wait";
+    pub const INPUT_STEER: &str = "input.steer";
     pub const OCR_RESULT: &str = "ocr.result";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 21] = [
+pub const CLIENT_TO_BRAIN: [&str; 22] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -92,6 +93,7 @@ pub const CLIENT_TO_BRAIN: [&str; 21] = [
     ev::DRAW_EVENT,
     ev::TASK_WAIT,
     ev::OCR_RESULT,
+    ev::INPUT_STEER,
 ];
 pub const BRAIN_TO_CLIENT: [&str; 24] = [
     ev::SESSION_CREATED,
@@ -241,6 +243,10 @@ pub struct SessionCreate {
     /// wait_answer may ask the model to read a reply (consent, under the cap).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub vision_read: bool,
+    /// What is left of today's cap (USD): the brain may add turns to finish
+    /// an unfinished checklist only within it. None: no cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
 }
 
 /// One earlier turn: what the user asked, and what Freefall answered or how
@@ -543,6 +549,12 @@ pub struct OcrRequest {
     pub request_id: String,
     pub jpeg_b64: String,
     pub lang: String,
+}
+
+/// `input.steer`: words while something runs (a correction, or Live input).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct InputSteer {
+    pub text: String,
 }
 
 /// `task.wait`: keep (one more period) or cancel, from the waiting card.

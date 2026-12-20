@@ -39,6 +39,11 @@ pub enum FromUi {
     },
     /// Live's microphone muted or not (Live stays on).
     LiveMute { muted: bool },
+    /// Remove every Show me drawing from the screen.
+    ClearDrawings,
+    /// Typed while a task or Live runs: a correction the task follows
+    /// without starting over, or words for the same Live session.
+    Steer { text: String },
     /// Throw away the push to talk the app holds (the Drive dialog said no).
     DropSpeech,
     /// Bring the window up (a spoken Drive task needs the Drive dialog).
@@ -307,6 +312,16 @@ pub enum ToUi {
         #[serde(skip_serializing_if = "Option::is_none")]
         notice: Option<String>,
     },
+    /// How many Show me drawings are on screen (the drawer's Clear button).
+    Drawings {
+        count: usize,
+    },
+    /// A Steer reached the running task or Live (accepted), or nothing
+    /// was running (the page then sends it as a new task).
+    Steered {
+        accepted: bool,
+        text: String,
+    },
     /// Live's microphone muted or unmuted.
     LiveMuted {
         muted: bool,
@@ -390,6 +405,13 @@ mod tests {
             }
         );
         assert_eq!(parse(r#"{"t":"stop"}"#).unwrap(), FromUi::Stop);
+        assert_eq!(parse(r#"{"t":"clear_drawings"}"#).unwrap(), FromUi::ClearDrawings);
+        assert_eq!(
+            parse(r#"{"t":"steer","text":"use the blue one"}"#).unwrap(),
+            FromUi::Steer {
+                text: "use the blue one".into()
+            }
+        );
         assert!(parse(r#"{"t":"rm -rf"}"#).is_err());
         assert!(parse("not json").is_err());
     }

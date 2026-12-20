@@ -85,6 +85,7 @@ mod tests {
             stop: None,
             before_input: None,
             aim: None,
+            draw: None,
             glide_ms: 0,
             speech: None,
             expect_engine: None,

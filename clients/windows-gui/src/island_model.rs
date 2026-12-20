@@ -229,7 +229,7 @@ const EN: Words = Words {
     thinking: "Thinking",
     working: "Working",
     esc: "Esc twice stops",
-    ask_title: "Freefall needs your OK",
+    ask_title: "Qudra needs your OK",
     deny: "Deny",
     allow: "Allow once",
     allow_task: "Allow for this task",
@@ -257,7 +257,7 @@ const AR: Words = Words {
     thinking: "يفكر",
     working: "يعمل",
     esc: "Esc مرتين للإيقاف",
-    ask_title: "يحتاج Freefall إلى موافقتك",
+    ask_title: "تحتاج قُدرة إلى موافقتك",
     deny: "رفض",
     allow: "سماح مرة واحدة",
     allow_task: "سماح لهذه المهمة",
@@ -664,7 +664,7 @@ impl Model {
     }
 
     fn idle_scene(&self, small: f32, m: &dyn Measure) -> Scene {
-        let name = format!("Freefall · {}", self.hotkey);
+        let name = format!("{} · {}", crate::brand::name(self.arabic), self.hotkey);
         if self.hover {
             let tw = m.text(&name, small, false, None).0;
             let live_w = m.text(self.words().live, small, false, None).0 + 20.0;
@@ -745,7 +745,7 @@ impl Model {
                         size: 14.0,
                     },
                     Item::Text {
-                        s: "Freefall".into(),
+                        s: crate::brand::name(self.arabic).into(),
                         x: 28.0,
                         y: 4.0,
                         w: 60.0,
@@ -1573,7 +1573,7 @@ mod tests {
         };
         m.on(&ToUi::Step { card }, 0);
         assert_eq!(m.scene(0, 0.0, &Fake).name, "ينقر «\u{2068}إرسال\u{2069}»");
-        assert!(rtl("ينقر «Send»") && !rtl("Freefall · Ctrl+Alt+Space"));
+        assert!(rtl("ينقر «Send»") && !rtl("Qudra · Ctrl+Alt+Space"));
     }
 
     #[test]

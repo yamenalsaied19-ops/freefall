@@ -76,6 +76,14 @@ enum Ev {
     IslandIn(island_win::Input),
     /// Two seconds after launch: is the island really on screen?
     IslandWatch,
+    /// Show me: a drawing from the running task.
+    Draw(freefall_client_core::draw::DrawCmd),
+    /// Show me: the × of this mark was clicked.
+    DrawDismiss(u64),
+    /// Show me: drop faded marks.
+    DrawTick,
+    /// Show me: remove every mark (drawer, tray).
+    DrawClear,
 }
 
 /// Windows' display language is Arabic.
@@ -97,6 +105,7 @@ fn handle_ipc(body: &str, controller: &Controller, send: &dyn Fn(Ev)) {
         Effect::Show => send(Ev::Show),
         Effect::Prefs(p) => send(Ev::Prefs(p)),
         Effect::OpenLogs => open_logs(),
+        Effect::ClearDrawings => send(Ev::DrawClear),
         Effect::None => {}
     }
 }
@@ -344,7 +353,7 @@ fn icon_rgba() -> (Vec<u8>, u32, u32) {
 /// Shown when the app cannot start (no WebView2 runtime, for one).
 fn fail(message: &str) -> ! {
     let text: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
-    let title: Vec<u16> = "Freefall".encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = crate::brand::NAME.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: NUL-terminated strings that outlive the call.
     unsafe {
         let _ = MessageBoxW(
@@ -402,27 +411,9 @@ fn open_logs() {
 /// ShellExecute "open" with no arguments. The name is checked by the
 /// controller to be a program name, never a path or a command line.
 fn launch_app(name: &str) -> Result<(), String> {
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let file: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-    let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: NUL-terminated strings that outlive the call; no arguments.
-    let r = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(verb.as_ptr()),
-            PCWSTR(file.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    // ShellExecute returns a value above 32 on success.
-    if r.0 as isize > 32 {
-        Ok(())
-    } else {
-        Err(format!("Windows could not start {name:?} (code {})", r.0 as isize))
-    }
+    // App Paths and PATH first, then the Start menu's Store apps (Clipchamp,
+    // Photos, WhatsApp). Never an error dialog from Windows.
+    freefall_windows::win::start_apps::open_by_name(name).map(|_| ())
 }
 
 pub fn run() -> ! {
@@ -452,7 +443,7 @@ pub fn run() -> ! {
 
     let (rgba, w, h) = icon_rgba();
     let window = WindowBuilder::new()
-        .with_title("Freefall")
+        .with_title(crate::brand::NAME)
         .with_inner_size(LogicalSize::new(440.0, 680.0))
         .with_min_inner_size(LogicalSize::new(360.0, 460.0))
         .with_window_icon(WindowIcon::from_rgba(rgba.clone(), w, h).ok())
@@ -463,7 +454,7 @@ pub fn run() -> ! {
         // stayed white under Mica on Windows 11 (Gate B). Solid by default.
         .with_transparent(false)
         .build(&event_loop)
-        .unwrap_or_else(|e| fail(&format!("Freefall cannot open its window: {e}")));
+        .unwrap_or_else(|e| fail(&format!("{} cannot open its window: {e}", crate::brand::NAME)));
     let mut drawer_theme = crate::backdrop::theme();
     let drawer_mica = crate::backdrop::drawer_mica();
     crate::backdrop::title_bar(hwnd(&window), drawer_theme);
@@ -577,6 +568,14 @@ pub fn run() -> ! {
             Box::new(move |a: &freefall_client_core::activity::Aiming| send(Ev::Aim(a.clone())))
         })
     };
+    // Show me: the task's thread hands each drawing to this thread's overlay.
+    let draw_hook: crate::controller::DrawFn = {
+        let send = send.clone();
+        Arc::new(move || {
+            let send = send.clone();
+            Box::new(move |c: freefall_client_core::draw::DrawCmd| send(Ev::Draw(c)))
+        })
+    };
     // Where a confirmation's keys go, for the trust settings: the app with
     // the keyboard and, for a browser, the host its own address bar shows.
     let here: crate::trust::WhereFn = Arc::new(|| {
@@ -603,7 +602,7 @@ pub fn run() -> ! {
                 use std::io::BufRead;
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
                 let python = freefall_windows::brain::find_python(&exe)
-                    .ok_or("the brain's Python is not installed with this Freefall")?;
+                    .ok_or("the engine's Python is not installed with this copy of Qudra")?;
                 let mut child = freefall_windows::brain::tool(&python, &["speech-model", action, crate::voice::MODEL])
                     .spawn()
                     .map_err(|e| format!("speech model: {e}"))?;
@@ -622,12 +621,15 @@ pub fn run() -> ! {
             launch,
             pill: Some(pill_hook),
             aim: Some(aim_hook),
+            draw: Some(draw_hook),
             here: Some(here),
         },
     ));
     let prefs = controller.prefs();
     window.set_always_on_top(prefs.always_on_top);
     // The hotkey's state is re-sent to the page whenever it loads.
+    // Show me: the × and Clear drawings tell a running task's model.
+    let control_for_draw = controller.clone();
     let hotkey_status: Arc<Mutex<Option<ToUi>>> = Arc::new(Mutex::new(None));
 
     // WebView2's user data folder in the user's profile, not next to the
@@ -719,8 +721,8 @@ pub fn run() -> ! {
         MenuEvent::set_event_handler(Some(Arc::new(move |e| send(Ev::Menu(e)))));
     }
 
-    let open = MenuItem::new("Open Freefall", true, None);
-    let quit = MenuItem::new("Quit Freefall", true, None);
+    let open = MenuItem::new(format!("Open {}", crate::brand::NAME), true, None);
+    let quit = MenuItem::new(format!("Quit {}", crate::brand::NAME), true, None);
     let (open_id, quit_id) = (open.id().clone(), quit.id().clone());
     let mut tray: Option<TrayIcon> = None;
     let mut focus = FocusKeeper::default();
@@ -734,6 +736,14 @@ pub fn run() -> ! {
     };
     let hotkeys = HotkeyThread::start(prefs.hotkey.clone(), send.clone());
     let mut ring = Ring::new();
+    let started = std::time::Instant::now();
+    let now_ms = move || started.elapsed().as_millis() as u64;
+    let mut guide = {
+        let send = send.clone();
+        crate::guide_win::Guide::new(Box::new(move |key| send(Ev::DrawDismiss(key))))
+    };
+    let clear_drawings = MenuItem::new("Clear drawings", true, None);
+    let clear_id = clear_drawings.id().clone();
     let mut sounds_on = prefs.sounds;
     let mut busy = false;
     let mut recording: Option<crate::mic::Recording> = None;
@@ -778,12 +788,13 @@ pub fn run() -> ! {
             Event::NewEvents(StartCause::Init) => {
                 let menu = Menu::new();
                 let _ = menu.append(&open);
+                let _ = menu.append(&clear_drawings);
                 let _ = menu.append(&PredefinedMenuItem::separator());
                 let _ = menu.append(&quit);
                 let (rgba, w, h) = icon_rgba();
                 tray = TrayImage::from_rgba(rgba, w, h).ok().and_then(|icon| {
                     TrayIconBuilder::new()
-                        .with_tooltip("Freefall (Esc twice stops a task)")
+                        .with_tooltip(format!("{} (Esc twice stops a task)", crate::brand::NAME))
                         .with_icon(icon)
                         .with_menu(Box::new(menu))
                         .with_menu_on_left_click(false)
@@ -1093,7 +1104,7 @@ pub fn run() -> ! {
                                 diag::line("watchdog", &format!("island still not on screen: {why}; opening the chat window"));
                                 let m = ToUi::Line {
                                     kind: "error".into(),
-                                    text: format!("Freefall's island could not appear ({why}). The chat window stays open. Details are in the log."),
+                                    text: format!("Qudra's island could not appear ({why}). The chat window stays open. Details are in the log."),
                                 };
                                 let _ = webview.evaluate_script(&msg::script(&m));
                                 window.set_visible(true);
@@ -1125,8 +1136,46 @@ pub fn run() -> ! {
                     window.set_focus();
                 }
             }
+            Event::UserEvent(Ev::Draw(cmd)) => {
+                if let Some(g) = guide.as_mut() {
+                    g.apply(cmd, now_ms());
+                    bridge.send(ToUi::Drawings { count: g.board.marks.len() });
+                    // Marks without `keep` fade: look again once they are due.
+                    let send = send.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(freefall_client_core::draw::FADE_MS + 100));
+                        send(Ev::DrawTick);
+                    });
+                }
+            }
+            Event::UserEvent(Ev::DrawTick) => {
+                if let Some(g) = guide.as_mut() {
+                    g.tick(now_ms());
+                    bridge.send(ToUi::Drawings { count: g.board.marks.len() });
+                }
+            }
+            Event::UserEvent(Ev::DrawDismiss(key)) => {
+                if let Some(g) = guide.as_mut()
+                    && let Some(id) = g.dismiss(key)
+                {
+                    freefall_windows::diag::line("draw", "a drawing was dismissed");
+                    control_for_draw.drawings_removed(Some(id.into_iter().collect()));
+                    bridge.send(ToUi::Drawings { count: g.board.marks.len() });
+                }
+            }
+            Event::UserEvent(Ev::DrawClear) => {
+                if let Some(g) = guide.as_mut()
+                    && g.has_marks()
+                {
+                    g.apply(freefall_client_core::draw::DrawCmd::Clear, now_ms());
+                    bridge.send(ToUi::Drawings { count: 0 });
+                }
+            }
             Event::UserEvent(Ev::Menu(e)) => {
-                if e.id == open_id {
+                if e.id == clear_id {
+                    control_for_draw.drawings_removed(None);
+                    send(Ev::DrawClear);
+                } else if e.id == open_id {
                     window.set_visible(true);
                     window.set_minimized(false);
                     window.set_focus();

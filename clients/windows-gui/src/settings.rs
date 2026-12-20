@@ -152,6 +152,11 @@ impl CursorSpeed {
             CursorSpeed::Fast => 90,
         }
     }
+
+    /// The brain's step pacing (FREEFALL_PACE): Fast also waits less.
+    pub fn pace(self) -> &'static str {
+        if self == CursorSpeed::Fast { "fast" } else { "normal" }
+    }
 }
 
 impl Settings {
@@ -222,7 +227,13 @@ impl Settings {
     /// What the brain the app starts gets on top of its environment.
     pub fn brain_env(&self, keys: &dyn KeyStore) -> Vec<(String, String)> {
         let p = self.provider();
-        let mut env = vec![("FREEFALL_PROVIDER".to_string(), self.spec())];
+        let mut env = vec![
+            ("FREEFALL_PROVIDER".to_string(), self.spec()),
+            // The models introduce themselves as the product the user sees.
+            ("FREEFALL_BRAND".to_string(), crate::brand::NAME.to_string()),
+            // Normal or Fast: how long each step waits for the screen.
+            ("FREEFALL_PACE".to_string(), self.cursor_speed.pace().to_string()),
+        ];
         if self.max_turns > 0 {
             env.push((
                 "FREEFALL_MAX_TURNS".to_string(),
@@ -426,6 +437,8 @@ mod tests {
             s.brain_env(&keys),
             [
                 ("FREEFALL_PROVIDER".into(), "gemini:gemini-3.1-flash-lite".into()),
+                ("FREEFALL_BRAND".into(), "Qudra".into()),
+                ("FREEFALL_PACE".into(), "normal".into()),
                 ("FREEFALL_DRIVE_MAX_TURNS".into(), "24".into()),
                 ("FREEFALL_MAX_SECONDS".into(), "705".into()),
                 ("FREEFALL_STT".into(), LOCAL_STT.into()),

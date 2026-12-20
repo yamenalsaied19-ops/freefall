@@ -509,7 +509,7 @@ fn create_window() -> Result<HWND, String> {
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
             class,
-            w!("Freefall"),
+            w!("Qudra"),
             WS_POPUP,
             0,
             0,
@@ -1124,9 +1124,9 @@ impl NativeIsland {
                 Item::Mark { x, y, size } => parts.push(Part {
                     id: "mark",
                     name: if ar {
-                        "فتح Freefall".into()
+                        "فتح قُدرة".into()
                     } else {
-                        "Open Freefall".into()
+                        "Open Qudra".into()
                     },
                     button: Some(Btn::Mark),
                     rect: r(*x, *y, *size, *size),

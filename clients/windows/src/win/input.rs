@@ -291,14 +291,20 @@ impl Input for WinInput {
         if !freefall_client_core::session::open_target_ok(target) {
             return Err("bad_command: open takes a program name or an https address".into());
         }
-        let file = HSTRING::from(target.trim());
-        // SAFETY: plain strings; the shell starts the program or browser.
+        let target = target.trim();
+        if !target.starts_with("https://") {
+            // A program name: App Paths and PATH first, then the Start menu
+            // (Store apps such as Clipchamp, Photos, WhatsApp).
+            return super::start_apps::open_by_name(target).map(|_| ());
+        }
+        let file = HSTRING::from(target);
+        // SAFETY: plain strings; the shell sends the address to the browser.
         let r = unsafe { ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOWNORMAL) };
         // ShellExecuteW returns a value above 32 on success.
         if r.0 as isize > 32 {
             Ok(())
         } else {
-            Err(format!("Windows could not open {:?}", target.trim()))
+            Err(format!("Windows could not open {target:?}"))
         }
     }
 
