@@ -128,6 +128,25 @@ class ElementTable:
             out.append(f"{line} @{cx},{cy}")
         return out
 
+    def filled_fields(self, limit: int = 8) -> list[str]:
+        """Text fields, search boxes and drop-downs that already hold a value
+        (a set filter, a typed search), as `#N "Customer" = "Ahmed"`: the
+        planner reads them before it searches again (Gate E: QuickBooks)."""
+        kinds = ("edit", "text", "search", "combo", "field")
+        out = []
+        for n, el in self.elements.items():
+            value = el.get("value")
+            role = element_role(el)
+            if not value or not any(k in role for k in kinds):
+                continue
+            name = element_name(el)
+            if value == name:
+                continue
+            out.append(f"#{n} {quote((name or role)[:60])} = {quote(str(value)[:PROMPT_VALUE_CHARS])}")
+            if len(out) >= limit:
+                break
+        return out
+
     def state_text(self, limit: int = 40) -> str:
         """Names and values for a decision question ("App state ...")."""
         parts = []

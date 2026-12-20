@@ -60,6 +60,28 @@ pub fn best_match<'a>(apps: &'a [StartApp], query: &str) -> Option<&'a StartApp>
     ranked.first().map(|(_, _, a)| *a)
 }
 
+/// The program file a desktop app's Start entry runs (`et`, `QBW32`), from
+/// a parsing name that ends in an .exe path; None for Store app ids.
+pub fn exe_stem(id: &str) -> Option<String> {
+    let file = id.rsplit(['\\', '/']).next()?;
+    let stem = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE"))?;
+    (!stem.is_empty()).then(|| stem.to_string())
+}
+
+/// The names a running app's window may go by, for what the user called
+/// it: the Start entry's name and its program file (best match first).
+pub fn aliases(apps: &[StartApp], query: &str) -> Vec<String> {
+    let Some(app) = best_match(apps, query) else {
+        return Vec::new();
+    };
+    let mut out = vec![app.name.clone()];
+    if let Some(stem) = exe_stem(&app.id) {
+        out.push(stem);
+    }
+    out.retain(|a| !a.eq_ignore_ascii_case(query.trim()));
+    out
+}
+
 /// The shell path that starts `id` (an AppUserModelID or a Start entry's
 /// parsing name). None for anything that is not a plain id: never a path
 /// with arguments or a second command.
@@ -106,6 +128,23 @@ mod tests {
         assert_eq!(id("Photo"), None, "never a guess from a fragment");
         assert_eq!(id("Broken"), None);
         assert_eq!(id(""), None);
+    }
+
+    #[test]
+    fn a_name_people_say_maps_to_the_window_names_it_runs_under() {
+        let apps = vec![
+            StartApp {
+                name: "WPS Spreadsheets".into(),
+                id: "{6D809377-6AF0-444B-8957-A3773F02200E}\\Kingsoft\\WPS Office\\et.exe".into(),
+            },
+            StartApp {
+                name: "Photos".into(),
+                id: "Microsoft.Windows.Photos_8wekyb3d8bbwe!App".into(),
+            },
+        ];
+        assert_eq!(aliases(&apps, "wps spreadsheets"), vec!["et".to_string()]);
+        assert!(aliases(&apps, "photos").is_empty(), "a Store app has no program file");
+        assert_eq!(exe_stem("C:\\x\\QBW32.EXE").as_deref(), Some("QBW32"));
     }
 
     #[test]

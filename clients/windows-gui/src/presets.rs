@@ -149,14 +149,15 @@ pub fn switch_target(
     }
 }
 
-/// The Strong preset of the same service when `model` is its Fast one: the
-/// planner a run may switch to once when it is stuck (session.create
-/// `escalate_to`). None when already strong, custom, or no strong tier.
+/// The Strong preset of the same service for any other model (Fast or a
+/// custom one): the planner the brain starts a complex task on, or switches
+/// to once when stuck (session.create `escalate_to`). None when already
+/// strong or the service has no strong tier (same key only).
 pub fn stronger(provider: &str, model: &str) -> Option<&'static str> {
-    let fast = PRESETS
+    let strong = PRESETS
         .iter()
-        .any(|&(p, tier, m)| p == provider && tier == "fast" && m == model);
-    if !fast {
+        .any(|&(p, tier, m)| p == provider && tier == "strong" && m == model);
+    if strong {
         return None;
     }
     PRESETS
@@ -225,7 +226,11 @@ mod tests {
             "already strong"
         );
         assert_eq!(stronger("gemini", "gemini-3.1-flash-lite"), None, "no strong tier");
-        assert_eq!(stronger("openrouter", "my/custom"), None);
+        assert_eq!(
+            stronger("openrouter", "google/gemini-3.1-flash-lite"),
+            Some("anthropic/claude-sonnet-5.5"),
+            "a custom fast model escalates too (Gate E: flash-lite ran QuickBooks)"
+        );
     }
 
     #[test]

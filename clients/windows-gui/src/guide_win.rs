@@ -303,7 +303,7 @@ impl Guide {
                     if dy >= 0.0 { *y1 + 4.0 * k } else { y1 - h - 4.0 * k },
                 )
             }
-            Shape::Step { x, y, .. } => (x + 18.0 * k, y - h / 2.0),
+            Shape::Step { x, y, .. } | Shape::Point { x, y } => (x + 18.0 * k, y - h / 2.0),
             Shape::Poly { pts, .. } => pts.last().map(|p| (p.0 + 8.0 * k, p.1)).unwrap_or_default(),
         };
         // Kept on the screen.
@@ -336,7 +336,9 @@ impl Guide {
                         add(p.0, p.1, p.0, p.1);
                     }
                 }
-                Shape::Step { x, y, .. } => add(x - 16.0 * k, y - 16.0 * k, x + 16.0 * k, y + 16.0 * k),
+                Shape::Step { x, y, .. } | Shape::Point { x, y } => {
+                    add(x - 16.0 * k, y - 16.0 * k, x + 16.0 * k, y + 16.0 * k)
+                }
                 Shape::Note { .. } => {}
             }
             if let Some(l) = l {
@@ -599,6 +601,29 @@ impl Guide {
                             let (_, th) = Guide::size_of(&t);
                             let o = p(*x - 13.0 * f64::from(k), *y - th / 2.0);
                             base.DrawTextLayout(o, &t, &white, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        }
+                    }
+                    Shape::Point { x, y } => {
+                        // A solid dot inside a soft ring: "here".
+                        let c0 = p(*x, *y);
+                        let ring = D2D1_ELLIPSE {
+                            point: c0,
+                            radiusX: 14.0 * k,
+                            radiusY: 14.0 * k,
+                        };
+                        if let Some(b) = brush(0.22) {
+                            base.FillEllipse(&ring, &b);
+                        }
+                        if let Some(b) = brush(0.9) {
+                            base.DrawEllipse(&ring, &b, 2.0 * k, None);
+                        }
+                        let dot = D2D1_ELLIPSE {
+                            point: c0,
+                            radiusX: 5.0 * k,
+                            radiusY: 5.0 * k,
+                        };
+                        if let Some(b) = brush(1.0) {
+                            base.FillEllipse(&dot, &b);
                         }
                     }
                     Shape::Note { .. } => {}

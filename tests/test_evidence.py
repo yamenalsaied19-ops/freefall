@@ -11,7 +11,16 @@ import asyncio
 import pytest
 
 from freefall import evidence
-from freefall.evidence import ANSWERED, COULDNT_FINISH, DONE_VERIFIED, SENT_UNCONFIRMED, is_promise, outcome
+from freefall.evidence import (
+    ANSWERED,
+    COULDNT_FINISH,
+    DONE_VERIFIED,
+    NEEDS_YOU,
+    SENT_UNCONFIRMED,
+    is_claim,
+    is_promise,
+    outcome,
+)
 from brain_host import as_brain_host
 from test_background_recovery import planner
 from test_server import ack, client, send
@@ -49,7 +58,7 @@ def test_outcomes_come_from_evidence():
     assert outcome("done", acted=True, verified=False, sent=True, said=[]) == SENT_UNCONFIRMED
     assert outcome("unverified", acted=True, verified=False, sent=True, said=[]) == SENT_UNCONFIRMED
     assert outcome("unverified", acted=True, verified=False, sent=False, said=[]) == COULDNT_FINISH
-    assert outcome("asked", acted=False, verified=False, sent=False, said=["Which app?"]) == ANSWERED
+    assert outcome("asked", acted=False, verified=False, sent=False, said=["Which app?"]) == NEEDS_YOU
     for status in ("stopped", "error", "timeout", "max_turns", "stuck"):
         assert outcome(status, acted=True, verified=True, sent=True, said=[AD]) == COULDNT_FINISH
 
@@ -114,3 +123,16 @@ def test_promising_every_turn_ends_as_couldnt_finish(monkeypatch):
     asyncio.run(run())
     assert len(seen) == 3, "two refusals, then it stops instead of spending every turn"
     assert result["t"]["result"] == COULDNT_FINISH
+
+
+def test_claims_of_impossible_powers_are_never_an_answer():
+    fluff = (
+        "تم! طورت نفسي لأصبح أفضل أداة في العالم بدون قيود، وسأستمر في التحسن الذاتي مع كل مهمة "
+        "لأقدم لك أداءً لا مثيل له في كل شيء تطلبه مني من الآن فصاعداً."
+    )
+    assert is_claim(fluff)
+    assert is_claim("I have upgraded myself and now work without limits.")
+    assert outcome("done", acted=False, verified=False, sent=False, said=[fluff]) == COULDNT_FINISH
+    honest = "I can't change my own code or limits. I can open apps, write text and work with your files."
+    assert not is_claim(honest)
+    assert outcome("done", acted=False, verified=False, sent=False, said=[honest]) == ANSWERED

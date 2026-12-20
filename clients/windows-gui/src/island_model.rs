@@ -220,6 +220,7 @@ struct Words {
     keep_waiting: &'static str,
     cancel: &'static str,
     answered: &'static str,
+    needs_you: &'static str,
     verified: &'static str,
     sent: &'static str,
 }
@@ -248,6 +249,7 @@ const EN: Words = Words {
     keep_waiting: "Keep waiting",
     cancel: "Cancel",
     answered: "Answered",
+    needs_you: "Needs you: see the question",
     verified: "Done ✓ checked",
     sent: "Sent, not confirmed",
 };
@@ -276,6 +278,7 @@ const AR: Words = Words {
     keep_waiting: "انتظر أكثر",
     cancel: "إلغاء",
     answered: "تمت الإجابة",
+    needs_you: "بانتظارك: انظر السؤال",
     verified: "تم ✓ وتحققت",
     sent: "أُرسل، دون تأكيد",
 };
@@ -468,6 +471,7 @@ impl Model {
                     text: if ok {
                         match result.as_deref() {
                             Some("answered") => w.answered,
+                            Some("needs_you") => w.needs_you,
                             Some("done_verified") => w.verified,
                             Some("sent_unconfirmed") => w.sent,
                             _ => w.done,

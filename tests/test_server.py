@@ -497,7 +497,7 @@ def test_malformed_media_does_not_end_session():
                 await ws.send(bad)
                 await until(ws, "error", code="bad_event")
             await ws.send(frame(18))
-            await send(ws, "input.text.append", text="continue")
+            await send(ws, "input.text.append", text="continue the report")
             assert (await until(ws, "computer.commands"))["cmds"][0]["seq"] == 18
 
     asyncio.run(run())

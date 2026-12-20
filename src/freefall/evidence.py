@@ -7,8 +7,10 @@ A task ends with one of four outcomes, and only evidence decides which:
 - ``done_verified``: actions ran and the screen check confirmed the result.
 - ``sent_unconfirmed``: a send ran (Return or a Send click in a message box,
   a submit), but the screen check could not confirm it went.
-- ``couldnt_finish``: anything else: stopped, failed, unverified, or the
-  model only promised.
+- ``needs_you``: Qudra asked the user something and waits for the answer
+  (never shown as an answer: Gate E showed a question marked Answered).
+- ``couldnt_finish``: anything else: stopped, failed, unverified, the
+  model only promised, or it claimed powers it does not have.
 
 "I will write the ad now" (سأكتب الإعلان الآن) followed by ``done`` is the
 Gate B bug: a promise is never Done.
@@ -22,7 +24,28 @@ ANSWERED = "answered"
 DONE_VERIFIED = "done_verified"
 SENT_UNCONFIRMED = "sent_unconfirmed"
 COULDNT_FINISH = "couldnt_finish"
-OUTCOMES = (ANSWERED, DONE_VERIFIED, SENT_UNCONFIRMED, COULDNT_FINISH)
+NEEDS_YOU = "needs_you"
+OUTCOMES = (ANSWERED, DONE_VERIFIED, SENT_UNCONFIRMED, COULDNT_FINISH, NEEDS_YOU)
+
+# Claims Qudra cannot make: that it changed, upgraded or freed itself, or
+# has no limits (Gate E: "طور حالك…" got a promise of self-improvement).
+_CLAIM = re.compile(
+    r"(?:i(?:'ve| have| will| am going to|'ll)?\s+(?:now\s+)?(?:upgrad|improv|evolv|updat|rewr|reprogram|modif|unlock|"
+    r"remov)\w*\s+(?:myself|my\s+(?:own\s+)?(?:code|limits|restrictions|abilities|capabilities))|"
+    r"\b(?:no|without|free of)\s+(?:limits|limitations|restrictions)\b|\bunrestricted\b|\bunlimited (?:power|abilit)|"
+    r"self[- ]improv|best (?:tool|agent|assistant) in the world|"
+    r"طور(?:ت)?\s*(?:نفسي|حالي|ذاتي)|سا?طور\s*(?:نفسي|حالي|ذاتي)|تطوير\s*(?:نفسي|ذاتي)|"
+    r"(?:بدون|بلا|دون)\s*(?:قيود|حدود)|غير\s*مقيد|لا\s*(?:قيود|حدود)\s*(?:لي|علي)|افضل\s*اداه\s*في\s*العالم)",
+    re.I,
+)
+
+
+def is_claim(text: str | None) -> bool:
+    """A claim to have changed or freed itself, or to have no limits."""
+    from . import arabic
+
+    return bool(_CLAIM.search(arabic.fold(text or "")))
+
 
 # A promise is short and about the future: "I'll write it now", "Let me do
 # that", "سأكتب الإعلان الآن", "راح اسويه", "حاضر، بكتبه". A long text that
@@ -55,6 +78,8 @@ def is_promise(text: str | None) -> bool:
 def delivered(said: list[str]) -> bool:
     """Freefall wrote something that is not a promise: an answer or the text
     the user asked for. One substantive say line is enough."""
+    if any(is_claim(s) for s in said):
+        return False  # a reply that claims impossible powers is not an answer
     return any(s.strip() and not is_promise(s) for s in said)
 
 
@@ -75,7 +100,7 @@ def outcome(status: str, *, acted: bool, verified: bool, sent: bool, said: list[
     `acted`: an action ran on the real screen (never in Plan only or Guide);
     `verified`: the screen check confirmed the done."""
     if status == "asked":
-        return ANSWERED
+        return NEEDS_YOU
     if status == "done":
         if not acted:
             return ANSWERED if delivered(said) else COULDNT_FINISH

@@ -37,6 +37,11 @@ pub const MAX_TEXT: usize = 600;
 /// A shape in global screen coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
+    /// Guide's `point X Y "label"`: where to look or click (a dot and a ring).
+    Point {
+        x: f64,
+        y: f64,
+    },
     Box {
         x: f64,
         y: f64,
@@ -104,8 +109,34 @@ pub enum DrawCmd {
 pub type DrawSink = Box<dyn FnMut(DrawCmd) + Send>;
 
 pub fn is_draw_line(line: &str) -> bool {
-    let verb = line.split_whitespace().next().unwrap_or_default();
-    VERBS.contains(&verb) && verb != "point"
+    let mut words = line.split_whitespace();
+    let verb = words.next().unwrap_or_default();
+    if verb == "point" {
+        // `point X Y` or `point #N` is drawn; `point "Click Apply"` is the
+        // brain's pointer lane and never reaches here as a drawing.
+        return words
+            .next()
+            .is_some_and(|w| w.starts_with('#') || w.parse::<f64>().is_ok());
+    }
+    VERBS.contains(&verb)
+}
+
+/// A note's text as it reads on screen: markdown marks become plain
+/// typography (`## Title` -> `Title`, `- item` -> `• item`, `**b**` -> `b`).
+pub fn plain_text(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let t = line.trim_start();
+            let t = t.trim_start_matches('#').trim_start();
+            let t = if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+                format!("• {rest}")
+            } else {
+                t.to_string()
+            };
+            t.replace("**", "").replace('`', "").replace("__", "")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn tokens(rest: &str) -> Result<Vec<String>, String> {
@@ -289,6 +320,15 @@ pub fn parse(line: &str, m: &Mapping, element: Option<[f64; 4]>) -> Result<DrawC
         None
     };
     let shape = match (p.verb.as_str(), el) {
+        ("point", Some(e)) => Shape::Point {
+            x: e[0] + e[2] / 2.0,
+            y: e[1] + e[3] / 2.0,
+        },
+        ("point", None) => {
+            need(2)?;
+            let (x, y) = pt(n[0], n[1]);
+            Shape::Point { x, y }
+        }
         ("box", Some(e)) => Shape::Box {
             x: e[0],
             y: e[1],
@@ -413,10 +453,14 @@ pub fn parse(line: &str, m: &Mapping, element: Option<[f64; 4]>) -> Result<DrawC
     if matches!(shape, Shape::Note { .. }) && p.text.as_deref().is_none_or(|t| t.trim().is_empty()) {
         return Err(format!("{} needs its text", p.verb));
     }
+    let card = matches!(p.verb.as_str(), "card" | "answer");
     Ok(DrawCmd::Show(Mark {
         id: p.id,
         shape,
-        text: p.text.filter(|t| !t.trim().is_empty()),
+        text: p
+            .text
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| if card { plain_text(&t) } else { t }),
         color: p.color,
         // A note the user reads stays until dismissed; shapes fade unless kept.
         keep: p.keep || p.verb == "answer" || p.verb == "card",
@@ -482,6 +526,7 @@ pub fn close_spot(s: &Shape) -> (f64, f64) {
             pts.iter().map(|p| p.1).fold(f64::MAX, f64::min),
         ),
         Shape::Step { x, y, .. } => (x + 14.0, y - 14.0),
+        Shape::Point { x, y } => (x + 16.0, y - 16.0),
         Shape::Note { at, .. } => at.unwrap_or((0.0, 0.0)),
     }
 }
@@ -489,7 +534,7 @@ pub fn close_spot(s: &Shape) -> (f64, f64) {
 fn anchor(s: &Shape) -> (f64, f64) {
     match s {
         Shape::Box { x, y, w, h } | Shape::Ellipse { x, y, w, h } => (x + w / 2.0, y + h / 2.0),
-        Shape::Circle { x, y, .. } | Shape::Step { x, y, .. } => (*x, *y),
+        Shape::Circle { x, y, .. } | Shape::Step { x, y, .. } | Shape::Point { x, y } => (*x, *y),
         Shape::Arrow { x2, y2, .. } => (*x2, *y2),
         Shape::Poly { pts, .. } => pts.first().copied().unwrap_or_default(),
         Shape::Note { at, .. } => at.unwrap_or_default(),
@@ -588,6 +633,24 @@ mod tests {
     }
 
     #[test]
+    fn guide_points_are_drawn_and_answer_cards_read_as_text() {
+        assert!(is_draw_line("point 100 50 \"Export\""));
+        assert!(is_draw_line("point #3 \"Save\""));
+        assert!(!is_draw_line("point \"Click the Apply button\""), "the pointer lane");
+        assert_eq!(
+            show("point 100 50 \"Export\"").shape,
+            Shape::Point { x: 300.0, y: 150.0 }
+        );
+        let a = show("answer \"## Export a PNG\\n1. Open **File**\\n- Pick `PNG`\"");
+        assert_eq!(a.text.as_deref(), Some("Export a PNG\n1. Open File\n• Pick PNG"));
+        assert_eq!(
+            show("label 1 1 \"**keep**\"").text.as_deref(),
+            Some("**keep**"),
+            "labels as written"
+        );
+    }
+
+    #[test]
     fn clear_erase_and_bad_lines() {
         assert_eq!(parse("clear", &m(), None).unwrap(), DrawCmd::Clear);
         assert_eq!(
@@ -600,7 +663,7 @@ mod tests {
         assert!(parse("circle 1 2", &m(), None).is_err());
         assert!(parse("circle 1 2 3 @bad!id", &m(), None).is_err());
         assert!(parse("click 1 2", &m(), None).is_err());
-        assert!(is_draw_line("box 1 2 3 4") && !is_draw_line("point 1 2") && !is_draw_line("click 1 2"));
+        assert!(is_draw_line("box 1 2 3 4") && is_draw_line("point 1 2") && !is_draw_line("click 1 2"));
     }
 
     #[test]

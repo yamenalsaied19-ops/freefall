@@ -92,6 +92,8 @@ pub enum FromUi {
         show_aed: Option<bool>,
         #[serde(default)]
         instant: Option<bool>,
+        #[serde(default)]
+        auto_model: Option<bool>,
     },
     /// Forget every receipt (History › Clear).
     ClearHistory,
@@ -156,6 +158,7 @@ pub enum ToUi {
         daily_cap_usd: f64,
         show_aed: bool,
         instant: bool,
+        auto_model: bool,
         /// What push to talk uses now: "gemini" or "local".
         voice: String,
     },

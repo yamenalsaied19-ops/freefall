@@ -251,6 +251,7 @@ fn assistant_line(seen: &Seen, err: Option<&String>) -> String {
         Some("done_verified") => "Done (verified)",
         Some("sent_unconfirmed") => "Sent, not confirmed",
         Some("couldnt_finish") => "Couldn't finish",
+        Some("needs_you") => "Needs you",
         _ if err.is_none() => "Done",
         _ => "Couldn't finish",
     };
@@ -278,6 +279,7 @@ fn receipt_outcome(ok: bool, stopped: bool, result: Option<&str>) -> &'static st
         Some("done_verified") => "done",
         Some("sent_unconfirmed") => "sent",
         Some("couldnt_finish") => "failed",
+        Some("needs_you") => "asked",
         _ if ok => "done",
         _ => "failed",
     }
@@ -583,6 +585,7 @@ impl Controller {
                 daily_cap_usd,
                 show_aed,
                 instant,
+                auto_model,
             } => {
                 // The trust lists and talk key are checked first: a bad
                 // entry saves nothing.
@@ -621,6 +624,9 @@ impl Controller {
                     }
                     if let Some(v) = instant {
                         s.instant = v;
+                    }
+                    if let Some(v) = auto_model {
+                        s.auto_model = v;
                     }
                     settings::save(self.settings_path.as_deref(), &s)
                 });
@@ -713,6 +719,7 @@ impl Controller {
             daily_cap_usd: s.daily_cap_usd,
             show_aed: s.show_aed,
             instant: s.instant,
+            auto_model: s.auto_model,
             voice: if s.stt(self.keys.as_ref()).0 == settings::GEMINI_STT {
                 "gemini".into()
             } else {

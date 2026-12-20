@@ -1601,7 +1601,14 @@ fn drive_glides_the_pointer_to_its_target_when_asked() {
 #[test]
 fn open_runs_only_plain_names_and_https_addresses() {
     use freefall_client_core::session::open_target_ok;
-    for ok in ["chrome", "notepad", "Microsoft Edge", "https://gemini.google.com/app"] {
+    for ok in [
+        "chrome",
+        "notepad",
+        "Microsoft Edge",
+        "Notepad++",
+        "AT&T (Store)",
+        "https://gemini.google.com/app",
+    ] {
         assert!(open_target_ok(ok), "{ok}");
     }
     for bad in [

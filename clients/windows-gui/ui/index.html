@@ -81,6 +81,7 @@
   .chip.done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
   .chip.stopped { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
   .chip.answered { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+  .chip.asked { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
   .chip.sent { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
   .chip.failed { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 50%, transparent); }
   .hrow { display: flex; gap: 8px; align-items: baseline; padding: 6px 2px; border-bottom: 1px solid var(--line); font-size: 13px; }
@@ -521,6 +522,7 @@
       <input type="text" id="model" dir="ltr" spellcheck="false" autocomplete="off" style="display:none">
       <small id="modelNote" class="note"></small>
     </div>
+    <label class="check inline"><input type="checkbox" id="autoModel"><span data-t="auto_model">Auto model: start hard tasks (tables, files, code, several apps) on the stronger model, within the daily cap</span></label>
     <div class="field">
       <label for="key" data-t="key">API key</label>
       <input type="password" id="key" dir="ltr" spellcheck="false" autocomplete="off">
@@ -678,8 +680,8 @@ const T = {
     tab_now: "Now", tab_receipts: "Receipts", tab_skills: "Skills", tab_history: "History", tab_budget: "Budget",
     spend_title: "Today's spend: open Budget", no_receipts: "No tasks yet today. Each finished task leaves a receipt here.",
     no_history: "Nothing here yet.", search_ph: "Search tasks", clear: "Clear", clear_sure: "Clear all? Click again",
-    o_done: "Done ✓", o_stopped: "Stopped", o_failed: "Couldn't finish", o_answered: "Answered", o_sent: "Sent, not confirmed",
-    res_answered: "Answered.", res_done_verified: "Done ✓ — checked on screen.", res_sent_unconfirmed: "Sent, but Qudra could not confirm it arrived. Check it.",
+    o_done: "Done ✓", o_stopped: "Stopped", o_failed: "Couldn't finish", o_answered: "Answered", o_asked: "Needs you", o_sent: "Sent, not confirmed",
+    res_answered: "Answered.", res_needs_you: "Needs you: answer the question above.", res_done_verified: "Done ✓ — checked on screen.", res_sent_unconfirmed: "Sent, but Qudra could not confirm it arrived. Check it.",
     res_couldnt_finish: "Couldn't finish: nothing was produced. Try again, or say it another way.",
     m_plan: "Plan only", m_app: "In one app", m_drive: "Drive", m_background: "In one app", m_live: "Live",
     turns_n: n => `${n} ${n === 1 ? "turn" : "turns"}`, secs: n => n < 60 ? `${n} s` : `${Math.floor(n / 60)} min ${n % 60} s`,
@@ -690,6 +692,7 @@ const T = {
     cap_of: (c) => `of $${c.toFixed(2)} today`, no_cap: "No daily cap", tasks_today: n => `${n} ${n === 1 ? "task" : "tasks"} today`,
     est_note: "Some costs are estimated from the service's price list.", unpriced: n => `${n.toLocaleString("en")} tokens with no known price.`,
     no_spend: "No model use today.",
+    auto_model: "Auto model: start hard tasks (tables, files, code, several apps) on the stronger model, within the daily cap",
     instant_on: "Instant commands", instant_help: "Short commands run at once, without a model and at no cost. Turn off to send everything to the model.",
     instant_list: "You can say",
     sec_models: "Models", sec_look: "Appearance", sec_about: "About & diagnostics",
@@ -785,8 +788,8 @@ const T = {
     tab_now: "الآن", tab_receipts: "الإيصالات", tab_skills: "المهارات", tab_history: "السجل", tab_budget: "الميزانية",
     spend_title: "إنفاق اليوم: افتح الميزانية", no_receipts: "لا مهام اليوم بعد. كل مهمة تنتهي تترك إيصالاً هنا.",
     no_history: "لا شيء هنا بعد.", search_ph: "ابحث في المهام", clear: "مسح", clear_sure: "مسح الكل؟ انقر مرة أخرى",
-    o_done: "تمت ✓", o_stopped: "أوقفت", o_failed: "لم تكتمل", o_answered: "تمت الإجابة", o_sent: "أُرسلت، دون تأكيد",
-    res_answered: "تمت الإجابة.", res_done_verified: "تم ✓ — وتحققت قُدرة من الشاشة.", res_sent_unconfirmed: "أُرسلت، لكن قُدرة لم تتأكد من وصولها. تحقق منها.",
+    o_done: "تمت ✓", o_stopped: "أوقفت", o_failed: "لم تكتمل", o_answered: "تمت الإجابة", o_asked: "بانتظارك", o_sent: "أُرسلت، دون تأكيد",
+    res_answered: "تمت الإجابة.", res_needs_you: "بانتظارك: أجب عن السؤال أعلاه.", res_done_verified: "تم ✓ — وتحققت قُدرة من الشاشة.", res_sent_unconfirmed: "أُرسلت، لكن قُدرة لم تتأكد من وصولها. تحقق منها.",
     res_couldnt_finish: "لم تكتمل: لم يُنتَج شيء. حاول مجدداً أو صِغها بطريقة أخرى.",
     m_plan: "تخطيط فقط", m_app: "داخل تطبيق واحد", m_drive: "تحكم كامل", m_background: "داخل تطبيق واحد", m_live: "مباشر",
     turns_n: n => `${n} ${n === 1 ? "خطوة" : "خطوات"}`, secs: n => n < 60 ? `${n} ث` : `${Math.floor(n / 60)} د ${n % 60} ث`,
@@ -797,6 +800,7 @@ const T = {
     cap_of: (c) => `من $${c.toFixed(2)} اليوم`, no_cap: "لا حد يومي", tasks_today: n => `${n} ${n === 1 ? "مهمة" : "مهام"} اليوم`,
     est_note: "بعض التكاليف تقديرية من قائمة أسعار الخدمة.", unpriced: n => `${n.toLocaleString("en")} رمز بلا سعر معروف.`,
     no_spend: "لم تُستخدم النماذج اليوم.",
+    auto_model: "النموذج التلقائي: ابدأ المهام الصعبة (جداول، ملفات، برمجة، عدة تطبيقات) بالنموذج الأقوى ضمن الحد اليومي",
     instant_on: "الأوامر الفورية", instant_help: "الأوامر القصيرة تُنفَّذ فوراً، دون نموذج ودون تكلفة. أوقفها لإرسال كل شيء إلى النموذج.",
     instant_list: "يمكنك قول",
     sec_models: "النماذج", sec_look: "المظهر", sec_about: "حول ومعلومات التشخيص",
@@ -1217,8 +1221,9 @@ window.ff = function (m) {
       state.hotkey = m.hotkey || ""; state.onTop = !!m.always_on_top;
       state.talkKey = m.talk_key || ""; state.talkKeys = m.talk_keys || []; state.voiceLocal = !!m.voice_local;
       state.voice = m.voice || "local"; state.sounds = m.sounds !== false; state.cursorSpeed = m.cursor_speed || "normal"; state.islandIdle = m.island_idle || "always"; renderSpeed();
-      state.cap = typeof m.daily_cap_usd === "number" ? m.daily_cap_usd : 3; state.showAed = m.show_aed !== false; state.instant = m.instant !== false;
+      state.cap = typeof m.daily_cap_usd === "number" ? m.daily_cap_usd : 3; state.showAed = m.show_aed !== false; state.instant = m.instant !== false; state.autoModel = m.auto_model !== false;
       $("instantOn").checked = state.instant; $("aedOn").checked = state.showAed;
+      $("autoModel").checked = state.autoModel !== false;
       if (document.activeElement !== $("capIn")) $("capIn").value = state.cap;
       state.trust = m.trust || "careful"; state.trustedApps = m.trusted_apps || []; state.sendSites = m.send_sites || []; state.aiSites = m.ai_sites || [];
       if ($("setOv").classList.contains("show")) {
@@ -1487,6 +1492,7 @@ function renderSkills() {
   }));
 }
 $("instantOn").onchange = () => saveFromState({ instant: $("instantOn").checked });
+$("autoModel").onchange = () => saveFromState({ auto_model: $("autoModel").checked });
 
 // ---- Waiting for another app's answer (task.waiting): live timer, Keep waiting, Cancel
 let waitBox = null, waitTimer = null;

@@ -271,8 +271,25 @@ pub fn focus_candidate(
         return None;
     }
     let lower = want.to_lowercase();
-    usable
-        .iter()
+    if let Some(w) = usable.iter().find(|w| title(w.hwnd).to_lowercase().contains(&lower)) {
+        return Some(w.hwnd);
+    }
+    // Every word of a longer name in one title: "WPS Spreadsheets" for
+    // "Book1 - WPS Spreadsheets", "QuickBooks Desktop" for "QuickBooks Desktop Pro".
+    let words: Vec<&str> = lower.split_whitespace().filter(|w| w.chars().count() >= 3).collect();
+    if words.len() >= 2
+        && let Some(w) = usable.iter().find(|w| {
+            let t = title(w.hwnd).to_lowercase();
+            words.iter().all(|word| t.contains(word))
+        })
+    {
+        return Some(w.hwnd);
+    }
+    // A Store app minimized or suspended is a cloaked frame: restore it
+    // instead of starting a second copy (Gate E: Clipchamp opened twice).
+    // Only Store frames: a cloaked window of another app is on another desktop.
+    raws.iter()
+        .filter(|w| w.class == FRAME_HOST_CLASS && w.cloaked && !w.tool)
         .find(|w| title(w.hwnd).to_lowercase().contains(&lower))
         .map(|w| w.hwnd)
 }
@@ -1090,6 +1107,55 @@ mod picker_tests {
             focus_candidate(&raws, "photoshop", &image, &title),
             None,
             "not running: start it"
+        );
+    }
+
+    #[test]
+    fn store_frames_and_long_names_are_found_without_a_second_launch() {
+        let win = |hwnd, pid| RawWindow {
+            hwnd,
+            pid,
+            visible: true,
+            ..Default::default()
+        };
+        let raws = vec![
+            RawWindow {
+                class: FRAME_HOST_CLASS.into(),
+                cloaked: true,
+                ..win(7, 70)
+            },
+            win(8, 80),
+            RawWindow {
+                cloaked: true,
+                ..win(9, 90)
+            },
+        ];
+        let image = |pid: u32| {
+            Some(
+                match pid {
+                    70 => r"C:\Windows\System32\ApplicationFrameHost.exe",
+                    80 => r"C:\Program Files\Kingsoft\WPS Office\et.exe",
+                    _ => r"C:\x\other.exe",
+                }
+                .to_string(),
+            )
+        };
+        let title = |h: isize| match h {
+            7 => "Microsoft Clipchamp".to_string(),
+            8 => "Book1 - WPS Spreadsheets".to_string(),
+            9 => "Clipchamp notes".to_string(),
+            _ => String::new(),
+        };
+        assert_eq!(
+            focus_candidate(&raws, "Clipchamp", &image, &title),
+            Some(7),
+            "the suspended Store frame"
+        );
+        assert_eq!(focus_candidate(&raws, "WPS Spreadsheets", &image, &title), Some(8));
+        assert_eq!(
+            focus_candidate(&raws, "Spreadsheets WPS", &image, &title),
+            Some(8),
+            "every word"
         );
     }
 }

@@ -168,7 +168,7 @@ pub fn open_target_ok(target: &str) -> bool {
         && !t.starts_with('.')
         && !t.contains("..")
         && t.chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_'))
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '+' | '(' | ')' | '&' | '\''))
 }
 
 pub struct Client<T: Transport> {

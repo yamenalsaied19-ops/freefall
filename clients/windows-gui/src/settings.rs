@@ -109,6 +109,10 @@ pub struct Settings {
     /// Live speaks its replies (its words always show on screen).
     #[serde(default = "yes")]
     pub live_speak: bool,
+    /// Auto model: a complex task (tables, files, code, several apps) starts
+    /// on the service's strong model, within the daily cap.
+    #[serde(default = "yes")]
+    pub auto_model: bool,
 }
 
 /// Live's default model: Gemini Live 1 (V3 spec).
@@ -203,6 +207,7 @@ impl Default for Settings {
             instant: true,
             live_provider: DEFAULT_LIVE.into(),
             live_speak: true,
+            auto_model: true,
         }
     }
 }
@@ -233,6 +238,11 @@ impl Settings {
             ("FREEFALL_BRAND".to_string(), crate::brand::NAME.to_string()),
             // Normal or Fast: how long each step waits for the screen.
             ("FREEFALL_PACE".to_string(), self.cursor_speed.pace().to_string()),
+            // Auto model: complex tasks start on the strong model.
+            (
+                "FREEFALL_ROUTE".to_string(),
+                if self.auto_model { "on" } else { "off" }.to_string(),
+            ),
         ];
         if self.max_turns > 0 {
             env.push((
@@ -439,6 +449,7 @@ mod tests {
                 ("FREEFALL_PROVIDER".into(), "gemini:gemini-3.1-flash-lite".into()),
                 ("FREEFALL_BRAND".into(), "Qudra".into()),
                 ("FREEFALL_PACE".into(), "normal".into()),
+                ("FREEFALL_ROUTE".into(), "on".into()),
                 ("FREEFALL_DRIVE_MAX_TURNS".into(), "24".into()),
                 ("FREEFALL_MAX_SECONDS".into(), "705".into()),
                 ("FREEFALL_STT".into(), LOCAL_STT.into()),

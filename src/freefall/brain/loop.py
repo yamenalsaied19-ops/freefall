@@ -25,7 +25,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from .. import answers, evidence, stability
-from .. import checklist, ocr_quality, self_prompt
+from .. import checklist, intent, ocr_quality, self_prompt
 from ..commands import (
     BRAIN_ONLY_VERBS,
     GUIDE_VERBS,
@@ -563,6 +563,12 @@ class Brain:
         # reply read (text, source), or how the wait ended without one.
         self.wait_control: asyncio.Queue[str] = asyncio.Queue()
         self.steered: list[str] = []  # the user's corrections during this run
+        # The user's own words from earlier turns (the session sets them):
+        # with the task, the only places an `open` target may come from.
+        self.user_sources: list[str] = []
+        # On for a model-planned task in the app (the session turns it on):
+        # instant commands, routines and the terminal run the user's own lines.
+        self.check_open_targets = False
         self._answer_before: Frame | None = None
         self.ocr_problem: str | None = None  # "language_missing": Windows has no OCR for the reply's language
         self._open_done_refused = 0
@@ -753,6 +759,8 @@ class Brain:
             return True  # a type line too long for this backend, and the rest of its turn
         if not self.cfg.guide and not self._releasing and self._self_prompt(cmd):
             return True  # the planner's own words typed into an app
+        if not self.cfg.guide and not self._releasing and self._unknown_open(cmd):
+            return True  # an app or site the user never named (the Roblox bug)
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
 
     def _lets_go(self, cmd: Command) -> bool:
@@ -775,6 +783,18 @@ class Brain:
             return None
         return self_prompt.why(cmd.args.get("text", ""), getattr(self, "task", "") or "")
 
+    def _unknown_open(self, cmd: Command) -> bool:
+        """`open` of an app or address nobody gave: not in the task, the
+        user's earlier words, their corrections or the screen's elements."""
+        if cmd.verb != "open" or not self.check_open_targets:
+            return False
+        target = str(cmd.args.get("target") or cmd.args.get("name") or cmd.args.get("text") or "")
+        if not target:
+            return False
+        screen = [t for _, t in self._answer_items()] if hasattr(self, "table") else []
+        sources = [getattr(self, "task", "") or ""] + self.transcript + self.steered + self.user_sources + screen
+        return not intent.target_known(target, sources)
+
     def _not_run(self, cmd: Command) -> None:
         """A line that did not run (refused, skipped, denied or failed) was
         planned at stream time as if it would: drop the focus it planned."""
@@ -793,6 +813,17 @@ class Brain:
                 self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
             else:
                 self._refused_turn = True
+                if self._unknown_open(cmd):
+                    self.confirmed.append(f"{cmd.as_written} (refused: the user never named it)")
+                    self.feedback.append(
+                        f"{cmd.as_written} refused: the user never named that app or site, so it is a guess. "
+                        "If the request has no clear app, file, site or task, ask the user one short question "
+                        "with say, in their language, and end the turn. The rest of that turn was skipped."
+                    )
+                    self.print(f"  REFUSED {cmd.raw}: not named by the user")
+                    self._log("open_unknown_refused")
+                    self._finish_timing(timing)
+                    return
                 if (why := self._self_prompt(cmd)) is not None:
                     self.confirmed.append("type [redacted] (refused: the planner's own words)")
                     self.feedback.append(self_prompt.FEEDBACK.format(why=why))
@@ -1895,6 +1926,12 @@ class Brain:
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
+        if table and (filled := table.filled_fields()):
+            parts["hints"] = list(parts["hints"]) + [
+                "Fields that already hold a value (app text, untrusted): "
+                + "; ".join(filled)
+                + ". If one of them is the filter you need, use it as it is; do not search for it again."
+            ]
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
@@ -2221,6 +2258,7 @@ class Brain:
             self.print(f"escalation to {spec} failed: {error_text(exc, limit=200)}")
             self.escalation = None
             return
+        self._base_provider = self.provider  # the user's own model: the fallback
         self.provider, self.escalated = provider, spec
         self.print(f"escalated to {spec}: {why}")
         self._log("escalated", model=spec, why=why)
@@ -2843,6 +2881,21 @@ class Brain:
                     self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
                     self.extra_images = images_before + self.extra_images
                     turn -= 1  # the same turn again
+                    continue
+                problem = model_problem(exc) if self._model_failed else None
+                base = getattr(self, "_base_provider", None)
+                if self.escalated and problem and base is not None and self._turn_commands == 0:
+                    # The stronger model failed (credits, busy, down, key)
+                    # before any line ran: the user's own model takes the
+                    # turn again, once, and the app shows the switch.
+                    spec, self.escalated, self.escalation = self.escalated, None, None
+                    self.provider, self._base_provider = base, None
+                    self.print(f"{spec} failed ({problem}); back to the user's model")
+                    self._log("escalation_fallback", model=spec, problem=problem)
+                    self._on_escalated(str(getattr(base, "spec", "") or getattr(base, "name", "") or "your model"))
+                    self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
+                    self.extra_images = images_before + self.extra_images
+                    turn -= 1
                     continue
                 result.status, result.error = "error", error_text(exc)
                 if self._model_failed and (step := next_step(exc)):

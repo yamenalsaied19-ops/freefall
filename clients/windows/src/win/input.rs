@@ -294,8 +294,16 @@ impl Input for WinInput {
         let target = target.trim();
         if !target.starts_with("https://") {
             // A program name: App Paths and PATH first, then the Start menu
-            // (Store apps such as Clipchamp, Photos, WhatsApp).
-            return super::start_apps::open_by_name(target).map(|_| ());
+            // (Store apps such as Clipchamp, Photos, WhatsApp). Then wait for
+            // its window and bring it forward, so the next turn sees the app
+            // and not the screen from before it opened (Gate E).
+            let how = super::start_apps::open_by_name(target)?;
+            let mut names = vec![target.to_string()];
+            if let Some(app) = how.strip_prefix("start_app:") {
+                names.push(app.to_string());
+            }
+            names.extend(crate::start_apps::aliases(&super::start_apps::list(), target));
+            return wait_for_window(&names, target);
         }
         let file = HSTRING::from(target);
         // SAFETY: plain strings; the shell sends the address to the browser.
@@ -313,7 +321,14 @@ impl Input for WinInput {
     fn focus_app(&mut self, name: &str) -> Result<bool, String> {
         use super::probe;
         let raws = probe::raw_windows();
-        let Some(h) = crate::winlist::focus_candidate(&raws, name, &probe::image_path, &probe::title) else {
+        let found = crate::winlist::focus_candidate(&raws, name, &probe::image_path, &probe::title).or_else(|| {
+            // What the user calls it may not be its program or title
+            // ("WPS Excel" runs as et.exe): the Start menu's names for it.
+            crate::start_apps::aliases(&super::start_apps::list(), name)
+                .iter()
+                .find_map(|a| crate::winlist::focus_candidate(&raws, a, &probe::image_path, &probe::title))
+        });
+        let Some(h) = found else {
             return Ok(false);
         };
         bring_to_front(probe::hwnd(h));
@@ -391,6 +406,41 @@ impl WinInput {
 /// lets a process set the foreground only while it shares input with the
 /// current foreground thread, so the calls run attached to that thread.
 /// No input is synthesized (the SendInput tag rules stay as they are).
+/// How long a started app gets to show a window.
+const OPEN_WINDOW_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// After a start: wait for a window of the app (by any of `names`), raise
+/// it and check it is in front. A slow app is an error the model reads,
+/// never a reason to start it a second time.
+fn wait_for_window(names: &[String], target: &str) -> Result<(), String> {
+    use super::probe;
+    let deadline = std::time::Instant::now() + OPEN_WINDOW_WAIT;
+    loop {
+        let raws = probe::raw_windows();
+        if let Some(h) = names
+            .iter()
+            .find_map(|n| crate::winlist::focus_candidate(&raws, n, &probe::image_path, &probe::title))
+        {
+            bring_to_front(probe::hwnd(h));
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            if in_front(probe::hwnd(h)) {
+                crate::diag::line("open", &format!("{target:?} is open and in front"));
+            } else {
+                crate::diag::line("open", &format!("{target:?} opened behind another window"));
+            }
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            crate::diag::line("open", &format!("{target:?} started, no window within 10 s"));
+            return Err(format!(
+                "app_window_missing: Windows started {target:?} but no window appeared within 10 s. \
+                 Wait and look at the next screenshot; do not open it again"
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
 fn bring_to_front(h: windows::Win32::Foundation::HWND) {
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
