@@ -229,8 +229,8 @@ def last_question(assistant: str) -> str | None:
 
 
 def pending_yes(rows, task: str) -> str | None:
-    """A hint when `task` is a short yes and Freefall's last turn asked a
-    question: the yes answers that question, so do what it offered."""
+    """A hint when `task` is a short yes or delegation and Freefall's last turn
+    asked a question: the reply answers that question, so do what it offered."""
     if not rows or not is_affirmation(task):
         return None
     if CLARIFY_EN in rows[-1][1] or CLARIFY_AR in rows[-1][1]:
@@ -241,8 +241,14 @@ def pending_yes(rows, task: str) -> str | None:
     if "?" not in last and "؟" not in last:
         return None
     # The last sentence that asks: up to and including its question mark.
-    asks = re.findall(r"[^.!?؟\n]*[?؟]", last)
-    question = " ".join(asks[-1].split()) if asks else last[-200:]
+    parts = re.findall(r"[^.!?؟\n]*[?؟]", last)
+    question = " ".join(parts[-1].split()) if parts else last[-200:]
+    if asks.is_delegation(task):
+        return (
+            f"The user's reply {task.strip()!r} delegates the choice to you: it approves your last question "
+            f"{question[:300]!r}. Pick the sensible default option you offered (or the obvious one) and act on "
+            "it now, completely; do not repeat the question or ask them again."
+        )
     return (
         f"The user's reply {task.strip()!r} means yes to your last question: {question[:300]!r}. "
         "Do what you offered or proposed there now, completely; do not ask again what they mean."
@@ -412,11 +418,8 @@ def failure_message(result) -> str:
     elif result.status == "timeout":
         text = "Task exceeded its time limit"
     elif result.status == "stuck" and (result.error or "").startswith(REFUSED_STUCK):
-        # No model text in it: the reason only counts turns (public #1226).
-        text = (
-            "Stopped: every planned line was refused for several turns, so nothing ran "
-            "(for example a system shortcut, which Background and Private mode never send)"
-        )
+        # The actual refusal codes, never model text (public #1226).
+        text = "Stopped: " + reason
     elif result.status == "stuck":
         # The repeat guard's reason quotes the repeated lines, which can hold
         # text the model typed: never echoed to the overlay, History or log.
@@ -1423,6 +1426,13 @@ class Session:
         task's language, and the model (Gate F router)."""
         users = [u for u, _ in self.client_recent] + [q for _, _, q, _, mine in self._history if mine]
         b.user_sources = [u for u in users if isinstance(u, str)]
+        # Qudra's own immediately preceding turn: only a confirmation or
+        # delegation may take an `open` target from what it proposed there.
+        rows = self.history
+        last_assistant = rows[-1][1] if rows else ""
+        if not last_assistant and self.client_recent:
+            last_assistant = self.client_recent[-1][1]
+        b.proposal_sources = [last_assistant] if last_assistant else []
         # Scripted planners (fake:demo, tests) replay fixed lines in dry-run.
         b.check_open_targets = planning_user and not self.local and not scripted(self.cfg.provider)
         cfg = getattr(b, "cfg", None)

@@ -566,6 +566,10 @@ class Brain:
         # The user's own words from earlier turns (the session sets them):
         # with the task, the only places an `open` target may come from.
         self.user_sources: list[str] = []
+        # Qudra's immediately preceding turn (the session sets it): a
+        # confirmation or delegation may take an `open` target from what was
+        # proposed there, never from a guess.
+        self.proposal_sources: list[str] = []
         # On for a model-planned task in the app (the session turns it on):
         # instant commands, routines and the terminal run the user's own lines.
         self.check_open_targets = False
@@ -589,6 +593,10 @@ class Brain:
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
+        self._turn_refused_reason: str | None = None  # refusal code of that line (for the stuck reason)
+        self._refused_reasons: list[str] = []  # refusal codes of this refused streak
+        self._last_turn_said: list[str] = []  # say lines of the immediately preceding turn
+        self._said_seen = 0
         # Mouse drawing this turn (commands.MAX_STROKES_PER_TURN, MAX_STROKE_POINTS):
         # strokes started, move points in the stroke held now, and whether a
         # line went past a limit (the rest of the turn is skipped).
@@ -783,9 +791,22 @@ class Brain:
             return None
         return self_prompt.why(cmd.args.get("text", ""), getattr(self, "task", "") or "")
 
+    def _note_refusal(self, reason: str) -> None:
+        """The first refusal code of this turn (for the stuck reason)."""
+        if self._turn_refused_reason is None:
+            self._turn_refused_reason = reason
+
+    def _confirmed(self) -> bool:
+        """The user's current reply confirms or delegates: "اي", "نفذ",
+        "اللي بدك ياه", "choose for me"."""
+        texts = [getattr(self, "task", "") or "", *self.transcript[-1:], *self.steered[-1:]]
+        return any(intent.is_followup(t) for t in texts if isinstance(t, str))
+
     def _unknown_open(self, cmd: Command) -> bool:
         """`open` of an app or address nobody gave: not in the task, the
-        user's earlier words, their corrections or the screen's elements."""
+        user's earlier words, their corrections, the screen's elements or what
+        Qudra itself proposed in the immediately preceding turn when the user
+        confirms it."""
         if cmd.verb != "open" or not self.check_open_targets:
             return False
         target = str(cmd.args.get("target") or cmd.args.get("name") or cmd.args.get("text") or "")
@@ -793,6 +814,8 @@ class Brain:
             return False
         screen = [t for _, t in self._answer_items()] if hasattr(self, "table") else []
         sources = [getattr(self, "task", "") or ""] + self.transcript + self.steered + self.user_sources + screen
+        if self._confirmed():
+            sources = sources + self.proposal_sources + self._last_turn_said
         return not intent.target_known(target, sources)
 
     def _not_run(self, cmd: Command) -> None:
@@ -814,6 +837,7 @@ class Brain:
             else:
                 self._refused_turn = True
                 if self._unknown_open(cmd):
+                    self._note_refusal("open_unknown_refused")
                     self.confirmed.append(f"{cmd.as_written} (refused: the user never named it)")
                     self.feedback.append(
                         f"{cmd.as_written} refused: the user never named that app or site, so it is a guess. "
@@ -825,6 +849,7 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 if (why := self._self_prompt(cmd)) is not None:
+                    self._note_refusal("self_prompt_refused")
                     self.confirmed.append("type [redacted] (refused: the planner's own words)")
                     self.feedback.append(self_prompt.FEEDBACK.format(why=why))
                     self.print(f"  REFUSED type: {why}")
@@ -832,6 +857,7 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 if (why := self._type_too_long(cmd)) is not None:
+                    self._note_refusal("type_too_long")
                     n = len(cmd.args.get("text", ""))
                     self.confirmed.append(f"type ({n} characters) (refused: too long for one type line)")
                     self.feedback.append(f"{why} The rest of that turn was skipped.")
@@ -840,6 +866,7 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 if self.cfg.private_drive:
+                    self._note_refusal("private_refused")
                     self.confirmed.append(f"{cmd.as_written} (refused: private mode)")
                     if resolve_platform(self.cfg.platform) == "macos":
                         why = (
@@ -856,6 +883,7 @@ class Brain:
                     self._log("private_refused", line=cmd.raw)
                     self._finish_timing(timing)
                     return
+                self._note_refusal("background_refused")
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
                 can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
                 how = (
@@ -871,6 +899,7 @@ class Brain:
                 self._log("background_refused", line=cmd.raw)
             self._finish_timing(timing)
             return
+        self._note_refusal("guide_refused")
         self.confirmed.append(f"{cmd.as_written} (refused: guide mode never acts)")
         self.feedback.append(
             f"{cmd.as_written} refused: Guide mode never acts. Show it with point, circle or arrow "
@@ -2209,12 +2238,18 @@ class Brain:
             # every turn and end as max_turns with nothing sent (public #1226).
             if self._refused_turn and not self.cfg.guide:
                 self._refused_streak += 1
+                if (why := self._turn_refused_reason or "refused") not in self._refused_reasons:
+                    self._refused_reasons.append(why)
                 if self._refused_streak >= REFUSED_TURNS_LIMIT:
                     result.status = "stuck"
-                    result.error = f"{REFUSED_STUCK} in {self._refused_streak} turns in a row, so nothing ran"
+                    result.error = (
+                        f"{REFUSED_STUCK} in {self._refused_streak} turns in a row, so nothing ran "
+                        f"({', '.join(self._refused_reasons)})"
+                    )
                     return True
             return False  # a turn without actions (say, wait) neither repeats nor resets
         self._refused_streak = 0
+        self._refused_reasons.clear()
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
@@ -2814,6 +2849,9 @@ class Brain:
             f0 = self.ring.newest()
             self._turn_start = (stability.safe_hash(f0), f0.meta.get("windows") if f0 is not None else None)
             self._inspected = self._showed = self._refused_turn = False
+            self._turn_refused_reason = None
+            self._last_turn_said = self.said[self._said_seen :]
+            self._said_seen = len(self.said)
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()

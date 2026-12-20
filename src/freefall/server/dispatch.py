@@ -664,6 +664,7 @@ class SessionBrain(Brain):
             self._done_summary = None
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
+            self._note_refusal(str(error).split(":", 1)[0].strip() if error else "denied")
             self.interrupt("command rejected")
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
@@ -708,6 +709,7 @@ class SessionBrain(Brain):
         self._finish_timing(timing)
         self._done_summary = None
         self._refused_turn = True
+        self._note_refusal("type_too_long")
         self.interrupt("command rejected")
         if self._recoveries < MAX_RECOVERIES:
             self._recoveries += 1

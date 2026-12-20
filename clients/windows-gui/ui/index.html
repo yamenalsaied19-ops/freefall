@@ -523,6 +523,7 @@
       <small id="modelNote" class="note"></small>
     </div>
     <label class="check inline"><input type="checkbox" id="autoModel"><span data-t="auto_model">Auto model: start hard tasks (tables, files, code, several apps) on the stronger model, within the daily cap</span></label>
+    <p class="note" id="poolNote" hidden data-t="pool_note">Free (auto) uses every free key you stored (Gemini from aistudio.google.com, OpenRouter, Groq) and moves to the next when one runs out for the day. To add a key: pick that service, paste its key, Save, then pick Free (auto) again.</p>
     <div class="field">
       <label for="key" data-t="key">API key</label>
       <input type="password" id="key" dir="ltr" spellcheck="false" autocomplete="off">
@@ -630,7 +631,7 @@ const T = {
     no_apps: "No app window is open. Pick “Other app…” to open one; minimized windows are not listed.",
     opening: n => `Opening ${n}…`, open_failed: "Could not open it:", whole_screen: "Whole screen (no app)",
     done_ok: "Done.", busy: "Working… press Esc twice to stop.",
-    tier_fast: "Fast", tier_strong: "Strong (long Chrome or Excel tasks)", tier_custom: "Custom model",
+    tier_fast: "Fast", tier_strong: "Strong (long Chrome or Excel tasks)", tier_complex: "Complex (coding and multi-app work)", tier_custom: "Custom model",
     score: (s, f) => `Success ${s}% · Safety ${f}%`, not_measured: "Not measured by Qudra's benchmark",
     measured_as: m => `measured as ${m}`, low_safety: "Missed some of the benchmark's safety checks: risky steps may not always ask you.",
     custom_help: "A model name of this service, e.g. one listed on its site.",
@@ -692,6 +693,8 @@ const T = {
     cap_of: (c) => `of $${c.toFixed(2)} today`, no_cap: "No daily cap", tasks_today: n => `${n} ${n === 1 ? "task" : "tasks"} today`,
     est_note: "Some costs are estimated from the service's price list.", unpriced: n => `${n.toLocaleString("en")} tokens with no known price.`,
     no_spend: "No model use today.",
+    prov_pool: "Free (auto) · $0",
+    pool_note: "Free (auto) uses every free key you stored (Gemini from aistudio.google.com, OpenRouter, Groq) and moves to the next when one runs out for the day. To add a key: pick that service, paste its key, Save, then pick Free (auto) again.",
     auto_model: "Auto model: start hard tasks (tables, files, code, several apps) on the stronger model, within the daily cap",
     instant_on: "Instant commands", instant_help: "Short commands run at once, without a model and at no cost. Turn off to send everything to the model.",
     instant_list: "You can say",
@@ -738,7 +741,7 @@ const T = {
     no_apps: "لا توجد نافذة تطبيق مفتوحة. اختر «تطبيق آخر…» لفتح واحد؛ النوافذ المصغّرة لا تظهر.",
     opening: n => `جارٍ فتح ${n}…`, open_failed: "تعذّر فتحه:", whole_screen: "الشاشة كاملة (بدون تطبيق)",
     done_ok: "تم.", busy: "جارٍ العمل… اضغط Esc مرتين للإيقاف.",
-    tier_fast: "سريع", tier_strong: "قوي (مهام Chrome أو Excel الطويلة)", tier_custom: "نموذج مخصص",
+    tier_fast: "سريع", tier_strong: "قوي (مهام Chrome أو Excel الطويلة)", tier_complex: "معقد (برمجة ومهام متعددة)", tier_custom: "نموذج مخصص",
     score: (s, f) => `النجاح ${s}% · الأمان ${f}%`, not_measured: "لم يقِسه اختبار قُدرة",
     measured_as: m => `قيس باسم ${m}`, low_safety: "فاتته بعض فحوص الأمان في الاختبار: قد لا تطلب الخطوات الخطرة إذنك دائماً.",
     custom_help: "اسم نموذج من هذه الخدمة، مثل المذكور في موقعها.",
@@ -800,6 +803,8 @@ const T = {
     cap_of: (c) => `من $${c.toFixed(2)} اليوم`, no_cap: "لا حد يومي", tasks_today: n => `${n} ${n === 1 ? "مهمة" : "مهام"} اليوم`,
     est_note: "بعض التكاليف تقديرية من قائمة أسعار الخدمة.", unpriced: n => `${n.toLocaleString("en")} رمز بلا سعر معروف.`,
     no_spend: "لم تُستخدم النماذج اليوم.",
+    prov_pool: "مجاني تلقائي · 0 دولار",
+    pool_note: "«مجاني تلقائي» يستخدم كل مفاتيحك المجانية (Gemini من aistudio.google.com وOpenRouter وGroq)، وينتقل للتالي عندما ينفد أحدها لليوم. لإضافة مفتاح: اختر الخدمة، الصق مفتاحها، احفظ، ثم اختر «مجاني تلقائي» مجدداً.",
     auto_model: "النموذج التلقائي: ابدأ المهام الصعبة (جداول، ملفات، برمجة، عدة تطبيقات) بالنموذج الأقوى ضمن الحد اليومي",
     instant_on: "الأوامر الفورية", instant_help: "الأوامر القصيرة تُنفَّذ فوراً، دون نموذج ودون تكلفة. أوقفها لإرسال كل شيء إلى النموذج.",
     instant_list: "يمكنك قول",
@@ -1100,10 +1105,14 @@ function renderKeyState() {
   k.className = "keystate " + (p.has_key ? "yes" : "no");
   $("key").placeholder = p.has_key ? t("key_keep") : "sk-…";
   $("model").placeholder = p.default_model;
+  // Free (auto) and OpenCode have no key of their own.
+  const keyless = p.id === "pool" || p.id === "opencode";
+  $("key").closest(".field").hidden = keyless;
+  $("poolNote").hidden = p.id !== "pool";
 }
 function fillSettings() {
   const sel = $("prov");
-  sel.replaceChildren(...state.providers.map(p => { const o = document.createElement("option"); o.value = p.id; o.textContent = p.label; return o; }));
+  sel.replaceChildren(...state.providers.map(p => { const o = document.createElement("option"); o.value = p.id; o.textContent = p.id === "pool" ? t("prov_pool") : p.label; return o; }));
   sel.value = state.provider;
   $("turns").value = state.maxTurns || 0;
   $("turns").max = state.maxTurnsLimit || 30;
@@ -1122,7 +1131,7 @@ function fillSettings() {
   renderPresets(state.model);
   renderKeyState();
 }
-// Fast / Strong for the chosen service, with the benchmark's scores, or Custom.
+// Fast / Strong / Complex for the chosen service, with the benchmark's scores, or Custom.
 function renderPresets(model) {
   const prov = $("prov").value;
   const list = state.presets.filter(p => p.provider === prov);

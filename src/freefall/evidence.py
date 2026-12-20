@@ -29,22 +29,36 @@ OUTCOMES = (ANSWERED, DONE_VERIFIED, SENT_UNCONFIRMED, COULDNT_FINISH, NEEDS_YOU
 
 # Claims Qudra cannot make: that it changed, upgraded or freed itself, or
 # has no limits (Gate E: "طور حالك…" got a promise of self-improvement).
+# Only a direct claim about Qudra itself counts: marketing copy inside a
+# drafted ad ("... capabilities without limits") is not one.
 _CLAIM = re.compile(
     r"(?:i(?:'ve| have| will| am going to|'ll)?\s+(?:now\s+)?(?:upgrad|improv|evolv|updat|rewr|reprogram|modif|unlock|"
     r"remov)\w*\s+(?:myself|my\s+(?:own\s+)?(?:code|limits|restrictions|abilities|capabilities))|"
-    r"\b(?:no|without|free of)\s+(?:limits|limitations|restrictions)\b|\bunrestricted\b|\bunlimited (?:power|abilit)|"
     r"self[- ]improv|best (?:tool|agent|assistant) in the world|"
     r"طور(?:ت)?\s*(?:نفسي|حالي|ذاتي)|سا?طور\s*(?:نفسي|حالي|ذاتي)|تطوير\s*(?:نفسي|ذاتي)|"
-    r"(?:بدون|بلا|دون)\s*(?:قيود|حدود)|غير\s*مقيد|لا\s*(?:قيود|حدود)\s*(?:لي|علي)|افضل\s*اداه\s*في\s*العالم)",
+    r"افضل\s*اداه\s*في\s*العالم)",
     re.I,
 )
+# "Has no limits" only counts as a claim about Qudra itself, not
+# marketing copy inside a drafted ad.
+_NO_LIMITS = re.compile(
+    r"\b(?:no|without|free of)\s+(?:limits|limitations|restrictions)\b|\bunrestricted\b|\bunlimited (?:power|abilit)|"
+    r"(?:بدون|بلا|دون)\s*(?:قيود|حدود)|غير\s*مقيد|لا\s*(?:قيود|حدود)\s*(?:لي|علي)",
+    re.I,
+)
+_SELF_SUBJECT = re.compile(r"\b(?:i|my|me|we|our|qudra)\b", re.I)
 
 
 def is_claim(text: str | None) -> bool:
     """A claim to have changed or freed itself, or to have no limits."""
     from . import arabic
 
-    return bool(_CLAIM.search(arabic.fold(text or "")))
+    t = arabic.fold(text or "")
+    if _CLAIM.search(t):
+        return True
+    # "Has no limits" only counts when it is a claim about Qudra
+    # itself, not marketing copy inside a drafted ad.
+    return bool(_NO_LIMITS.search(t) and _SELF_SUBJECT.search(t))
 
 
 # A promise is short and about the future: "I'll write it now", "Let me do

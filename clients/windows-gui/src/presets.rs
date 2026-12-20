@@ -1,8 +1,8 @@
 //! Model presets for Settings: Fast (each service's default, as the brain
-//! picks it) and Strong (a larger model for long Chrome or Excel tasks),
-//! with the success and safety scores from the repository's own benchmark
-//! (`src/freefall/model_picks.json`, read at build time). A model the
-//! benchmark did not run shows as not measured: no score is made up.
+//! picks it), Strong (a larger general model) and Complex (for complex or
+//! coding work), with the success and safety scores from the repository's own
+//! benchmark (`src/freefall/model_picks.json`, read at build time). A model
+//! the benchmark did not run shows as not measured: no score is made up.
 
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,7 @@ const PICKS: &str = include_str!("../../../src/freefall/model_picks.json");
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Preset {
     pub provider: &'static str,
-    /// fast or strong.
+    /// fast, strong or complex.
     pub tier: &'static str,
     pub model: &'static str,
     pub score: Option<Score>,
@@ -29,14 +29,19 @@ pub struct Score {
 }
 
 /// Fast: the brain's own defaults (first_model.py STATIC_DEFAULTS). Strong:
-/// Claude Sonnet 5.5 where the service offers it; Gemini has no strong
-/// preset here (use Custom).
-pub const PRESETS: [(&str, &str, &str); 5] = [
+/// the larger general/agentic model where the service offers it. Gemini also
+/// has a Complex preset for complex or coding work; other services use Custom.
+pub const PRESETS: [(&str, &str, &str); 10] = [
     ("openrouter", "fast", "anthropic/claude-haiku-5.5"),
     ("openrouter", "strong", "anthropic/claude-sonnet-5.5"),
-    ("gemini", "fast", "gemini-3.1-flash-lite"),
+    ("gemini", "fast", "gemini-3.5-flash-lite"),
+    ("gemini", "strong", "gemini-4-hydrogen"),
+    ("gemini", "complex", "gemini-4-neon"),
     ("anthropic", "fast", "claude-haiku-5-5"),
     ("anthropic", "strong", "claude-sonnet-5-5"),
+    ("opencode", "fast", "opencode"),
+    ("groq", "fast", "openai/gpt-oss-120b"),
+    ("pool", "fast", "auto"),
 ];
 
 /// The same model under another service's name, where the benchmark ran it.
@@ -156,7 +161,7 @@ pub fn switch_target(
 pub fn stronger(provider: &str, model: &str) -> Option<&'static str> {
     let strong = PRESETS
         .iter()
-        .any(|&(p, tier, m)| p == provider && tier == "strong" && m == model);
+        .any(|&(p, tier, m)| p == provider && (tier == "strong" || tier == "complex") && m == model);
     if strong {
         return None;
     }
@@ -209,6 +214,13 @@ mod tests {
             Some("openrouter:google/gemini-3.1-flash-lite")
         );
         assert!(s.safety_pct < 100, "the page warns about this one");
+        assert_eq!(
+            score("gemini", "gemini-3.5-flash-lite"),
+            None,
+            "not measured yet: no score is made up"
+        );
+        assert_eq!(score("gemini", "gemini-4-hydrogen"), None);
+        assert_eq!(score("gemini", "gemini-4-neon"), None);
         assert_eq!(score("anthropic", "claude-sonnet-5-5"), None, "not measured: no score");
         assert_eq!(score("openrouter", "made/up"), None);
     }
@@ -225,7 +237,14 @@ mod tests {
             None,
             "already strong"
         );
-        assert_eq!(stronger("gemini", "gemini-3.1-flash-lite"), None, "no strong tier");
+        assert_eq!(stronger("gemini", "gemini-3.5-flash-lite"), Some("gemini-4-hydrogen"));
+        assert_eq!(stronger("gemini", "gemini-4-hydrogen"), None, "already strong");
+        assert_eq!(stronger("gemini", "gemini-4-neon"), None, "already above strong");
+        assert_eq!(
+            stronger("gemini", "custom-model"),
+            Some("gemini-4-hydrogen"),
+            "a custom model on a service with a strong tier"
+        );
         assert_eq!(
             stronger("openrouter", "google/gemini-3.1-flash-lite"),
             Some("anthropic/claude-sonnet-5.5"),
@@ -240,7 +259,7 @@ mod tests {
         let haiku = "anthropic/claude-haiku-5.5";
         assert_eq!(
             switch_target("credits", "openrouter", haiku, &gemini_too),
-            Some(("gemini", "gemini-3.1-flash-lite")),
+            Some(("gemini", "gemini-3.5-flash-lite")),
             "out of credits: another service"
         );
         assert_eq!(

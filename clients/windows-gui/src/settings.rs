@@ -17,11 +17,11 @@ pub struct Provider {
     pub label: &'static str,
     /// The variable the brain reads the key from (its DEFAULT_KEY_ENVS).
     pub key_env: &'static str,
-    /// The brain's own starting model for the service (first_model.py).
+    /// The app's starting model for the service (its fast preset).
     pub default_model: &'static str,
 }
 
-pub const PROVIDERS: [Provider; 3] = [
+pub const PROVIDERS: [Provider; 6] = [
     Provider {
         id: "openrouter",
         label: "OpenRouter",
@@ -32,7 +32,7 @@ pub const PROVIDERS: [Provider; 3] = [
         id: "gemini",
         label: "Google Gemini",
         key_env: "GEMINI_API_KEY",
-        default_model: "gemini-3.1-flash-lite",
+        default_model: "gemini-3.5-flash-lite",
     },
     Provider {
         id: "anthropic",
@@ -40,7 +40,38 @@ pub const PROVIDERS: [Provider; 3] = [
         key_env: "ANTHROPIC_API_KEY",
         default_model: "claude-haiku-5-5",
     },
+    Provider {
+        id: "groq",
+        label: "Groq (free tier)",
+        key_env: "GROQ_API_KEY",
+        default_model: "openai/gpt-oss-120b",
+    },
+    Provider {
+        id: "opencode",
+        label: "OpenCode",
+        key_env: "",
+        default_model: "opencode",
+    },
+    // $0: free-tier models of every free key the user stored, switching to
+    // the next when one says its quota is used (the brain's `pool:` provider).
+    Provider {
+        id: "pool",
+        label: "Free (auto)",
+        key_env: "",
+        default_model: "auto",
+    },
 ];
+
+/// The free pool's service id, and the keys its members use.
+pub const POOL_ID: &str = "pool";
+pub const POOL_KEY_ENVS: [&str; 3] = ["GEMINI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY"];
+
+/// The free pool has at least one member key.
+pub fn pool_ready(keys: &dyn KeyStore) -> bool {
+    POOL_KEY_ENVS
+        .iter()
+        .any(|e| keys.get(e).is_some() || std::env::var_os(e).is_some())
+}
 
 pub fn provider(id: &str) -> Option<&'static Provider> {
     PROVIDERS.iter().find(|p| p.id == id)
@@ -224,7 +255,7 @@ impl Settings {
         if m.is_empty() { self.provider().default_model } else { m }
     }
 
-    /// `FREEFALL_PROVIDER` for the brain, e.g. `gemini:gemini-3.1-flash-lite`.
+    /// `FREEFALL_PROVIDER` for the brain, e.g. `gemini:gemini-3.5-flash-lite`.
     pub fn spec(&self) -> String {
         format!("{}:{}", self.provider().id, self.model())
     }
@@ -259,7 +290,19 @@ impl Settings {
         // before the app's, so a long Drive task ends cleanly, not "timed out".
         let seconds = crate::task::seconds_for(crate::task::budget_turns(self.max_turns.min(MAX_TURNS)));
         env.push(("FREEFALL_MAX_SECONDS".to_string(), (seconds - 15).to_string()));
-        if let Some(key) = keys.get(p.key_env) {
+        if p.id == POOL_ID {
+            // The free pool uses every free key the user stored.
+            for env_name in POOL_KEY_ENVS {
+                if env_name != GEMINI_KEY_ENV
+                    && let Some(key) = keys.get(env_name)
+                {
+                    env.push((env_name.to_string(), key));
+                }
+            }
+            if let Some(key) = keys.get(GEMINI_KEY_ENV) {
+                env.push((GEMINI_KEY_ENV.to_string(), key));
+            }
+        } else if let Some(key) = keys.get(p.key_env) {
             env.push((p.key_env.to_string(), key));
         }
         // Speech to text is always named (the brain runs with
@@ -272,6 +315,7 @@ impl Settings {
         }
         if let Some(key) = key
             && p.key_env != GEMINI_KEY_ENV
+            && p.id != POOL_ID
         {
             env.push((GEMINI_KEY_ENV.to_string(), key));
         }
@@ -399,6 +443,25 @@ impl KeyStore for MemKeys {
 mod tests {
 
     #[test]
+    fn the_free_pool_gets_every_free_key_and_needs_one() {
+        let keys = MemKeys::default();
+        let s = Settings {
+            provider: POOL_ID.into(),
+            ..Settings::default()
+        };
+        assert!(!pool_ready(&keys) || std::env::var_os("GEMINI_API_KEY").is_some());
+        keys.set("GROQ_API_KEY", "q-key").unwrap();
+        keys.set("GEMINI_API_KEY", "g-key").unwrap();
+        keys.set("ANTHROPIC_API_KEY", "a-key").unwrap();
+        assert!(pool_ready(&keys));
+        let env = s.brain_env(&keys);
+        assert!(env.contains(&("FREEFALL_PROVIDER".into(), "pool:auto".into())));
+        assert!(env.contains(&("GROQ_API_KEY".into(), "q-key".into())));
+        assert_eq!(env.iter().filter(|(k, _)| k == "GEMINI_API_KEY").count(), 1, "once");
+        assert!(!env.iter().any(|(k, _)| k == "ANTHROPIC_API_KEY"), "only free keys");
+    }
+
+    #[test]
     fn push_to_talk_uses_gemini_only_with_its_key_and_never_when_kept_local() {
         let keys = MemKeys::default();
         let mut s = Settings::default();
@@ -446,7 +509,7 @@ mod tests {
         assert_eq!(
             s.brain_env(&keys),
             [
-                ("FREEFALL_PROVIDER".into(), "gemini:gemini-3.1-flash-lite".into()),
+                ("FREEFALL_PROVIDER".into(), "gemini:gemini-3.5-flash-lite".into()),
                 ("FREEFALL_BRAND".into(), "Qudra".into()),
                 ("FREEFALL_PACE".into(), "normal".into()),
                 ("FREEFALL_ROUTE".into(), "on".into()),

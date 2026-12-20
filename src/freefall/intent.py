@@ -109,6 +109,126 @@ _FOLLOW = {
 }
 FOLLOW_MAX_WORDS = 5
 
+# Delegation replies: the user leaves the choice to Qudra ("you choose",
+# "whatever you want", "انت اختار", "اللي بدك ياه", "لا عاد تسالني"). They
+# approve picking the sensible option already offered instead of asking again.
+_DELEGATE_FILLER = {
+    "ok",
+    "okay",
+    "yes",
+    "yeah",
+    "sure",
+    "fine",
+    "go",
+    "ahead",
+    "please",
+    "plz",
+    "now",
+    "then",
+    "just",
+    "so",
+    "do",
+    "it",
+    "من",
+    "فضلك",
+    "لو",
+    "سمحت",
+    "تفضل",
+    "يلا",
+    "يالله",
+    "طيب",
+    "تمام",
+    "ماشي",
+    "اوكي",
+    "اوك",
+    "اي",
+    "ايه",
+    "ايوه",
+    "ايوا",
+    "نعم",
+    "اكيد",
+    "خلاص",
+    "سوي",
+    "سويه",
+    "سويها",
+    "سوها",
+    "نفذ",
+    "نفذه",
+    "نفذها",
+    "طبق",
+    "طبقه",
+    "طبقها",
+    "اعمل",
+    "اعمله",
+    "اعملها",
+    "حسنا",
+    "حسن",
+    "و",
+    "وانت",
+    "وانتي",
+    "وانتو",
+}
+_DELEGATION = re.compile(
+    r"^(?:"
+    # English
+    r"(?:you|u)\s+(?:choose|pick|decide|select|call|take\s+it)|"
+    r"(?:you\s+are|youre)\s+the\s+boss|"
+    r"(?:choose|pick|decide|select|do)\s+(?:for\s+me|for\s+us|it\s+for\s+me|it\s+for\s+us)|"
+    r"(?:choose|pick|decide|select)\s+(?:one|any|the\s+(?:best|better|sensible|obvious|default)|"
+    r"what(?:ever)?(?:'s|\s+is)?\s*(?:best|better|good|fine|easier)?|whichever)|"
+    r"just\s+(?:choose|pick|decide|select|go\s+with\s+(?:one|it|what\s+you\s+(?:think|want|like)))|"
+    r"(?:up\s+to\s+you|your\s+(?:call|choice|pick|decision))|"
+    r"(?:use|follow)\s+(?:your|ur)\s+(?:judgment|judgement|discretion|brain|best\s+judgment)|"
+    r"(?:whatever|anything)\s+(?:you\s+)?(?:want|like|think|prefer|choose|pick|decide|say|suggest|"
+    r"recommend|works|works\s+for\s+you|is\s+(?:best|better|good|fine|ok|okay|easier|simpler)|"
+    r"seems\s+(?:best|better|good|fine)|you\s+think\s+is\s+(?:best|better|right|good)|"
+    r"you\s+feel\s+is\s+(?:best|better|right|good)|suits|fits)|"
+    r"(?:any|either)(?:\s+one|\s+of\s+them)?\s+(?:is\s+)?(?:fine|good|ok|okay|works|will\s+do)|"
+    r"any(?:thing)?\s+works|"
+    r"(?:i\s+)?(?:dont|do\s+not)\s+care|idc|"
+    r"(?:doesnt|does\s+not)\s+matter|"
+    r"(?:surprise\s+me)|"
+    r"(?:dont|do\s+not|stop|no\s+need\s+to|no\s+more)\s+(?:me\s+)?(?:ask|asking)(?:\s+me)?(?:\s+again)?|"
+    r"stop\s+asking(?:\s+me)?|no\s+(?:more\s+)?questions|without\s+asking|"
+    r"(?:do\s+)?(?:whatever|what)\s+you\s+(?:want|think|like|feel|prefer)|"
+    r"go\s+with\s+(?:what|whichever)\s+you\s+(?:think|want|like|prefer)|"
+    # Arabic (folded: hamza/alef forms, ta marbuta, alef maqsura, diacritics)
+    r"(?:و?انت|و?انتي|و?انتو)\s+(?:اختار|اختر|اختاري|اختاروا|قرر|قرري|حدد|حددي|اختيار)|"
+    r"(?:اختار|اختر|اختاري|اختاروا|قرر|قرري|حدد|حددي)\s*(?:و?انت|و?انتي|و?انتو)?|"
+    r"(?:اللي|يلي|شو\s+ما|اي\s+شي|ايش\s+ما)\s+(?:بدك|بدكم|تريد|تريدين|تحب|تحبين|تشوفه|تشوفيه|"
+    r"تشوف|تختار|تختاري|ترتاح\s+له|يناسبك|تناسبك|مناسب|افضل|احسن)\s*(?:ياه|ايه|ه|ها)?|"
+    r"(?:اللي|يلي)\s+(?:تريده|تريديه|تحبه|تحبيه|تشوفه|تشوفيه|تختاره|تختاريه)|"
+    r"(?:على\s+)?(?:كيفك|راحتك|مزاجك)|براحتك|زي\s+ما\s+بدك|كما\s+تريد|كما\s+تحب|"
+    r"(?:القرار|الاختيار)\s+(?:الك|لك|عندك|بايدك|بيدك)|"
+    r"(?:لا|ما|مش)\s+(?:عاد|بعد)?\s*(?:تسالني|تسال|تسالي|تعيد\s+السؤال|تعيد\s+علي\s+السؤال|"
+    r"تكرر\s+السؤال|تسالني\s+بعد)|"
+    r"(?:وقف|اوقف|خلص|بطل)\s+(?:تسال|السؤال|الاسئله|تسالني)|"
+    r"(?:بدون|بلا)\s+(?:ما\s+)?(?:تسال|اسئله|سؤال)|"
+    r"ما\s+بدي\s+(?:اسئله|تسالني)|"
+    r"ما\s+يهم|مش\s+مهم|ما\s+تفرق|اي\s+واحد|اي\s+شي\s+يمشي"
+    r")$"
+)
+
+
+def _plain(text: str) -> list[str]:
+    """Folded, lower-case words without punctuation."""
+    t = arabic.fold(text or "").lower()
+    return re.sub(r"[^\w\s]+", " ", t).split()
+
+
+def is_delegation(text: str) -> bool:
+    """The user leaves the decision to Qudra: "you choose", "whatever you
+    want", "انت اختار", "اللي بدك ياه", "لا عاد تسالني"."""
+    words = _plain(text)
+    while words and words[0] in _DELEGATE_FILLER:
+        words.pop(0)
+    while words and words[-1] in _DELEGATE_FILLER:
+        words.pop()
+    if not words or len(words) > 10:
+        return False
+    return bool(_DELEGATION.fullmatch(" ".join(words)))
+
+
 # Apps people name, by the words they use (folded, lower case).
 APP_WORDS = {
     "chrome",
@@ -288,10 +408,14 @@ def _words(text: str) -> list[str]:
 
 
 def is_followup(text: str) -> bool:
-    """A short reply that only says go on: "اي يلا طبق", "كمل", "do it"."""
+    """A short reply that only says go on: "اي يلا طبق", "كمل", "do it".
+    Delegation ("you choose", "اللي بدك ياه") is a go-on too: it approves
+    picking the sensible option already offered."""
     words = [w.strip(".") for w in _words(text)]
     words = [w for w in words if w]
-    return 0 < len(words) <= FOLLOW_MAX_WORDS and all(w in _FOLLOW for w in words)
+    if 0 < len(words) <= FOLLOW_MAX_WORDS and all(w in _FOLLOW for w in words):
+        return True
+    return is_delegation(text)
 
 
 _SELF = re.compile(

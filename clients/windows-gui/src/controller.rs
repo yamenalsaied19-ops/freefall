@@ -1057,7 +1057,14 @@ impl Controller {
         // Extra turns to finish an open checklist: only within today's cap.
         a.budget_usd = live_budget(&self.budget());
         let p = s.provider();
-        if self.keys.get(p.key_env).is_none() && std::env::var_os(p.key_env).is_none() {
+        if p.id == settings::POOL_ID && !settings::pool_ready(&*self.keys) {
+            return self.fail(
+                "Free (auto) needs at least one free key: Gemini (aistudio.google.com), OpenRouter or Groq. \
+                 Pick that service in Settings, paste its key, then pick Free (auto) again."
+                    .to_string(),
+            );
+        }
+        if !p.key_env.is_empty() && self.keys.get(p.key_env).is_none() && std::env::var_os(p.key_env).is_none() {
             return self.fail(format!("Add your {} API key in Settings first.", p.label));
         }
         if a.mode == Mode::Drive && !drive_ok {
@@ -1294,8 +1301,8 @@ mod tests {
     #[test]
     fn a_switch_names_a_known_service_and_a_plain_model_only() {
         assert_eq!(
-            override_of("gemini:gemini-3.1-flash-lite"),
-            Some(("gemini".into(), "gemini-3.1-flash-lite".into()))
+            override_of("gemini:gemini-3.5-flash-lite"),
+            Some(("gemini".into(), "gemini-3.5-flash-lite".into()))
         );
         assert_eq!(override_of("evil:x"), None);
         assert_eq!(override_of("openrouter:"), None);
@@ -1316,7 +1323,7 @@ mod tests {
                 switch_label,
                 ..
             } => {
-                assert_eq!(switch_to.as_deref(), Some("gemini:gemini-3.1-flash-lite"));
+                assert_eq!(switch_to.as_deref(), Some("gemini:gemini-3.5-flash-lite"));
                 assert_eq!(switch_label.as_deref(), Some("Google Gemini (fast)"));
             }
             other => panic!("{other:?}"),

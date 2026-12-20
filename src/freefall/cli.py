@@ -129,6 +129,8 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        "opencode",  # the opencode CLI is local: no key
+        "pool",  # the free pool: each member checks its own key
         "parakeet",
         "canary",
         "whisper",

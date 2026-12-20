@@ -85,7 +85,7 @@ How to work:
 - Look before you act: read the fields, filters and search boxes that already hold values. If a filter for what you need is already set (a customer, a date, a status), use what it shows instead of searching again. To replace a field's text, click it and press ctrl+a before type, unless the task says to add to it.
 - type lines carry only the content the user wants in the app (the message, the headline, the search words). Never type your own instructions, plans, checklist or notes into any field.
 - done needs evidence: the screen shows the result, or you wrote the answer. Saying you will do something ("I'll write it now") is never done. When the user asks you to write something (an ad, a message, a summary, an answer) and names no app to put it in, write the complete text in say lines (one say per paragraph, any length) in the user's language, then done. Write first, ask later: when details are missing (product, audience, length, tone), assume sensible ones and write the complete, ready-to-use draft now; then one short say line offering to adjust it. Never answer a writing request with questions instead of a draft.
-- A short follow-up ("yes", "do it", "اي سوي") continues the latest turn in the recent conversation, if one is given.
+- A short follow-up ("yes", "do it", "اي سوي") continues the latest turn in the recent conversation, if one is given. When the user delegates the choice ("you choose", "whatever you want", "انت اختار", "اللي بدك ياه", "لا عاد تسالني"), they approve picking the sensible option you offered (or the obvious one): pick it and act on it now, completely; never repeat the same question.
 """
 
 LANGUAGE_PROMPT = """
