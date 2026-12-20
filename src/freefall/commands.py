@@ -11,6 +11,10 @@ One command per line; a line is executed as soon as its newline arrives.
     point "Click the Apply button"   (hand one mouse step to the pointer lane)
     open "Safari" | open "Downloads"  (open or bring forward an app, or open a
                                        folder; the client resolves the name)
+    run_python | write_file "path"   (workbench, see workbench.py: the code
+                                      or the file's text is the fenced block
+                                      on the lines right after the verb line)
+    read_file "path" | list_dir ["path"] | fetch "https://..."
     copy X Y W H        (copy that part of the screenshot to the clipboard as
                          an image; the brain crops the frame, the client only
                          puts the picture on the clipboard)
@@ -68,6 +72,17 @@ VERBS = {
     "copy",
     "wait_answer",
 } | INK_VERBS
+# The workbench (workbench.py): run in the brain, in Python, never sent to the
+# client. BLOCK_VERBS take a fenced block on the lines after the verb line.
+# None of them is in MUTATING, POINTER or GUIDE_VERBS (Guide refuses them).
+WORKBENCH_VERBS = {"run_python", "read_file", "write_file", "list_dir", "fetch"}
+BLOCK_VERBS = {"run_python", "write_file"}
+# The workbench verbs that ask the user once per task before they run.
+WORKBENCH_ASKS = BLOCK_VERBS
+MAX_BLOCK_CHARS = 64 * 1024
+MAX_PATH_CHARS = 1_000
+MAX_URL_CHARS = 2_000
+VERBS |= WORKBENCH_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
     "double_click": "double",
@@ -369,6 +384,39 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     return Command(kind, args, line, index, source=raw if raw != line else None)
 
 
+def _workbench_line(verb: str, verb_word: str, rest: str, raw: str, index: int) -> Parsed | None:
+    """`run_python`, `write_file "path"` (their block comes later, from the
+    LineParser), `read_file "path"`, `list_dir ["path"]`, `fetch "url"`."""
+    if rest.startswith(":"):
+        rest = rest[1:].strip()
+    quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]
+    if verb_word[0].isupper() and rest and not quoted:
+        return None  # prose
+    if _unterminated_quote(rest):
+        return Rejected(raw, "unterminated quoted string", index)
+    if verb == "run_python":
+        if rest:
+            return Rejected(raw, "run_python takes no arguments: put the code in a fenced block on the next lines", index)
+        return Command(verb, {"body": None}, raw, index)
+    if verb == "list_dir" and not rest:
+        return Command(verb, {"path": "."}, raw, index)
+    if not quoted:
+        what = "a quoted URL" if verb == "fetch" else "a quoted path"
+        return Rejected(raw, f"{verb} needs {what}", index)
+    text = _unquote(rest).strip()
+    limit = MAX_URL_CHARS if verb == "fetch" else MAX_PATH_CHARS
+    if not text or len(text) > limit or not text.isprintable():
+        return Rejected(raw, f"{verb} needs 1-{limit} printable characters", index)
+    if verb == "fetch":
+        if not text.lower().startswith("https://"):
+            return Rejected(raw, "fetch takes https:// URLs only", index)
+        return Command(verb, {"url": text}, raw, index)
+    args: dict[str, Any] = {"path": text}
+    if verb == "write_file":
+        args["body"] = None
+    return Command(verb, args, raw, index)
+
+
 def parse_line(
     line: str, *, width: int | None = None, height: int | None = None, index: int = 0, elements=None
 ) -> Parsed | None:
@@ -425,6 +473,9 @@ def parse_line(
         if label is None:
             return bad('point X Y takes an optional quoted label: point X Y "label"')
         return Command("point_at", {"x": xy[0], "y": xy[1], "label": label}, raw, index)
+
+    if verb in WORKBENCH_VERBS:
+        return _workbench_line(verb, m.group(1), rest, raw, index)
 
     if verb in INK_VERBS:
         return draw.parse(verb, verb_word, rest, raw, index, in_bounds, (width, height), elements, Command)
@@ -660,6 +711,10 @@ class LineParser:
     in_fence: bool = False
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
+    # A run_python / write_file line waiting for its fenced block: the line,
+    # then the block's lines once its opening fence came (None before).
+    pending: Command | None = None
+    block: list[str] | None = None
     elements: Any = None  # the element table shown to the model this turn
 
     def __post_init__(self) -> None:
@@ -680,9 +735,44 @@ class LineParser:
 
     def flush(self) -> list[Parsed]:
         line, self.buffer = self.buffer, ""
-        return self._line(line) if line.strip() else []
+        out = self._line(line) if line.strip() else []
+        if self.pending is not None:
+            cmd, self.pending, opened = self.pending, None, self.block is not None
+            self.block = None
+            why = ": its fenced block never closed" if opened else " needs a fenced block on the next lines"
+            out.append(Rejected(cmd.raw, f"{cmd.verb}{why}; nothing ran", cmd.index))
+        return out
+
+    def _block_line(self, line: str) -> list[Parsed]:
+        """A line while a block verb waits for, or reads, its fenced block.
+        A line that is not a fence, before the block opened, refuses the verb
+        and is then parsed as usual."""
+        cmd = self.pending
+        stripped = line.strip()
+        if self.block is None:
+            if not stripped:
+                return []
+            if stripped.startswith("```"):
+                self.block = []
+                return []
+            self.pending = None
+            why = f"{cmd.verb} needs a fenced block (```) right after it; nothing ran"
+            return [Rejected(cmd.raw, why, cmd.index), *self._line(line)]
+        if stripped == "```" or (stripped.startswith("```") and not stripped.strip("`")):
+            body = "\n".join(self.block)
+            self.pending, self.block = None, None
+            if len(body) > MAX_BLOCK_CHARS:
+                return [Rejected(cmd.raw, f"{cmd.verb} block over {MAX_BLOCK_CHARS} characters; nothing ran", cmd.index)]
+            return [Command(cmd.verb, {**cmd.args, "body": body}, cmd.raw, cmd.index)]
+        if sum(len(b) + 1 for b in self.block) <= MAX_BLOCK_CHARS:
+            self.block.append(line.rstrip("\r"))
+        else:
+            self.block.append("")  # over the cap: counted, refused at the closing fence
+        return []
 
     def _line(self, line: str) -> list[Parsed]:
+        if self.pending is not None:
+            return self._block_line(line)
         stripped = line.strip()
         if stripped.startswith("```"):
             self.in_fence = not self.in_fence
@@ -703,6 +793,9 @@ class LineParser:
                 self.prose.append(stripped)
             return []
         self.count += 1
+        if isinstance(p, Command) and p.verb in BLOCK_VERBS and p.args.get("body") is None:
+            self.pending, self.block = p, None  # emitted once its block closes
+            return []
         return [p]
 
 

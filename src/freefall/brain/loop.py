@@ -25,7 +25,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from .. import answers, evidence, stability
-from .. import checklist, intent, ocr_quality, self_prompt
+from .. import checklist, intent, ocr_quality, self_prompt, workbench
 from ..commands import (
     BRAIN_ONLY_VERBS,
     GUIDE_VERBS,
@@ -34,6 +34,8 @@ from ..commands import (
     MAX_STROKES_PER_TURN,
     MUTATING,
     NORM1000,
+    WORKBENCH_ASKS,
+    WORKBENCH_VERBS,
     Command,
     LineParser,
     Rejected,
@@ -609,6 +611,11 @@ class Brain:
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
         self._checklist_items: list[dict] = []
+        # The workbench (workbench.py): the user's answer to this task's one
+        # question before code runs or files are written (None: not asked
+        # yet), and whether a workbench step succeeded in this run.
+        self._workbench_allowed: bool | None = None
+        self._worked_in_run = False
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
@@ -1499,6 +1506,9 @@ class Brain:
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
+        if cmd.verb in WORKBENCH_VERBS:
+            await self._workbench(cmd, timing, assessment)
+            return
         if "draw_checked" not in timing.extra and self.refuses_draw(cmd, timing, assessment):
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
@@ -1698,6 +1708,80 @@ class Brain:
                 self.draw_budget.release(cmd)  # not on screen: its kept slot is free
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
+        self._finish_timing(timing)
+
+    async def _ask_workbench(self, cmd: Command) -> bool:
+        """Ask the user once per task before the first run_python or
+        write_file, through the gate's confirmation (the app's prompt, or the
+        terminal's). Deny by default: no way to ask, no answer, a timeout or
+        an error is a no. The user's "confirmations off" setting does not
+        skip it: the gate's finalize, which applies that setting, is not used."""
+        confirm = self.gate.confirm
+        if confirm is None:
+            return False
+        verdict = Verdict("confirm", workbench.ask_text(self.cfg.language))
+        try:
+            if self.cfg.app_client:
+                ok = await confirm(cmd, verdict)
+            else:
+                ok = await self._ask_terminal(confirm, cmd, verdict)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # a broken prompt is a no, never a yes
+            self._log("workbench_ask_failed", error=type(exc).__name__)
+            return False
+        return ok is True
+
+    async def _workbench(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
+        """Run a workbench line in Python, here in the brain. Never sent to
+        the client, never a screen action. The result goes back to the
+        planner as feedback, cut to workbench.FEEDBACK_CHARS."""
+        if assessment is not None:
+            assessment.cancel()
+        result: workbench.Result | None = None
+        if cmd.verb in ("run_python", "write_file") and cmd.args.get("body") is None:
+            result = workbench.Result(False, f"{cmd.verb} needs a fenced block with the code or text")
+        elif cmd.verb in WORKBENCH_ASKS:
+            if self._workbench_allowed is None:
+                self._workbench_allowed = await self._ask_workbench(cmd)
+                self._log("workbench_asked", allowed=self._workbench_allowed)
+            if self._stopping():
+                self._skip_stopped(cmd, timing)
+                return
+            if not self._workbench_allowed:
+                timing.extra["verdict"] = "deny"
+                result = workbench.Result(
+                    False,
+                    "the user did not allow running code or writing files for this task. Do not ask again with "
+                    "run_python or write_file; do the task another way, or tell the user with say.",
+                )
+        if result is None:
+            timing.extra["verdict"] = "allow"
+            try:
+                if cmd.verb == "run_python":
+                    result = await workbench.run_python(cmd.args["body"], should_stop=self._stopping)
+                elif cmd.verb == "write_file":
+                    result = await asyncio.to_thread(workbench.write_file, cmd.args["path"], cmd.args["body"])
+                elif cmd.verb == "read_file":
+                    result = await asyncio.to_thread(workbench.read_file, cmd.args["path"])
+                elif cmd.verb == "list_dir":
+                    result = await asyncio.to_thread(workbench.list_dir, cmd.args["path"])
+                else:
+                    result = await workbench.fetch(cmd.args["url"])
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                result = workbench.Result(False, f"{type(exc).__name__}: {exc}")
+        timing.dispatched_t = self.clock.now()
+        if result.ok:
+            self._worked_in_run = True
+        else:
+            timing.extra["error"] = "workbench"
+        what = cmd.raw if cmd.verb != "run_python" else f"run_python ({len(cmd.args.get('body') or '')} chars)"
+        self.confirmed.append(f"{what} ({'ok' if result.ok else 'failed'})")
+        self.feedback.append(workbench.for_planner(what, result))
+        self.print(f"  WORKBENCH {what}: {'ok' if result.ok else 'failed'}")
+        self._log("workbench", verb=cmd.verb, ok=result.ok)
         self._finish_timing(timing)
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
@@ -2074,8 +2158,11 @@ class Brain:
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)
-                assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
-                assessments.append(assessment)
+                if p.verb in WORKBENCH_VERBS:
+                    assessment = None  # runs in the brain, never on the screen: _workbench decides
+                else:
+                    assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
+                    assessments.append(assessment)
                 queue.put_nowait((p, t, assessment, plan))
                 if p.verb in ("done", "wait_answer"):
                     done_queued = True  # nothing after it runs: a question is sent once
@@ -2733,7 +2820,7 @@ class Brain:
     def _only_promised(self, summary: str) -> bool:
         """Nothing acted in this run, and all Freefall wrote is a promise
         ("I'll write it now"): the deliverable is missing."""
-        if self._acted_in_run or self.cfg.guide:
+        if self._acted_in_run or self._worked_in_run or self.cfg.guide:
             return False
         words = [*self.said, summary]
         return any(evidence.is_promise(w) for w in words) and not evidence.delivered(self.said)
@@ -3003,6 +3090,12 @@ class Brain:
                     continue
                 result.status, result.summary = "unverified", self._done_summary
                 result.error = "the plan still had unfinished steps: " + "; ".join(open_steps[:4])
+                break
+            if self._done_summary is not None and self._worked_in_run and not self._acted_in_run:
+                # Only workbench work (files, code, fetches) and nothing on
+                # screen: its results were checked as they came back, and a
+                # screenshot cannot show them. The summary is the answer.
+                result.status, result.summary = "done", self._done_summary
                 break
             if self._done_summary is not None:
                 summary = self._done_summary

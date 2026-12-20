@@ -20,6 +20,8 @@ from ..commands import (
     ELEMENT_REF_VERBS,
     GUIDE_VERBS,
     MUTATING,
+    WORKBENCH_ASKS,
+    WORKBENCH_VERBS,
     Command,
     describe_command,
     parse_line,
@@ -179,6 +181,23 @@ class WireGate(SafetyGate):
         s = self.s
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
+        if cmd.verb in WORKBENCH_ASKS:
+            # The workbench's one question per task (Brain._ask_workbench):
+            # the honest text as it is, no command id (nothing goes to the
+            # client), category risk so no trust setting pre-approves it.
+            # No answer in 60 s is a no.
+            approved = await s.request(
+                key,
+                "confirm.request",
+                60,
+                confirm_id=key,
+                cmd_id=None,
+                summary=verdict.reason,
+                countdown_s=60,
+                category="risk",
+            )
+            await s.label("Working")
+            return approved is True
         # A floor on the target names what the line lands on: `press space
         # (button "Delete selected")`, `press #2 (button "OK" in dialog ...)`.
         target = (
@@ -607,10 +626,12 @@ class SessionBrain(Brain):
         return el
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
-        if cmd.verb == "point" or cmd.verb in BRAIN_ONLY_VERBS or self.refuses(cmd):
+        if cmd.verb == "point" or cmd.verb in BRAIN_ONLY_VERBS or cmd.verb in WORKBENCH_VERBS or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
             # Guide mode refuses acting lines before they get a command id.
+            # Workbench lines run in the brain (Brain._workbench): never a
+            # command id, never sent to the client.
             return await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
         s = self.executor.s
         if (self.interrupted.is_set() or self.killswitch.stopped) and not self._releasing:
