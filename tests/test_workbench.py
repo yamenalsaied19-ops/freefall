@@ -340,3 +340,79 @@ def test_workbench_lines_never_reach_the_client_and_the_question_is_honest(monke
     asyncio.run(run())
     assert not (ws_root / "hello.txt").exists()
     assert "did not allow" in seen[1][1]
+
+
+# ------------------------------------- a done after a failed step (G1 bug)
+def test_a_done_after_a_denied_step_does_not_end_the_task(ws_root):
+    # The app showed "Answered" with no file: the planner wrote run_python and
+    # done in one reply, the user said no, and that done was accepted.
+    brain, provider, _, _ = make([RUN + 'done "saved result.txt"\n', 'say "I did not save it."\ndone "not saved"\n'])
+
+    async def confirm(cmd, verdict):
+        return False
+
+    brain.gate.confirm = confirm
+    result = asyncio.run(brain.run("save it"))
+    assert len(provider.calls) == 2, "the done in the denied reply did not end the task"
+    assert "did not run, done included" in told(provider)
+    assert result.summary == "not saved" and not (ws_root / "ran.txt").exists()
+    assert any("saved result.txt" in c and "skipped" in c for c in brain.confirmed)
+
+
+def test_a_done_after_code_that_failed_does_not_end_the_task(ws_root):
+    failing = 'run_python\n```\nraise ValueError("no")\n```\n'
+    brain, provider, _, _ = make([failing + 'done "all good"\n', 'done "it failed: ValueError"\n'])
+
+    async def confirm(cmd, verdict):
+        return True
+
+    brain.gate.confirm = confirm
+    result = asyncio.run(brain.run("compute"))
+    assert len(provider.calls) == 2
+    assert "ValueError" in told(provider)
+    assert result.summary == "it failed: ValueError"
+
+
+def test_the_engine_log_records_the_question_and_each_step(ws_root, monkeypatch, tmp_path):
+    from freefall import engine_log
+
+    monkeypatch.setenv(engine_log.LOG_DIR_ENV, str(tmp_path))
+    brain, _, _, _ = make([WRITE, 'done "saved"\n'])
+
+    async def confirm(cmd, verdict):
+        return True
+
+    brain.gate.confirm = confirm
+    asyncio.run(brain.run("save"))
+    (log,) = list(tmp_path.glob("engine-*.log"))
+    text = log.read_text(encoding="utf-8")
+    assert "[workbench] asking the user verb=write_file" in text
+    assert "[workbench] answer allowed=yes" in text
+    assert "[workbench] write_file ok=yes" in text
+    assert "hi" not in text.split("[workbench]", 1)[1], "never the file's text"
+
+
+def test_drive_mode_asks_and_a_denied_done_never_reaches_the_client(monkeypatch, ws_root):
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [[*RUN.splitlines(), 'done "saved"'], ['say "not saved"', 'done "not saved"']], seen)
+
+    async def run():
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="save it")
+            q = await until(ws, "confirm.request")
+            assert q["category"] == "risk" and "Allow?" in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            lines = []
+            while True:
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                lines.append(c["line"])
+                await ack(ws, c)
+                if c["line"].startswith("done"):
+                    break
+            assert lines == ['say "not saved"', 'done "not saved"'], "the first done was never sent"
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    assert not (ws_root / "ran.txt").exists() and len(seen) == 2

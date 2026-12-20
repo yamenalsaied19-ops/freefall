@@ -25,7 +25,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from .. import answers, evidence, stability
-from .. import checklist, intent, ocr_quality, self_prompt, workbench
+from .. import checklist, engine_log, intent, ocr_quality, self_prompt, workbench
 from ..commands import (
     BRAIN_ONLY_VERBS,
     GUIDE_VERBS,
@@ -1743,8 +1743,10 @@ class Brain:
             result = workbench.Result(False, f"{cmd.verb} needs a fenced block with the code or text")
         elif cmd.verb in WORKBENCH_ASKS:
             if self._workbench_allowed is None:
+                engine_log.write("workbench", "asking the user", verb=cmd.verb)
                 self._workbench_allowed = await self._ask_workbench(cmd)
                 self._log("workbench_asked", allowed=self._workbench_allowed)
+                engine_log.write("workbench", "answer", allowed="yes" if self._workbench_allowed else "no")
             if self._stopping():
                 self._skip_stopped(cmd, timing)
                 return
@@ -1777,10 +1779,23 @@ class Brain:
             self._worked_in_run = True
         else:
             timing.extra["error"] = "workbench"
+            # The rest of this reply was written as if this step worked: a
+            # `done` after it must not end the task as answered (G1 bug: a
+            # denied run_python, then done, showed "Answered" with no file).
+            # Skipped like the lines after a refused one; the planner gets
+            # the result next turn.
+            self._refused_turn = True
+            self._note_refusal("workbench_failed")
         what = cmd.raw if cmd.verb != "run_python" else f"run_python ({len(cmd.args.get('body') or '')} chars)"
         self.confirmed.append(f"{what} ({'ok' if result.ok else 'failed'})")
         self.feedback.append(workbench.for_planner(what, result))
+        if not result.ok:
+            self.feedback.append(
+                f"Because {what} did not succeed, the lines after it in that reply did not run, done included. "
+                "Do not claim it worked: fix it, do it another way, or tell the user with say what happened."
+            )
         self.print(f"  WORKBENCH {what}: {'ok' if result.ok else 'failed'}")
+        engine_log.write("workbench", cmd.verb, ok="yes" if result.ok else "no")
         self._log("workbench", verb=cmd.verb, ok=result.ok)
         self._finish_timing(timing)
 
