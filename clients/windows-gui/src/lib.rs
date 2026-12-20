@@ -18,6 +18,8 @@ pub mod hotkey;
 pub mod island;
 pub mod island_model;
 pub mod ledger;
+pub mod live_audio;
+pub mod live_ui;
 pub mod msg;
 pub mod pill;
 pub mod presets;

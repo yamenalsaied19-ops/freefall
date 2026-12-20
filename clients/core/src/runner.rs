@@ -385,6 +385,67 @@ pub fn run_with_output(
     outcome
 }
 
+/// Live (live.rs): one long session against the brain at `brain`. Live acts
+/// on the whole screen, so it needs what Drive needs: the user's consent
+/// (`drive_consent`) and a confirmer (Deny by default). The consent gate
+/// runs before the first frame, as for a task.
+pub fn run_live(
+    client_name: &str,
+    brain: &str,
+    backends: Backends,
+    mut hooks: RunHooks,
+    io: crate::live::LiveIo,
+    mut output: impl FnMut(String),
+) -> Result<crate::live::LiveEnd, String> {
+    if !(hooks.drive_consent && hooks.confirmer.is_some()) {
+        return Err(DRIVE_REFUSED.into());
+    }
+    let mut cfg = ClientConfig::new(client_name);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.confirm = ConfirmPolicy::Ask;
+    cfg.live = true;
+    cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(brain));
+    let t = WsTransport::connect(brain, Duration::from_secs(5))?;
+    let mut c = Client::new(cfg, t, backends);
+    c.set_user_monitor(hooks.user_events);
+    if let Some(ask) = hooks.confirmer.take() {
+        c.set_confirmer(ask);
+    }
+    if let Some(sink) = hooks.activity.take() {
+        c.set_activity(sink);
+    }
+    if let Some(stop) = hooks.stop.take() {
+        c.set_stop_handle(stop);
+    }
+    if let Some(sink) = hooks.aim.take() {
+        c.set_aim(sink);
+    }
+    c.set_glide_ms(hooks.glide_ms);
+    if let Some(hook) = hooks.before_input.take() {
+        c.set_before_input(hook);
+    }
+    let created = c.start(Duration::from_secs(5))?;
+    output(format!("live session {} with {}", created.session, created.brain));
+    if let Some(want) = &hooks.expect_engine {
+        crate::engine::check(&created, want)?;
+    }
+    if let Some(gate) = &mut hooks.consent {
+        let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
+        recipients.extend(disclosure::brain_recipient(brain));
+        gate.check(&recipients, &mut output)?;
+    }
+    let end = crate::live::live_loop(&mut c, io);
+    let released = c.release_input();
+    if !released.is_empty() {
+        output(format!("released: {}", released.join(", ")));
+    }
+    for line in log_lines("live", c.log.drain(..)) {
+        output(line);
+    }
+    end
+}
+
 /// Session log lines for the terminal, each with `prefix`. A run whose
 /// target stays hidden logs the same refusal on every capture, so repeats
 /// in a row print once with a count.

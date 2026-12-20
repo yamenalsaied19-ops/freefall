@@ -31,6 +31,14 @@ pub enum FromUi {
     },
     /// The waiting card: Keep waiting (true) or Cancel (false).
     Wait { keep: bool },
+    /// Live on (after the Drive dialog: drive_ok) or off.
+    Live {
+        on: bool,
+        #[serde(default)]
+        drive_ok: bool,
+    },
+    /// Live's microphone muted or not (Live stays on).
+    LiveMute { muted: bool },
     /// Throw away the push to talk the app holds (the Drive dialog said no).
     DropSpeech,
     /// Bring the window up (a spoken Drive task needs the Drive dialog).
@@ -290,6 +298,24 @@ pub enum ToUi {
         switch_to: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         switch_label: Option<String>,
+    },
+    /// Live's state: off, starting, listening, speaking, acting or waiting
+    /// (a confirmation is up); `notice`: why it ended, or a device change.
+    Live {
+        state: String,
+        muted: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notice: Option<String>,
+    },
+    /// Live's microphone muted or unmuted.
+    LiveMuted {
+        muted: bool,
+    },
+    /// What Live heard the user say, or what the agent said.
+    LiveHeard {
+        user: bool,
+        text: String,
+        is_final: bool,
     },
     /// About › Diagnostics.
     About {

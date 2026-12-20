@@ -94,6 +94,22 @@ pub enum Activity {
     Answer { text: String, source: String },
     /// No first token from the planner for `waited_s` seconds.
     ModelSlow { model: String, waited_s: f64 },
+    /// Live started (on) or ended, with why: reason "daily_cap", or an error.
+    Live {
+        on: bool,
+        reason: Option<String>,
+        error: Option<String>,
+    },
+    /// What Live heard the user say, or what the agent said (transcript).
+    LiveHeard { user: bool, text: String, is_final: bool },
+    /// Someone started or stopped talking; `interrupted`: the agent was cut off.
+    LiveTalk {
+        user: bool,
+        active: bool,
+        interrupted: bool,
+    },
+    /// This Live session's cost so far (USD), for the daily ledger.
+    LiveSpent { model: String, cost_usd: f64 },
     /// A planner turn started: turn N of the run's limit.
     Turn { turn: u32, max_turns: u32 },
     /// The planner's checklist (model text: show as text only).

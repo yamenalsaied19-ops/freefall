@@ -70,3 +70,36 @@ def test_no_recent_turns_no_hint(monkeypatch):
 
     asyncio.run(run())
     assert RECENT_START not in seen[0][1]
+
+
+def test_a_short_yes_answers_the_last_question(monkeypatch):
+    # Gate C: "اي" after Freefall asked a yes/no question got "ما فهمت قصدك".
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [['done "ok"']], seen)
+    recent = [{"user": FIRST, "assistant": "Answered: هل تريد أن أكتب الإعلان بنسخة قصيرة للتواصل الاجتماعي؟"}]
+
+    async def run():
+        async with client("background", platform="windows", recent=recent) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await run_tasks(ws, s, ["اي"])
+
+    asyncio.run(run())
+    ctx = seen[0][1]
+    assert "means yes to your last question" in ctx
+    assert "'هل تريد أن أكتب الإعلان بنسخة قصيرة للتواصل الاجتماعي؟'" in ctx, "quoted without the outcome label"
+
+
+def test_no_yes_hint_without_a_question_or_for_a_real_request():
+    from freefall.server.session import pending_yes
+
+    assert pending_yes([("x", "Done (verified): Notepad is open.")], "ok") is None
+    assert pending_yes([("x", "Shall I send it?")], "open chrome and search") is None
+    assert pending_yes([], "yes") is None
+
+
+def test_writing_requests_get_a_draft_first():
+    from freefall.brain.prompt import system_prompt
+
+    p = system_prompt(platform="windows", app_client=True)
+    assert "Write first, ask later" in p and "Never answer a writing request with questions" in p

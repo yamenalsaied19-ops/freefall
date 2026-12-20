@@ -323,7 +323,12 @@ impl Timeline {
             // The controller sends these (they need the settings and keys).
             | Activity::Waiting { .. }
             | Activity::Answer { .. }
-            | Activity::ModelSlow { .. } => {
+            | Activity::ModelSlow { .. }
+            // Live: the controller sends these to the island and the drawer.
+            | Activity::Live { .. }
+            | Activity::LiveHeard { .. }
+            | Activity::LiveTalk { .. }
+            | Activity::LiveSpent { .. } => {
                 Vec::new()
             }
         }

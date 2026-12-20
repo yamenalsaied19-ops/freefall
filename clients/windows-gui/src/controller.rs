@@ -38,9 +38,33 @@ pub type AimFn = Arc<dyn Fn() -> AimSink + Send + Sync>;
 /// output line to the callback.
 pub type SpeechToolFn = Arc<dyn Fn(&str, &mut dyn FnMut(&str)) -> Result<(), String> + Send + Sync>;
 
+/// What one Live session needs from the app (live.rs, live_audio.rs).
+pub struct LiveSetup {
+    /// "gemini-live:gemini-live-1".
+    pub provider: String,
+    /// Play the agent's voice.
+    pub speak: bool,
+    /// What Live may spend today; None: no cap.
+    pub budget_usd: Option<f64>,
+    /// The island's Mute: microphone samples are dropped while set.
+    pub muted: Arc<AtomicBool>,
+    /// Arabic notices and voice.
+    pub arabic: bool,
+    /// A plain notice for the user (a microphone switch).
+    pub notice: Arc<dyn Fn(String) + Send + Sync>,
+}
+
+/// Runs Live with the real microphone and speaker:
+/// `freefall_windows::run_live_on` with live_audio in the app.
+pub type LiveFn = Arc<
+    dyn Fn(LiveSetup, Ui, &mut dyn FnMut(String)) -> Result<freefall_client_core::live::LiveEnd, String> + Send + Sync,
+>;
+
 /// The OS hooks the controller uses, passed in so it stays testable.
 pub struct Os {
     pub run: RunFn,
+    /// Live (Phase 4); None: this build has no Live.
+    pub live: Option<LiveFn>,
     pub set_env: EnvFn,
     pub apps: AppsFn,
     pub launch: LaunchFn,
@@ -105,6 +129,11 @@ pub struct Controller {
     recent: Recent,
     /// A model problem card's Switch, taken by the next run only.
     model_override: Mutex<Option<(String, String)>>,
+    live: Option<LiveFn>,
+    /// The page's language is Arabic (Live's notices and voice).
+    arabic: AtomicBool,
+    /// The running Live session's Mute, None when Live is off.
+    live_mute: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     /// A speech-model download is running (one at a time).
     downloading: Arc<AtomicBool>,
 }
@@ -168,6 +197,11 @@ fn override_of(spec: &str) -> Option<(String, String)> {
         && m.len() <= 100
         && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._/:".contains(c));
     ok.then(|| (p.to_string(), m.to_string()))
+}
+
+/// What Live may spend now: the cap minus today's spend; None without a cap.
+fn live_budget(b: &crate::ledger::Budget) -> Option<f64> {
+    (b.cap_usd > 0.0).then(|| (b.cap_usd - b.today_usd).max(0.0))
 }
 
 /// Recent turns are context for this long (the brain's own history: 30 min).
@@ -391,6 +425,9 @@ impl Controller {
             engine_line: Arc::new(Mutex::new("not checked yet".into())),
             recent: Arc::new(Mutex::new(Vec::new())),
             model_override: Mutex::new(None),
+            live: os.live,
+            arabic: AtomicBool::new(false),
+            live_mute: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -600,6 +637,9 @@ impl Controller {
             FromUi::Hide => return Effect::Hide,
             FromUi::Stop => self.stop_task(),
             FromUi::Wait { keep } => self.wait_answer(keep),
+            FromUi::Live { on: true, drive_ok } => self.start_live(drive_ok),
+            FromUi::Live { on: false, .. } => self.stop_task(),
+            FromUi::LiveMute { muted } => self.mute_live(muted),
             FromUi::ListApps => self.bridge.send(ToUi::Apps { apps: (self.apps)() }),
             FromUi::LaunchApp { name } => {
                 let name = name.trim().trim_end_matches(".exe").to_string();
@@ -703,6 +743,218 @@ impl Controller {
 
     /// Stop the running task as Esc twice does, and deny the question it
     /// waits on, if any. Nothing to stop: nothing happens.
+    /// The page's language (the app forwards the page's "lang").
+    pub fn set_arabic(&self, arabic: bool) {
+        self.arabic.store(arabic, Ordering::SeqCst);
+    }
+
+    /// Live's Mute (island or drawer): Live stays on, the microphone is not sent.
+    pub fn mute_live(&self, muted: bool) {
+        if let Some(m) = self.live_mute.lock().ok().and_then(|m| m.clone()) {
+            m.store(muted, Ordering::SeqCst);
+            freefall_windows::diag::line("live", if muted { "muted" } else { "unmuted" });
+            self.bridge.send(ToUi::LiveMuted { muted });
+        }
+    }
+
+    /// Live on (Phase 4): Drive's rules (the Drive dialog, a confirmer that
+    /// denies by default), the daily cap, and one session at a time.
+    pub fn start_live(&self, drive_ok: bool) {
+        let s = self.settings();
+        let arabic = self.arabic.load(Ordering::SeqCst);
+        let Some(live) = self.live.clone() else {
+            return self.fail("Live is not available in this build.".into());
+        };
+        if !drive_ok {
+            return self.fail("Live runs only after you allow it in the Drive dialog.".into());
+        }
+        let vendor = s.live_provider.split(':').next().unwrap_or_default();
+        let gemini = settings::provider("gemini")
+            .map(|p| p.key_env)
+            .unwrap_or("GEMINI_API_KEY");
+        if vendor.starts_with("gemini") && self.keys.get(gemini).is_none() && std::env::var_os(gemini).is_none() {
+            return self.fail("Live uses Google Gemini Live: add your Google Gemini key in Settings first.".into());
+        }
+        let b = self.budget();
+        if b.cap_usd > 0.0 && b.today_usd >= b.cap_usd {
+            self.bridge.send(ToUi::Live {
+                state: "off".into(),
+                muted: false,
+                notice: Some(crate::live_audio::cap_notice(arabic).into()),
+            });
+            return;
+        }
+        // What the consent screen names: the whole screen, as in Drive.
+        let a = match task::args("Live", "drive", "", 0) {
+            Ok(a) => a,
+            Err(e) => return self.fail(e),
+        };
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return self.fail("A task is already running. Press Esc twice to stop it.".into());
+        }
+        (self.set_env)(s.brain_env(self.keys.as_ref()));
+        freefall_windows::diag::line(
+            "live",
+            &format!("start {} cap_left={:?}", s.live_provider, live_budget(&b)),
+        );
+        let muted = Arc::new(AtomicBool::new(false));
+        if let Ok(mut m) = self.live_mute.lock() {
+            *m = Some(muted.clone());
+        }
+        let stop = StopHandle::new();
+        if let Ok(mut slot) = self.stop.lock() {
+            *slot = Some(stop.clone());
+        }
+        self.bridge.send(ToUi::Busy {
+            busy: true,
+            drive: true,
+        });
+        self.bridge.send(ToUi::Live {
+            state: "starting".into(),
+            muted: false,
+            notice: None,
+        });
+        let trust_cfg = crate::trust::Trust {
+            drive: true,
+            ..s.trust()
+        };
+        let here: crate::trust::WhereFn = match self.here.clone() {
+            Some(h) => h,
+            None => Arc::new(crate::trust::Where::default),
+        };
+        let (b2, busy, consent_path, stop_slot, mute_slot) = (
+            self.bridge.clone(),
+            self.busy.clone(),
+            self.consent_path.clone(),
+            self.stop.clone(),
+            self.live_mute.clone(),
+        );
+        let (pill, aim) = (self.pill.clone(), self.aim.clone());
+        let (ledger, history, cap, aed) = (self.ledger_path(), self.history_path(), s.daily_cap_usd, s.show_aed);
+        let setup = LiveSetup {
+            provider: s.live_provider.clone(),
+            speak: s.live_speak,
+            budget_usd: live_budget(&b),
+            muted,
+            arabic,
+            notice: {
+                let b = self.bridge.clone();
+                Arc::new(move |text: String| {
+                    b.send(ToUi::Line {
+                        kind: "log".into(),
+                        text,
+                    })
+                })
+            },
+        };
+        let glide = s.glide_ms();
+        std::thread::spawn(move || {
+            let started = (now_text(), std::time::Instant::now());
+            let mut tl = Timeline::new(timeline::default_max_turns(Mode::Drive));
+            let mut status = crate::live_ui::LiveStatus::default();
+            let spent: Arc<Mutex<(String, f64)>> = Arc::new(Mutex::new((String::new(), 0.0)));
+            let spent_in = spent.clone();
+            let tb = b2.clone();
+            let ui = Ui {
+                consent: Gate::new(consent_path, false, bridge::consent_ask(b2.clone()))
+                    .sharing(freefall_windows::disclosure(&a)),
+                confirmer: Some(crate::trust::confirmer(b2.clone(), trust_cfg, here)),
+                drive_consent: true,
+                activity: Some(Box::new(move |act: &Activity| {
+                    if let Some(st) = status.on(act) {
+                        tb.send(ToUi::Live {
+                            state: st.as_str().into(),
+                            muted: false,
+                            notice: None,
+                        });
+                    }
+                    match act {
+                        Activity::LiveHeard { user, text, is_final } => tb.send(ToUi::LiveHeard {
+                            user: *user,
+                            text: text.clone(),
+                            is_final: *is_final,
+                        }),
+                        // The spend so far: the new part goes into today's ledger.
+                        Activity::LiveSpent { model, cost_usd } => {
+                            let delta = spent_in.lock().map_or(0.0, |mut s| {
+                                let d = (cost_usd - s.1).max(0.0);
+                                *s = (model.clone(), s.1.max(*cost_usd));
+                                d
+                            });
+                            if let Some(p) = &ledger {
+                                let mut l = Ledger::load(p);
+                                l.add_cost(&today(), model, delta);
+                                let _ = l.save(p);
+                                tb.send(ToUi::Budget(crate::ledger::budget(&l, &today(), cap, aed, days_before)));
+                            }
+                        }
+                        _ => {}
+                    }
+                    for m in tl.on(act) {
+                        tb.send(m);
+                    }
+                })),
+                stop: Some(stop),
+                before_input: pill.map(|p| p()),
+                aim: aim.map(|a| a()),
+                glide_ms: glide,
+                speech: None,
+                expect_engine: crate::build::expect(),
+            };
+            let mut out = |l: String| freefall_windows::diag::line("live", &l);
+            let arabic = setup.arabic;
+            let end = live(setup, ui, &mut out);
+            let notice = match &end {
+                Ok(e) if e.reason.as_deref() == Some("daily_cap") => {
+                    Some(crate::live_audio::cap_notice(arabic).to_string())
+                }
+                Ok(e) => e.error.clone().filter(|e| !e.is_empty()),
+                Err(e) => Some(tidy::tidy(e).short),
+            };
+            freefall_windows::diag::line("live", &format!("ended: {notice:?}"));
+            // The receipt: one per Live session, with what it spent.
+            let (model, cost) = spent.lock().map(|s| s.clone()).unwrap_or_default();
+            if let Some(p) = &history {
+                let mut h = History::load(p);
+                h.push(Receipt {
+                    at: started.0,
+                    mode: "live".into(),
+                    title: "Live".into(),
+                    outcome: if end.is_ok() { "done" } else { "failed" }.into(),
+                    detail: notice.clone(),
+                    turns: 0,
+                    seconds: started.1.elapsed().as_secs() as u32,
+                    usage: (cost > 0.0).then_some(TaskUsage {
+                        model,
+                        calls: 0,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        cost_usd: Some(cost),
+                        estimated: true,
+                    }),
+                });
+                let _ = h.save(p);
+                b2.send(ToUi::History { receipts: h.receipts });
+            }
+            if let Ok(mut m) = mute_slot.lock() {
+                *m = None;
+            }
+            if let Ok(mut slot) = stop_slot.lock() {
+                *slot = None;
+            }
+            busy.store(false, Ordering::SeqCst);
+            b2.send(ToUi::Live {
+                state: "off".into(),
+                muted: false,
+                notice,
+            });
+            b2.send(ToUi::Busy {
+                busy: false,
+                drive: false,
+            });
+        });
+    }
+
     /// The waiting card's Keep waiting or Cancel, from the island or the drawer.
     pub fn wait_answer(&self, keep: bool) {
         if let Some(h) = self.stop.lock().ok().and_then(|s| s.clone()) {
@@ -1106,6 +1358,7 @@ mod tests {
             Some(dir.join("gui.json")),
             Some(dir.join("consent.json")),
             Os {
+                live: None,
                 pill: None,
                 aim: None,
                 here: None,

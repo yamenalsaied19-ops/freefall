@@ -15,6 +15,7 @@ pub mod disclosure;
 pub mod engine;
 pub mod fakes;
 pub mod lines;
+pub mod live;
 pub mod media;
 pub mod owner;
 pub mod plan;

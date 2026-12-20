@@ -1407,3 +1407,57 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_live_stops_at_the_daily_cap_and_reports_its_spend(monkeypatch):
+    # Phase 4: live.start carries what Live may spend today; the brain ends
+    # Live the moment its cost reaches it, says why (reason daily_cap), and
+    # reports the spend (live.usage) for the app's ledger.
+    import freefall.server.session as session_mod
+
+    class WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, m):
+            self.sent.append(m)
+
+    cost = [0.0]
+    monkeypatch.setattr(session_mod, "live_cost", lambda agent: cost[0])
+
+    async def run():
+        s, _ = local_session()
+        s.ws, s.local = WS(), False
+        await s.receive(json.dumps({"type": "live.start", "data": {"budget_usd": 0.05}}))
+        assert s.live is not None
+        cost[0] = 0.02
+        await asyncio.sleep(1.2)
+        assert s.live is not None, "under the cap: still live"
+        cost[0] = 0.051
+        await asyncio.sleep(1.2)
+        events = [json.loads(m) for m in s.ws.sent if isinstance(m, str)]
+        return s.live, events
+
+    live, events = asyncio.run(run())
+    assert live is None
+    usage = [e["data"]["cost_usd"] for e in events if e["type"] == "live.usage"]
+    assert usage[0] == 0.02 and usage[-1] == 0.051
+    end = [e["data"] for e in events if e["type"] == "live.state"][-1]
+    assert end["on"] is False and end["reason"] == "daily_cap" and "budget" in end["error"]
+    assert [e["data"]["on"] for e in events if e["type"] == "live.state"] == [True, False], "one end, with its reason"
+
+
+def test_live_without_a_budget_never_stops_for_cost(monkeypatch):
+    import freefall.server.session as session_mod
+
+    monkeypatch.setattr(session_mod, "live_cost", lambda agent: 99.0)
+
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        await asyncio.sleep(1.2)
+        on = s.live is not None
+        await s.live_stop()
+        return on
+
+    assert asyncio.run(run())

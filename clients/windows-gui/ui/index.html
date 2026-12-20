@@ -116,6 +116,18 @@
   .about { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 12px; }
   .about dt { color: var(--muted); }
   .about dd { margin: 0; font-family: Consolas, monospace; overflow-wrap: anywhere; }
+  /* Live: the header button shows Live's state; the dot follows it. */
+  button.live { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; padding: 3px 10px; border-radius: 999px; }
+  button.live .ldot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  button.live[aria-pressed=true] { border-color: var(--rec); }
+  button.live[data-state=listening] .ldot { background: var(--rec); animation: pulse 1.4s ease-in-out infinite; }
+  button.live[data-state=speaking] .ldot { background: var(--accent); }
+  button.live[data-state=acting] .ldot, button.live[data-state=waiting] .ldot { background: var(--warn); }
+  button.live[data-state=starting] .ldot { background: var(--muted); animation: pulse 1s ease-in-out infinite; }
+  button.live.muted .ldot { background: var(--muted); animation: none; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { button.live .ldot { animation: none !important; } }
+  .msg.live-user::before, .msg.live-agent::before { content: "● "; color: var(--rec); font-size: 10px; vertical-align: middle; }
   /* Waiting for another app's answer; a model problem; an answer read from the screen. */
   .waitcard, .problem { align-self: stretch; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
   .waitcard .top, .problem .top { display: flex; gap: 8px; align-items: baseline; }
@@ -269,6 +281,9 @@
   <span class="status" id="status"></span>
   <span class="progress" id="progress"></span>
   <button class="spend" id="spend" dir="ltr" data-t-title="spend_title" title="Today's spend" hidden></button>
+  <!-- Live (Phase 4): on/off, its state, and Mute while on -->
+  <button class="live" id="liveBtn" aria-pressed="false"><span class="ldot"></span><span id="liveLabel" data-t="live">Live</span></button>
+  <button class="icon" id="muteBtn" hidden data-t-title="mute" title="Mute">🎙</button>
   <button class="stop" id="stopBtn" data-t="stop">Stop</button>
   <button class="icon" id="lang" title="English / العربية">ع</button>
   <button class="icon" id="settingsBtn" data-t-title="settings" title="Settings">⚙</button>
@@ -568,7 +583,7 @@ const T = {
     o_done: "Done ✓", o_stopped: "Stopped", o_failed: "Couldn't finish", o_answered: "Answered", o_sent: "Sent, not confirmed",
     res_answered: "Answered.", res_done_verified: "Done ✓ — checked on screen.", res_sent_unconfirmed: "Sent, but Freefall could not confirm it arrived. Check it.",
     res_couldnt_finish: "Couldn't finish: nothing was produced. Try again, or say it another way.",
-    m_plan: "Plan only", m_app: "In one app", m_drive: "Drive", m_background: "In one app",
+    m_plan: "Plan only", m_app: "In one app", m_drive: "Drive", m_background: "In one app", m_live: "Live",
     turns_n: n => `${n} ${n === 1 ? "turn" : "turns"}`, secs: n => n < 60 ? `${n} s` : `${Math.floor(n / 60)} min ${n % 60} s`,
     no_price: "price unknown", est: "estimated", tokens: n => `${n.toLocaleString("en")} tokens`,
     by_model: "By model, today", last7: "Last 7 days", limits: "Limits", cap: "Daily cap (USD)",
@@ -581,6 +596,10 @@ const T = {
     instant_list: "You can say",
     sec_models: "Models", sec_look: "Appearance", sec_about: "About & diagnostics",
     dev_on: "Show developer details (coordinates, raw log)", open_logs: "Open log folder",
+    live: "Live", live_starting: "Starting…", live_listening: "Listening", live_speaking: "Speaking",
+    live_acting: "Acting", live_waiting: "Waiting for you", mute: "Mute", unmute: "Unmute",
+    live_title: "Turn on Live?", live_body: "Live hears your microphone and sees your screen once a second until you turn it off, and can act like Drive. Sending, deleting, paying and system changes still ask you first.",
+    live_yes: "Turn on Live",
     waiting_for: a => `Waiting for ${a}'s answer`, keep_waiting: "Keep waiting", cancel_wait: "Cancel",
     src_uia: "read from the page", src_ocr: "read with Windows OCR", src_vision: "read by the model from the screen",
     mp_credits: "Your model service's credits ran out.", mp_busy: "The model is busy right now.",
@@ -662,7 +681,7 @@ const T = {
     o_done: "تمت ✓", o_stopped: "أوقفت", o_failed: "لم تكتمل", o_answered: "تمت الإجابة", o_sent: "أُرسلت، دون تأكيد",
     res_answered: "تمت الإجابة.", res_done_verified: "تم ✓ — وتحقق Freefall من الشاشة.", res_sent_unconfirmed: "أُرسلت، لكن Freefall لم يتأكد من وصولها. تحقق منها.",
     res_couldnt_finish: "لم تكتمل: لم يُنتَج شيء. حاول مجدداً أو صِغها بطريقة أخرى.",
-    m_plan: "تخطيط فقط", m_app: "داخل تطبيق واحد", m_drive: "تحكم كامل", m_background: "داخل تطبيق واحد",
+    m_plan: "تخطيط فقط", m_app: "داخل تطبيق واحد", m_drive: "تحكم كامل", m_background: "داخل تطبيق واحد", m_live: "مباشر",
     turns_n: n => `${n} ${n === 1 ? "خطوة" : "خطوات"}`, secs: n => n < 60 ? `${n} ث` : `${Math.floor(n / 60)} د ${n % 60} ث`,
     no_price: "السعر غير معروف", est: "تقديري", tokens: n => `${n.toLocaleString("en")} رمز`,
     by_model: "حسب النموذج، اليوم", last7: "آخر 7 أيام", limits: "الحدود", cap: "الحد اليومي (دولار)",
@@ -675,6 +694,10 @@ const T = {
     instant_list: "يمكنك قول",
     sec_models: "النماذج", sec_look: "المظهر", sec_about: "حول ومعلومات التشخيص",
     dev_on: "إظهار تفاصيل المطوّرين (الإحداثيات، السجل الخام)", open_logs: "فتح مجلد السجلات",
+    live: "مباشر", live_starting: "يبدأ…", live_listening: "أستمع", live_speaking: "أتحدث",
+    live_acting: "أنفّذ", live_waiting: "بانتظارك", mute: "كتم", unmute: "إلغاء الكتم",
+    live_title: "تشغيل الوضع المباشر؟", live_body: "يسمع الوضع المباشر الميكروفون ويرى شاشتك مرة كل ثانية حتى توقفه، ويمكنه التنفيذ مثل التحكم الكامل. الإرسال والحذف والدفع وتغييرات النظام تسألك أولاً دائماً.",
+    live_yes: "تشغيل الوضع المباشر",
     waiting_for: a => `بانتظار رد ${a}`, keep_waiting: "انتظر أكثر", cancel_wait: "إلغاء",
     src_uia: "قُرئ من الصفحة", src_ocr: "قُرئ بالتعرف الضوئي في Windows", src_vision: "قرأه النموذج من الشاشة",
     mp_credits: "نفد رصيد خدمة النموذج.", mp_busy: "النموذج مشغول الآن.",
@@ -704,7 +727,7 @@ function applyLang() {
   renderKeyState();
   renderHotkey();
   if ($("appRow").classList.contains("show")) renderApps();
-  renderSkills(); renderReceipts(); renderBudget();
+  renderSkills(); renderReceipts(); renderBudget(); renderLive();
   if (Date.now() - clearArmed > 4000) $("histClear").textContent = t("clear");
 }
 // Whether the hotkey registered; a clear line when another app holds it.
@@ -725,6 +748,7 @@ function add(kind, text) {
   const chat = $("chat");
   chat.appendChild(d);
   chat.scrollTop = chat.scrollHeight;
+  return d;
 }
 
 function mode() { return document.querySelector("input[name=mode]:checked").value; }
@@ -847,8 +871,39 @@ function openDrive() {
   $("driveOv").classList.add("show");
   $("driveNo").focus();
 }
-$("driveNo").onclick = () => { $("driveOv").classList.remove("show"); pendingModel = null; if (state.spoken) dropSpeech(); };
-$("driveYes").onclick = () => { $("driveOv").classList.remove("show"); send(true); };
+$("driveNo").onclick = () => { $("driveOv").classList.remove("show"); pendingModel = null; state.liveAsk = false; liveDialog(false); if (state.spoken) dropSpeech(); };
+$("driveYes").onclick = () => {
+  $("driveOv").classList.remove("show");
+  if (state.liveAsk) { state.liveAsk = false; liveDialog(false); post({ t: "live", on: true, drive_ok: true }); return; }
+  send(true);
+};
+
+// ---- Live (Phase 4): the same Drive question first, then on until turned off
+let liveState = "off", liveMuted = false, liveAgent = null;
+function liveDialog(on) {
+  // The Drive dialog, worded for Live.
+  document.querySelector("#driveOv h2").textContent = on ? t("live_title") : t("drive_title");
+  document.querySelector("#driveOv .body").textContent = on ? t("live_body") : t("drive_body");
+  $("driveYes").textContent = on ? t("live_yes") : t("drive_yes");
+}
+function askLive() {
+  if (state.busy && liveState === "off") { add("error", t("busy")); return; }
+  state.liveAsk = true; liveDialog(true); openDrive();
+}
+$("liveBtn").onclick = () => { if (liveState === "off") askLive(); else post({ t: "live", on: false }); };
+$("muteBtn").onclick = () => post({ t: "live_mute", muted: !liveMuted });
+function renderLive() {
+  const b = $("liveBtn"), on = liveState !== "off";
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+  b.dataset.state = liveState;
+  b.classList.toggle("muted", on && liveMuted);
+  $("liveLabel").textContent = on ? (t("live_" + liveState) || t("live")) : t("live");
+  b.title = on ? t("stop") : t("live");
+  $("muteBtn").hidden = !on || liveState === "starting";
+  $("muteBtn").textContent = liveMuted ? "🔇" : "🎙";
+  $("muteBtn").title = liveMuted ? t("unmute") : t("mute");
+  $("muteBtn").setAttribute("aria-label", $("muteBtn").title);
+}
 
 // ---- Questions from a run: one at a time, denied by default
 let ask = null, askTimer = null;
@@ -1073,6 +1128,21 @@ window.ff = function (m) {
       $("abVersion").textContent = m.version; $("abBuild").textContent = m.build_id;
       $("abEngine").textContent = m.engine; $("abLog").textContent = m.log || "–";
       break;
+    case "live":
+      liveState = m.state; liveMuted = !!m.muted;
+      if (m.state === "off") { liveAgent = null; if (m.notice) add("error", m.notice); }
+      renderLive();
+      break;
+    case "live_muted": liveMuted = !!m.muted; renderLive(); break;
+    case "live_ask": askLive(); break;
+    case "live_heard": {
+      // Live's words as chat bubbles: the user's when final, the agent's as they come.
+      if (m.user) { if (m.is_final && m.text.trim()) add("me", m.text).classList.add("live-user"); break; }
+      if (!liveAgent) { liveAgent = add("say", m.text); liveAgent.classList.add("live-agent"); }
+      else liveAgent.textContent = m.text;
+      if (m.is_final) liveAgent = null;
+      break;
+    }
     case "waiting": renderWaiting(m); break;
     case "answer": {
       add("say", m.text);

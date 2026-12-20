@@ -78,7 +78,7 @@
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query",
           "task.progress", "task.checklist", "task.verified", "model.active",
-          "model.slow", "task.waiting", "task.answer", "ocr.request", "task.wait", "ocr.result"
+          "model.slow", "task.waiting", "task.answer", "ocr.request", "task.wait", "ocr.result", "live.usage"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -114,6 +114,7 @@
         {"if": {"properties": {"type": {"const": "clock.report"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ClockReport"}}}},
         {"if": {"properties": {"type": {"const": "error"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Error"}}}},
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
+        {"if": {"properties": {"type": {"const": "live.usage"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveUsage"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
         {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}},
@@ -343,9 +344,10 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "provider": {"type": ["string", "null"]},
-        "speak": {"type": ["boolean", "null"], "description": "Play the live model's voice. Spoken replies are opt-in: anything but true keeps it silent (transcripts still arrive)."}
+        "speak": {"type": ["boolean", "null"], "description": "Play the live model's voice. Spoken replies are opt-in: anything but true keeps it silent (transcripts still arrive)."},
+        "budget_usd": {"type": ["number", "null"], "minimum": 0, "description": "What Live may spend in this session (the user's daily cap minus today's spend). The brain ends Live when its cost reaches it (live.state reason daily_cap). Null or absent: no cap."}
       },
-      "examples": [{}, {"provider": "gemini-live", "speak": true}]
+      "examples": [{}, {"provider": "gemini-live", "speak": true}, {"provider": "gemini-live:gemini-live-1", "speak": true, "budget_usd": 1.25}]
     },
     "AXElement": {
       "x-swift": "AXElementInfo", "x-direction": "client-to-brain",
@@ -662,9 +664,17 @@
         "provider": {"type": ["string", "null"]},
         "fps": {"type": ["number", "null"]},
         "audio_rate": {"type": "integer"},
-        "error": {"type": "string"}
+        "error": {"type": "string"},
+        "reason": {"enum": ["daily_cap"], "description": "Why Live ended, when the app should say so: daily_cap, the live.start budget is spent."}
       },
       "examples": [{"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000}]
+    },
+    "LiveUsage": {
+      "x-events": ["live.usage"], "x-direction": "brain-to-client",
+      "description": "What the running Live session has cost so far (USD, total for this session), every few seconds while it changes and once when Live ends. For the app's daily ledger. Optional for clients.",
+      "type": "object", "required": ["model", "cost_usd"], "additionalProperties": false,
+      "properties": {"model": {"type": "string", "maxLength": 200}, "cost_usd": {"type": "number", "minimum": 0}},
+      "examples": [{"model": "gemini-live:gemini-live-1", "cost_usd": 0.0123}]
     },
     "LiveTranscript": {
       "x-events": ["live.transcript"], "x-direction": "brain-to-client", "x-swift": "LiveTranscript",

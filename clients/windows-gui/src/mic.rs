@@ -119,15 +119,13 @@ fn record(stop: &AtomicBool) -> Result<Vec<i16>, String> {
             Ok(out)
         })();
         CoUninitialize();
-        result.map_err(|e| {
-            if e.code().0 as u32 == 0x8889_0004 {
-                // AUDCLNT_E_DEVICE_INVALIDATED / no device
-                "No microphone found. Plug one in or pick one in Windows sound settings.".to_string()
-            } else if e.code().0 as u32 == 0x8007_0005 {
-                "Windows blocked the microphone. Turn on Settings > Privacy & security > Microphone > Let desktop apps access your microphone.".to_string()
-            } else {
-                format!("microphone: {}", e.message())
+        result.map_err(|e| match crate::live_audio::mic_problem(e.code().0 as u32) {
+            // A headset that left mid-hold: say so, as for any other device problem.
+            Some(crate::live_audio::MicProblem::Switched) => {
+                "The microphone changed while you held the key. Hold it again.".to_string()
             }
+            Some(p) => crate::live_audio::mic_text(p, false).replace(", then start Live again", ""),
+            None => format!("microphone: {}", e.message()),
         })
     }
 }

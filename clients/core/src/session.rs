@@ -55,6 +55,8 @@ pub struct ClientConfig {
     pub escalate_to: Option<String>,
     /// wait_answer may ask the model to read a reply (`vision_read`).
     pub vision_read: bool,
+    /// A Live session: capabilities `live` and `voice.out` (live.rs).
+    pub live: bool,
 }
 
 impl ClientConfig {
@@ -70,6 +72,7 @@ impl ClientConfig {
             recent: Vec::new(),
             escalate_to: None,
             vision_read: false,
+            live: false,
         }
     }
 }
@@ -171,6 +174,8 @@ pub struct Client<T: Transport> {
     b: Backends,
     started: Instant,
     ids: u64,
+    /// Sequence of Live microphone frames (media kind 2).
+    audio_seq: u32,
     pub session: Option<String>,
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
@@ -196,6 +201,10 @@ pub struct Client<T: Transport> {
     before_input: Option<BeforeInput>,
     /// The app's aim ring, and the step whose aim is showing.
     aim: Option<AimSink>,
+    /// Plays the Live agent's voice (media kind 3) and drops it on barge-in.
+    voice: Option<crate::live::VoiceSink>,
+    /// live.state off: why Live ended (live.rs ends its loop on it).
+    pub live_end: Option<crate::live::LiveEnd>,
     aimed: Option<String>,
     /// Drive's gliding cursor, in ms (0: the pointer jumps, as before).
     glide_ms: u64,
@@ -245,6 +254,9 @@ impl<T: Transport> Client<T> {
             activity: None,
             before_input: None,
             aim: None,
+            audio_seq: 0,
+            voice: None,
+            live_end: None,
             aimed: None,
             last_ran: None,
             glide_ms: 0,
@@ -427,6 +439,9 @@ impl<T: Transport> Client<T> {
         if self.b.ax.has_ocr() {
             capabilities.push("ocr".to_string()); // wait_answer reads a reply with Windows OCR
         }
+        if self.cfg.live {
+            capabilities.extend(LIVE_CAPABILITIES.iter().map(|c| c.to_string()));
+        }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -506,6 +521,27 @@ impl<T: Transport> Client<T> {
             return Ok(c);
         }
         Err(format!("{NOT_OURS} (no session.created from the brain)"))
+    }
+
+    /// Live: the agent's voice goes to `sink` (media kind 3).
+    pub fn set_voice(&mut self, sink: crate::live::VoiceSink) {
+        self.voice = Some(sink);
+    }
+
+    /// Live: microphone audio (PCM16, 24 kHz, mono) as audio media frames,
+    /// with no input.audio.end: the live model hears it as it comes.
+    pub fn send_audio(&mut self, pcm: &[i16]) -> Result<(), String> {
+        for chunk in pcm.chunks(SPEECH_CHUNK) {
+            let bytes: Vec<u8> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
+            self.audio_seq = self.audio_seq.wrapping_add(1);
+            self.t
+                .send_binary(media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, &bytes))?;
+        }
+        Ok(())
+    }
+
+    pub fn send_event(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
+        self.send(kind, data)
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
@@ -633,7 +669,14 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(b)) => {
+                // The Live agent's voice: to the player (Live sessions only).
+                if let (Some(sink), Ok((MediaKind::VoiceOut, _, _, pcm))) = (self.voice.as_mut(), media::decode(&b)) {
+                    let samples: Vec<i16> = pcm.chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]])).collect();
+                    sink(crate::live::Voice::Play(samples));
+                }
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
         };
@@ -734,6 +777,43 @@ impl<T: Transport> Client<T> {
                     self.report(Activity::Outcome { result: r.clone() });
                 }
             }
+            BrainEvent::LiveState(l) => {
+                if !l.on {
+                    self.live_end = Some(crate::live::LiveEnd {
+                        reason: l.reason.clone(),
+                        error: l.error.clone(),
+                    });
+                }
+                self.report(Activity::Live {
+                    on: l.on,
+                    reason: l.reason.clone(),
+                    error: l.error.clone(),
+                });
+            }
+            BrainEvent::LiveTranscript(t) => self.report(Activity::LiveHeard {
+                user: t.role == crate::protocol::brain::Speaker::User,
+                text: t.text.clone(),
+                is_final: t.is_final == Some(true),
+            }),
+            BrainEvent::LiveActivity(a) => {
+                let user = a.who == crate::protocol::brain::Speaker::User;
+                // Barge-in: the user starts talking, or the server cut the
+                // agent off: drop the agent's voice still queued or playing.
+                if (user && a.active) || (!user && a.interrupted == Some(true)) {
+                    if let Some(sink) = self.voice.as_mut() {
+                        sink(crate::live::Voice::Cancel);
+                    }
+                }
+                self.report(Activity::LiveTalk {
+                    user,
+                    active: a.active,
+                    interrupted: a.interrupted == Some(true),
+                });
+            }
+            BrainEvent::LiveUsage(u) => self.report(Activity::LiveSpent {
+                model: u.model.clone(),
+                cost_usd: u.cost_usd,
+            }),
             BrainEvent::TaskWaiting(w) => self.report(Activity::Waiting {
                 app: w.app.clone(),
                 max_wait_s: w.max_wait_s,

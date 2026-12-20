@@ -35,6 +35,14 @@ windows-core = { version = "=0.62.2" }
 [target.'cfg(windows)'.dependencies.windows]
 version = "=0.62.2"
 features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Media",
+    "Media_Core",
+    "Media_SpeechSynthesis",
+    "Storage",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D",

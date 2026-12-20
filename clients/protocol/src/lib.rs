@@ -54,6 +54,7 @@ pub mod ev {
     pub const LIVE_STATE: &str = "live.state";
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
+    pub const LIVE_USAGE: &str = "live.usage";
     pub const AX_QUERY: &str = "ax.query";
     /// Sent only to clients with the `progress` capability.
     pub const TASK_PROGRESS: &str = "task.progress";
@@ -92,7 +93,7 @@ pub const CLIENT_TO_BRAIN: [&str; 21] = [
     ev::TASK_WAIT,
     ev::OCR_RESULT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 23] = [
+pub const BRAIN_TO_CLIENT: [&str; 24] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -116,10 +117,14 @@ pub const BRAIN_TO_CLIENT: [&str; 23] = [
     ev::TASK_WAITING,
     ev::TASK_ANSWER,
     ev::OCR_REQUEST,
+    ev::LIVE_USAGE,
 ];
 
-/// Capabilities this skeleton implements. `live` and `voice.out` come later.
+/// Capabilities every client session sends; a Live session adds LIVE_CAPABILITIES.
 pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+/// A Live session: the brain may run Live (`live`) and send the agent's
+/// voice as media kind 3 (`voice.out`).
+pub const LIVE_CAPABILITIES: [&str; 2] = ["live", "voice.out"];
 
 /// The client shows the brain's progress events (task.progress,
 /// task.checklist, task.verified, model.active); a brain sends them only
@@ -620,6 +625,10 @@ pub enum BrainEvent {
     TaskVerified(TaskVerified),
     ModelActive(ModelActive),
     ModelSlow(ModelSlow),
+    LiveState(brain::LiveState),
+    LiveTranscript(brain::LiveTranscript),
+    LiveActivity(brain::LiveActivity),
+    LiveUsage(brain::LiveUsage),
     TaskWaiting(TaskWaiting),
     TaskAnswer(TaskAnswer),
     OcrRequest(OcrRequest),
@@ -673,6 +682,14 @@ impl BrainEvent {
             }
             // Pass C feedback: one this crate cannot read is ignored, never fatal.
             ev::MODEL_SLOW => data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::ModelSlow),
+            ev::LIVE_STATE => data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::LiveState),
+            ev::LIVE_TRANSCRIPT => {
+                data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::LiveTranscript)
+            }
+            ev::LIVE_ACTIVITY => {
+                data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::LiveActivity)
+            }
+            ev::LIVE_USAGE => data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::LiveUsage),
             ev::TASK_WAITING => {
                 data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::TaskWaiting)
             }

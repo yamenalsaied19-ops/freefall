@@ -54,6 +54,17 @@ impl Ledger {
     }
 
     /// Add a finished task's use to `date`; older days beyond KEEP_DAYS go.
+    /// Live's spend as it comes (live.usage): added to the day without
+    /// counting a task.
+    pub fn add_cost(&mut self, date: &str, model: &str, usd: f64) {
+        if !(usd.is_finite() && usd > 0.0) {
+            return;
+        }
+        let d = self.days.entry(date.to_string()).or_default();
+        d.usd += usd;
+        *d.by_model.entry(model_name(model)).or_default() += usd;
+    }
+
     pub fn add(&mut self, date: &str, u: &TaskUsage) {
         let d = self.days.entry(date.to_string()).or_default();
         d.tasks += 1;

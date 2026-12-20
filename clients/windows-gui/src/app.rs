@@ -505,6 +505,39 @@ pub fn run() -> ! {
             },
         )
     };
+    // Live (Phase 4): the microphone and speaker (live_audio) for one Live
+    // session on the brain the app keeps; the cap notice is spoken with
+    // Windows' own offline voice before the speaker closes.
+    let live: crate::controller::LiveFn = {
+        let keeper = keeper.clone();
+        Arc::new(
+            move |setup: crate::controller::LiveSetup, ui: freefall_windows::Ui, out: &mut dyn FnMut(String)| {
+                let ready = engine::ready(&keeper)?;
+                let notice = setup.notice.clone();
+                let audio = crate::live_audio::LiveAudio::start(setup.arabic, move |t| notice(t));
+                let io = freefall_client_core::live::LiveIo {
+                    mic: audio.mic_source(),
+                    voice: audio.voice_sink(),
+                    muted: setup.muted.clone(),
+                    provider: Some(setup.provider.clone()),
+                    speak: setup.speak,
+                    budget_usd: setup.budget_usd,
+                };
+                let end = freefall_windows::run_live_on(
+                    freefall_client_core::protocol::DEFAULT_BRAIN_URL,
+                    ui,
+                    io,
+                    &mut *out,
+                    Some(ready),
+                );
+                if matches!(&end, Ok(e) if e.reason.as_deref() == Some("daily_cap")) {
+                    audio.say(crate::live_audio::cap_notice(setup.arabic), setup.arabic);
+                }
+                audio.stop();
+                end
+            },
+        )
+    };
     let set_env: EnvFn = Arc::new(freefall_windows::brain::set_extra_env);
     let apps: AppsFn = Arc::new(|| {
         freefall_windows::win::open_apps()
@@ -565,6 +598,7 @@ pub fn run() -> ! {
         settings_path,
         consent_path,
         Os {
+            live: Some(live),
             speech_tool: Some(Arc::new(|action: &str, line: &mut dyn FnMut(&str)| {
                 use std::io::BufRead;
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -991,6 +1025,7 @@ pub fn run() -> ! {
                 }
                 // Checked by island::parse: "ar" or "en" only.
                 FromIsland::Lang { lang } => {
+                    controller.set_arabic(lang == "ar");
                     if let Some(i) = island.as_mut() {
                         i.set_arabic(lang == "ar", &pill_state.slot);
                     }
@@ -1023,6 +1058,14 @@ pub fn run() -> ! {
                     }
                     Some(Action::Stop) => handle_ipc(r#"{"t":"stop"}"#, &controller, &send),
                     Some(Action::Wait(keep)) => controller.wait_answer(keep),
+                    Some(Action::LiveMute(m)) => controller.mute_live(m),
+                    Some(Action::LiveStart) => {
+                        // Live acts on the screen: the drawer asks Drive's question first.
+                        window.set_visible(true);
+                        window.set_minimized(false);
+                        window.set_focus();
+                        let _ = webview.evaluate_script(r#"window.ff({"t":"live_ask"})"#);
+                    }
                     Some(Action::OpenDrawer) => {
                         window.set_visible(true);
                         window.set_minimized(false);

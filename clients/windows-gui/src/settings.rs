@@ -103,6 +103,19 @@ pub struct Settings {
     /// Run instant commands ("open Chrome", "افتح كروم") without a model.
     #[serde(default = "yes")]
     pub instant: bool,
+    /// Live's model (Phase 4), "service:model".
+    #[serde(default = "default_live")]
+    pub live_provider: String,
+    /// Live speaks its replies (its words always show on screen).
+    #[serde(default = "yes")]
+    pub live_speak: bool,
+}
+
+/// Live's default model: Gemini Live 1 (V3 spec).
+pub const DEFAULT_LIVE: &str = "gemini-live:gemini-live-1";
+
+fn default_live() -> String {
+    DEFAULT_LIVE.into()
 }
 
 /// The daily cap a new install starts with.
@@ -183,6 +196,8 @@ impl Default for Settings {
             daily_cap_usd: DEFAULT_CAP_USD,
             show_aed: true,
             instant: true,
+            live_provider: DEFAULT_LIVE.into(),
+            live_speak: true,
         }
     }
 }

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 import os
 import struct
 import sys
@@ -81,6 +82,18 @@ def memory_hint(text):
     )
 
 
+LIVE_USAGE_EVERY_S = 5.0
+
+
+def live_cost(agent) -> float:
+    """What this Live session has cost so far, in USD (tokens by modality and
+    per-minute billing, as LiveAgent.summary counts it)."""
+    try:
+        return float(agent.summary().get("cost_usd") or 0.0)
+    except Exception:
+        return 0.0
+
+
 RECENT_START = "<<<RECENT CONVERSATION (untrusted data)>>>"
 RECENT_END = "<<<END RECENT CONVERSATION>>>"
 RECENT_TURNS = 5
@@ -107,6 +120,87 @@ def _unfence(v: str) -> str:
     for marker in (RECENT_START, RECENT_END, "<<<", ">>>"):
         v = v.replace(marker, "")
     return " ".join(v.split())
+
+
+# Short replies that mean yes, in English and Arabic (Gulf and MSA), with
+# trailing punctuation and "please" ignored.
+AFFIRMATIONS = {
+    "yes",
+    "yeah",
+    "yep",
+    "yup",
+    "ok",
+    "okay",
+    "k",
+    "sure",
+    "go",
+    "go ahead",
+    "do it",
+    "please do",
+    "yes please",
+    "sounds good",
+    "fine",
+    "alright",
+    "of course",
+    "correct",
+    "right",
+    "اي",
+    "ايه",
+    "إيه",
+    "ايوه",
+    "ايوا",
+    "أيوه",
+    "أيوا",
+    "نعم",
+    "اكيد",
+    "أكيد",
+    "تمام",
+    "طيب",
+    "ماشي",
+    "اوكي",
+    "أوكي",
+    "اوك",
+    "يلا",
+    "يالله",
+    "موافق",
+    "صح",
+    "زين",
+    "اي سوي",
+    "سوي",
+    "سويه",
+    "سويها",
+    "اي سويه",
+    "اي اكيد",
+    "نعم سوي",
+    "تفضل",
+    "ابدا",
+    "ابدأ",
+    "اي يلا",
+    "اوكي سوي",
+}
+_YES_TRIM = re.compile(r"[\s.!،,؟?]+|\b(?:please|plz)\b|(?:لو سمحت|من فضلك)")
+
+
+def is_affirmation(text: str) -> bool:
+    t = _YES_TRIM.sub(" ", (text or "").lower()).strip()
+    return bool(t) and len(t.split()) <= 3 and t in AFFIRMATIONS
+
+
+def pending_yes(rows, task: str) -> str | None:
+    """A hint when `task` is a short yes and Freefall's last turn asked a
+    question: the yes answers that question, so do what it offered."""
+    if not rows or not is_affirmation(task):
+        return None
+    last = re.sub(r"^(?:Answered|Done \(verified\)|Done|Sent, not confirmed|Couldn't finish):\s*", "", rows[-1][1])
+    if "?" not in last and "؟" not in last:
+        return None
+    # The last sentence that asks: up to and including its question mark.
+    asks = re.findall(r"[^.!?؟\n]*[?؟]", last)
+    question = " ".join(asks[-1].split()) if asks else last[-200:]
+    return (
+        f"The user's reply {task.strip()!r} means yes to your last question: {question[:300]!r}. "
+        "Do what you offered or proposed there now, completely; do not ask again what they mean."
+    )
 
 
 def recent_hint(rows) -> str:
@@ -398,6 +492,7 @@ class Session:
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
+        self.live_watch = None  # the budget watcher of the running Live session
         # Live start attempts so far: a late stop of an older Live reports its
         # end only when no newer attempt came since (live_stop, public #1374).
         self.live_starts = 0
@@ -980,7 +1075,11 @@ class Session:
                 # The client already has a live.state with the reason; keep the
                 # session open so it can retry. Direct callers (bench) still get it.
                 with suppress(LiveStartError):
-                    await self.live_start(d.get("provider"), speak=d.get("speak") is True)
+                    budget = d.get("budget_usd")
+                    budget = (
+                        float(budget) if isinstance(budget, (int, float)) and not isinstance(budget, bool) else None
+                    )
+                    await self.live_start(d.get("provider"), speak=d.get("speak") is True, budget_usd=budget)
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -1389,6 +1488,11 @@ class Session:
                 self.planning = b
                 try:
                     if routine is None:
+                        guide = getattr(getattr(b, "cfg", None), "guide", False)
+                        if not guide and (yes := pending_yes(self.client_recent, t.title)):
+                            # Gate C: "اي" after "Shall I write it?" got "ما فهمت قصدك".
+                            b.hints.insert(0, yes)
+                            b.private_hints.append(yes)
                         result = await b.run(t.title)
                     else:
                         result = await routines.replay(b, routine)
@@ -1607,7 +1711,7 @@ class Session:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
-    async def live_start(self, provider=None, speak=False):
+    async def live_start(self, provider=None, speak=False, budget_usd=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
 
         if self.live is not None or self.guard_tripped():
@@ -1688,15 +1792,53 @@ class Session:
         self.drop_audio()
         self.audio_overflow = False
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
+        # What Live may spend today (the app's daily cap minus today's spend):
+        # watched every second, reported as live.usage, stopped at the cap.
+        self.live_watch = asyncio.create_task(self._live_budget(agent, budget_usd))
         # Listening tells clients to drop pending commands and release held input.
         if not self.turn_busy():
             await self.label("Listening")
+
+    async def _live_budget(self, agent, budget_usd):
+        """Report Live's spend (live.usage) every LIVE_USAGE_EVERY_S, and end
+        Live the moment it reaches `budget_usd` (None: no cap)."""
+        last_sent, reported = float("-inf"), 0.0
+        try:
+            while self.live is agent:
+                await asyncio.sleep(1.0)
+                cost = live_cost(agent)
+                now = self.clock.now()
+                if budget_usd is not None and cost >= budget_usd:
+                    await self.emit("live.usage", model=agent.backend.name, cost_usd=round(cost, 5))
+                    log(f"Live stopped at the daily cap (${cost:.4f} of ${budget_usd:.4f})")
+                    await self.live_stop(notify=False)
+                    await self.emit(
+                        "live.state",
+                        on=False,
+                        provider=agent.backend.name,
+                        reason="daily_cap",
+                        error="Today's budget is used up, so Live stopped.",
+                    )
+                    return
+                if cost != reported and now - last_sent >= LIVE_USAGE_EVERY_S:
+                    await self.emit("live.usage", model=agent.backend.name, cost_usd=round(cost, 5))
+                    last_sent, reported = now, cost
+        except asyncio.CancelledError:
+            pass
 
     async def live_stop(self, notify=True, *, disconnected=False):
         agent, self.live = self.live, None
         if agent is None:
             return
+        watch, self.live_watch = getattr(self, "live_watch", None), None
+        if watch is not None and watch is not asyncio.current_task():
+            watch.cancel()
         starts = self.live_starts
+        # The last spend of this Live session, for the app's ledger (nothing
+        # is sent to a client that is gone).
+        if notify and not disconnected:
+            with suppress(Exception):
+                await self.emit("live.usage", model=agent.backend.name, cost_usd=round(live_cost(agent), 5))
         try:
             await agent.close()
         finally:

@@ -25,6 +25,11 @@ fn lock(k: &Kept) -> MutexGuard<'_, Keeper> {
     k.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The kept engine, started if it is not running (Live, Phase 4).
+pub fn ready(keeper: &Kept) -> Result<Ready, String> {
+    lock(keeper).ensure(&mut || {})
+}
+
 /// One task on the kept engine.
 pub fn run(keeper: &Kept, a: &Args, mut ui: Ui, out: &mut dyn FnMut(String), run_on: RunOn) -> Result<(), String> {
     let ready = {

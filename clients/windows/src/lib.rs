@@ -188,6 +188,67 @@ pub fn run_real_on(a: &Args, ui: Ui, print: impl FnMut(String), kept: Option<bra
     }
 }
 
+/// Live (Phase 4) on the brain the app keeps: the same brain check, consent,
+/// confirmer and Drive rules as a task, on the whole screen.
+pub fn run_live_on(
+    brain_url: &str,
+    ui: Ui,
+    io: freefall_client_core::live::LiveIo,
+    print: impl FnMut(String),
+    kept: Option<brain::Ready>,
+) -> Result<freefall_client_core::live::LiveEnd, String> {
+    if !(ui.drive_consent && ui.confirmer.is_some()) {
+        return Err(runner::DRIVE_REFUSED.into());
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    let (url, launcher) = match kept {
+        Some(r) => (r.url, r.owner_token),
+        None => (brain_url.to_string(), freefall_client_core::owner::from_env(brain_url)),
+    };
+    let ensured = brain::ensure_with(&url, &exe, brain::START_WAIT, launcher)?;
+    real_live(&ensured.url, ensured.owner_token, ui, io, print).map_err(explain)
+}
+
+#[cfg(windows)]
+fn real_live(
+    url: &str,
+    owner_token: Option<String>,
+    ui: Ui,
+    io: freefall_client_core::live::LiveIo,
+    output: impl FnMut(String),
+) -> Result<freefall_client_core::live::LiveEnd, String> {
+    win::init()?;
+    let backends = win::backends(None, false)?;
+    let monitor = win::monitor::Monitor::start()?;
+    let hooks = RunHooks {
+        target: FAKE_TARGET,
+        user_events: Box::new(move || monitor.drain()),
+        consent: Some(ui.consent),
+        owner_token,
+        confirmer: ui.confirmer,
+        drive_consent: ui.drive_consent,
+        activity: ui.activity,
+        stop: ui.stop,
+        before_input: ui.before_input,
+        aim: ui.aim,
+        glide_ms: ui.glide_ms,
+        speech: None,
+        expect_engine: ui.expect_engine,
+    };
+    runner::run_live(CLIENT_NAME, url, backends, hooks, io, output)
+}
+
+#[cfg(not(windows))]
+fn real_live(
+    _: &str,
+    _: Option<String>,
+    _: Ui,
+    _: freefall_client_core::live::LiveIo,
+    _: impl FnMut(String),
+) -> Result<freefall_client_core::live::LiveEnd, String> {
+    Err("the real Windows backends run on Windows only".into())
+}
+
 /// "cannot reach the brain" alone does not say what to do: add how to start
 /// one. Only for a brain this run did not start.
 pub fn explain(error: String) -> String {

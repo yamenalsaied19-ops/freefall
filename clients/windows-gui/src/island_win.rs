@@ -122,6 +122,10 @@ pub enum Action {
     OpenDrawer,
     /// The waiting card: Keep waiting (true) or Cancel (false).
     Wait(bool),
+    /// Live on: the drawer asks Drive's question first.
+    LiveStart,
+    /// Live's microphone: muted (true) or not.
+    LiveMute(bool),
 }
 
 static SINK: OnceLock<Box<dyn Fn(Input) + Send + Sync>> = OnceLock::new();
@@ -805,6 +809,9 @@ impl NativeIsland {
         match b {
             Btn::Stop => Some(Action::Stop),
             Btn::Mark => Some(Action::OpenDrawer),
+            Btn::Live => Some(Action::LiveStart),
+            Btn::LiveStop => Some(Action::Stop),
+            Btn::LiveMute => self.model.live_mute_pressed().map(Action::LiveMute),
             Btn::KeepWaiting | Btn::CancelWait => {
                 let keep = self.model.wait_pressed(b)?;
                 self.release_focus();
@@ -1092,6 +1099,9 @@ impl NativeIsland {
                             Btn::Deny => "deny",
                             Btn::Allow => "allow",
                             Btn::KeepWaiting => "keep_waiting",
+                            Btn::Live => "live",
+                            Btn::LiveMute => "live_mute",
+                            Btn::LiveStop => "live_stop",
                             Btn::CancelWait => "cancel_wait",
                             _ => "allow_task",
                         },

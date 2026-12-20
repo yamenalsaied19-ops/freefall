@@ -33,6 +33,12 @@ pub enum Btn {
     KeepWaiting,
     /// "Waiting for <app>'s answer": end the task now.
     CancelWait,
+    /// Live on (the hover pill): opens the drawer's Drive dialog first.
+    Live,
+    /// Live's microphone off or on (Live stays on).
+    LiveMute,
+    /// Live off.
+    LiveStop,
     Stop,
     /// The mark: opens the drawer.
     Mark,
@@ -158,6 +164,13 @@ struct Ask {
     total_ms: u64,
 }
 
+/// Live on the island (ToUi::Live).
+struct LiveView {
+    state: String,
+    muted: bool,
+    heard: String,
+}
+
 /// "Waiting for <app>'s answer" (task.waiting).
 struct Waiting {
     app: String,
@@ -184,6 +197,15 @@ fn has_arabic(s: &str) -> bool {
 }
 
 struct Words {
+    live: &'static str,
+    live_starting: &'static str,
+    live_listening: &'static str,
+    live_speaking: &'static str,
+    live_acting: &'static str,
+    live_waiting: &'static str,
+    mute: &'static str,
+    unmute: &'static str,
+    live_stop: &'static str,
     listening: &'static str,
     thinking: &'static str,
     working: &'static str,
@@ -214,6 +236,15 @@ const EN: Words = Words {
     done: "Done",
     failed: "Didn't finish",
     waiting_for: "Waiting for {app}'s answer",
+    live: "Live",
+    live_starting: "Starting Live…",
+    live_listening: "Listening",
+    live_speaking: "Speaking",
+    live_acting: "Acting",
+    live_waiting: "Waiting for you",
+    mute: "Mute",
+    unmute: "Unmute",
+    live_stop: "Stop",
     keep_waiting: "Keep waiting",
     cancel: "Cancel",
     answered: "Answered",
@@ -233,6 +264,15 @@ const AR: Words = Words {
     done: "تم",
     failed: "لم تكتمل",
     waiting_for: "بانتظار رد {app}",
+    live: "مباشر",
+    live_starting: "يبدأ الوضع المباشر…",
+    live_listening: "أستمع",
+    live_speaking: "أتحدث",
+    live_acting: "أنفّذ",
+    live_waiting: "بانتظارك",
+    mute: "كتم",
+    unmute: "إلغاء الكتم",
+    live_stop: "إيقاف",
     keep_waiting: "انتظر أكثر",
     cancel: "إلغاء",
     answered: "تمت الإجابة",
@@ -273,6 +313,8 @@ pub struct Model {
     listening_since: Option<u64>,
     ask: Option<Ask>,
     waiting: Option<Waiting>,
+    /// Live is on: its state ("listening", ...), Mute, and the last words heard.
+    live: Option<LiveView>,
     /// The keyboard path: the focused button while the island has focus.
     focus: Option<Btn>,
     done: Option<Done>,
@@ -293,6 +335,7 @@ impl Model {
             listening_since: None,
             ask: None,
             waiting: None,
+            live: None,
             focus: None,
             done: None,
         }
@@ -355,6 +398,43 @@ impl Model {
                 if self.ask.as_ref().is_some_and(|a| a.id == *id) {
                     self.ask = None;
                     self.focus = None;
+                }
+            }
+            ToUi::Live { state, muted, notice } => {
+                if state == "off" {
+                    self.live = None;
+                    if let Some(n) = notice {
+                        // Why Live ended (the daily cap, a microphone problem): shown, not only spoken.
+                        self.done = Some(Done {
+                            ok: false,
+                            text: n.clone(),
+                            until: now + 12_000,
+                        });
+                    }
+                } else {
+                    let heard = self.live.take().map(|l| l.heard).unwrap_or_default();
+                    self.live = Some(LiveView {
+                        state: state.clone(),
+                        muted: *muted,
+                        heard,
+                    });
+                }
+            }
+            ToUi::LiveMuted { muted } => {
+                if let Some(l) = self.live.as_mut() {
+                    l.muted = *muted;
+                }
+            }
+            ToUi::LiveHeard { user: true, text, .. } => {
+                if let Some(l) = self.live.as_mut() {
+                    l.heard = text
+                        .chars()
+                        .rev()
+                        .take(60)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
                 }
             }
             ToUi::Waiting {
@@ -503,6 +583,8 @@ impl Model {
             self.ask_scene(a, now, big, m)
         } else if let Some(w) = &self.waiting {
             self.waiting_scene(w, now, big, small, m)
+        } else if let Some(l) = &self.live {
+            self.live_scene(l, big, small, m)
         } else if let Some(since) = self.listening_since {
             let secs = now.saturating_sub(since) / 1000;
             let timer = format!("{}:{:02}", secs / 60, secs % 60);
@@ -585,7 +667,8 @@ impl Model {
         let name = format!("Freefall · {}", self.hotkey);
         if self.hover {
             let tw = m.text(&name, small, false, None).0;
-            let w = (40.0 + tw + 16.0).clamp(232.0, 360.0);
+            let live_w = m.text(self.words().live, small, false, None).0 + 20.0;
+            let w = (40.0 + tw + 16.0 + live_w).clamp(232.0, 400.0);
             return Scene {
                 w,
                 h: 32.0,
@@ -597,11 +680,22 @@ impl Model {
                         y: 8.0,
                         size: 16.0,
                     },
+                    // Live on, one click away (the drawer asks Drive's question first).
+                    Item::Button {
+                        btn: Btn::Live,
+                        x: w - 8.0 - live_w,
+                        y: 4.0,
+                        w: live_w,
+                        h: 24.0,
+                        label: self.words().live.into(),
+                        style: Style::Raised,
+                        focused: self.focus == Some(Btn::Live),
+                    },
                     Item::Text {
                         s: name.clone(),
                         x: 38.0,
                         y: 8.0,
-                        w: w - 38.0 - 12.0,
+                        w: w - 38.0 - 12.0 - live_w,
                         h: 16.0,
                         size: small,
                         bold: false,
@@ -774,6 +868,97 @@ impl Model {
             hidden: false,
             name: msg.to_string(),
         }
+    }
+
+    /// Live: a dot and the state in words (Listening, Speaking, Acting,
+    /// Waiting for you), the last words heard, and one-click Mute and Stop.
+    fn live_scene(&self, l: &LiveView, big: f32, small: f32, m: &dyn Measure) -> Scene {
+        let words = self.words();
+        let (width, pad) = (360.0, 14.0);
+        let (label, ink) = match l.state.as_str() {
+            "starting" => (words.live_starting, Ink::Secondary),
+            "speaking" => (words.live_speaking, Ink::Accent),
+            "acting" => (words.live_acting, Ink::Warning),
+            "waiting" => (words.live_waiting, Ink::Warning),
+            _ => (words.live_listening, Ink::Recording),
+        };
+        let label = if l.muted && l.state != "starting" {
+            format!("{label} · {}", words.mute)
+        } else {
+            label.to_string()
+        };
+        let buttons = [
+            (Btn::LiveStop, words.live_stop, Style::Outline),
+            (
+                Btn::LiveMute,
+                if l.muted { words.unmute } else { words.mute },
+                Style::Raised,
+            ),
+        ];
+        let mut x = width - pad;
+        let mut items = Vec::new();
+        for (btn, text_, style) in buttons {
+            let bw = m.text(text_, small, false, None).0 + 22.0;
+            x -= bw;
+            items.push(Item::Button {
+                btn,
+                x,
+                y: 9.0,
+                w: bw,
+                h: 26.0,
+                label: text_.into(),
+                style,
+                focused: self.focus == Some(btn),
+            });
+            x -= 6.0;
+        }
+        items.push(Item::Circle {
+            cx: pad + 6.0,
+            cy: 22.0,
+            r: 6.0,
+            ink: if l.muted { Ink::Secondary } else { ink },
+        });
+        let text_w = x - (pad + 20.0) - 4.0;
+        items.push(text(
+            &label,
+            pad + 20.0,
+            if l.heard.is_empty() { 13.0 } else { 6.0 },
+            text_w,
+            big,
+            true,
+            Ink::Primary,
+            m,
+        ));
+        if !l.heard.is_empty() {
+            items.push(Item::Text {
+                s: isolate(&l.heard),
+                x: pad + 20.0,
+                y: 24.0,
+                w: text_w,
+                h: 14.0,
+                size: small,
+                bold: false,
+                ink: Ink::Secondary,
+                wrap: false,
+                tabular: false,
+            });
+        }
+        Scene {
+            w: width,
+            h: 44.0,
+            r: 22.0,
+            alpha: 1.0,
+            items,
+            click_through: false,
+            animated: l.state != "listening",
+            hidden: false,
+            name: format!("{} · {label}", words.live),
+        }
+    }
+
+    /// Live's Mute button: the new mute state, when Live is on.
+    pub fn live_mute_pressed(&self) -> Option<bool> {
+        self.live.as_ref().map(|l| !l.muted)
     }
 
     /// "Waiting for Gemini's answer  0:42" with Keep waiting (while any are
@@ -1150,6 +1335,53 @@ mod tests {
             seconds: 60,
             task,
         }
+    }
+
+    #[test]
+    fn live_shows_its_state_heard_words_mute_and_stop_then_why_it_ended() {
+        let mut m = Model::new(false, IdleMode::Always);
+        m.hover = true;
+        let b: Vec<Btn> = buttons(&m.scene(0, 0.0, &Fake)).into_iter().map(|(b, _)| b).collect();
+        assert!(b.contains(&Btn::Live), "the hover pill offers Live");
+        m.hover = false;
+        let live = |state: &str, muted| ToUi::Live {
+            state: state.into(),
+            muted,
+            notice: None,
+        };
+        m.on(&live("listening", false), 1000);
+        m.on(
+            &ToUi::LiveHeard {
+                user: true,
+                text: "افتح كروم".into(),
+                is_final: false,
+            },
+            1100,
+        );
+        let s = m.scene(1200, 0.0, &Fake);
+        assert!(s.name.contains("Listening"), "{}", s.name);
+        let b: Vec<Btn> = buttons(&s).into_iter().map(|(b, _)| b).collect();
+        assert!(b.contains(&Btn::LiveMute) && b.contains(&Btn::LiveStop));
+        assert_eq!(m.live_mute_pressed(), Some(true));
+        m.on(&ToUi::LiveMuted { muted: true }, 1300);
+        assert_eq!(m.live_mute_pressed(), Some(false));
+        m.on(&live("acting", true), 1400);
+        assert!(m.scene(1500, 0.0, &Fake).name.contains("Acting"));
+        m.on(&live("waiting", true), 1600);
+        assert!(m.scene(1700, 0.0, &Fake).name.contains("Waiting for you"));
+        m.on(
+            &ToUi::Live {
+                state: "off".into(),
+                muted: false,
+                notice: Some("Today's budget is used up, so Live has stopped.".into()),
+            },
+            2000,
+        );
+        assert_eq!(m.live_mute_pressed(), None);
+        assert!(
+            m.scene(2100, 0.0, &Fake).name.contains("budget"),
+            "why Live ended is shown"
+        );
     }
 
     #[test]
