@@ -1,9 +1,12 @@
 """The free pool and the OpenCode CLI's errors (G0)."""
 
 import asyncio
+import os
+import time
 
 import pytest
 
+from freefall import engine_log
 from freefall.providers import opencode, pool
 from freefall.providers.base import ProviderError
 
@@ -77,8 +80,8 @@ def test_daily_quotas_rest_until_the_reset():
 def test_members_come_from_the_stored_free_keys():
     env = {"GEMINI_API_KEY": "k", "GROQ_API_KEY": "g"}
     assert pool.members_from_env(env) == [
-        "gemini:gemini-3.5-flash",
         "gemini:gemini-3.5-flash-lite",
+        "gemini:gemini-3.5-flash",
         "groq:openai/gpt-oss-120b",
     ]
     assert pool.members_from_env({"FREEFALL_POOL": "groq:a, gemini:b"}) == ["groq:a", "gemini:b"]
@@ -93,3 +96,84 @@ def test_opencode_errors_are_429_with_their_wait_not_a_stuck_thinking():
     assert opencode.cli_error('{"type":"text","part":{"text":"hi"}}') is None
     lines = '{"type":"step_start"}\n{"type":"text","part":{"text":"done \\"ok\\""}}'
     assert opencode.reply_text(opencode.parse_reply(lines)) == 'done "ok"'
+
+
+class Slow(Member):
+    """Says nothing for `wait` seconds, then answers."""
+
+    def __init__(self, name, wait):
+        super().__init__(name)
+        self.wait, self.closed = wait, False
+
+    async def stream(self, messages, *, images=(), tools=(), max_tokens=800):
+        self.calls += 1
+        try:
+            await asyncio.sleep(self.wait)
+            yield f'done "{self.name}"'
+        finally:
+            self.closed = True
+
+
+def test_flash_lite_is_first_then_flash():
+    env = {"GEMINI_API_KEY": "k"}
+    assert pool.members_from_env(env)[:2] == ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash"]
+    assert pool.FIRST_REPLY_S == 12.0
+
+
+def test_a_member_with_no_first_reply_in_time_rests_and_the_next_answers():
+    clock = [1000.0]
+    slow, fast = Slow("slow", wait=30), Member("fast")
+    p = pool.PoolProvider([("gemini:slow", slow), ("gemini:fast", fast)], clock=lambda: clock[0], resting={},
+                          first_reply_s=0.2)
+    t = time.monotonic()
+    assert run(p) == ['done "fast"']
+    assert time.monotonic() - t < 5, "the slow member was given up on, not waited for"
+    assert slow.closed, "its request was closed"
+    assert p.resting["gemini:slow"] == 1000.0 + pool.REST_BUSY_S
+    run(p)
+    assert slow.calls == 1, "a slow member rests like a busy one"
+
+
+def test_a_member_that_answers_in_time_streams_its_whole_reply():
+    class Chunks(Member):
+        async def stream(self, messages, *, images=(), tools=(), max_tokens=800):
+            for piece in ("done ", '"a', '"'):
+                await asyncio.sleep(0.05)  # later pieces may take longer than the limit in total
+                yield piece
+
+    p = pool.PoolProvider([("gemini:a", Chunks("a"))], resting={}, first_reply_s=0.12)
+    assert "".join(run(p)) == 'done "a"'
+
+
+def test_every_member_too_slow_is_the_clear_busy_error():
+    p = pool.PoolProvider([("gemini:a", Slow("a", 30)), ("gemini:b", Slow("b", 30))], resting={}, first_reply_s=0.1)
+    with pytest.raises(ProviderError) as e:
+        run(p)
+    assert e.value.status == 429 and "every free model is resting" in str(e.value)
+
+
+def test_the_engine_log_names_each_attempt_and_never_a_key(monkeypatch, tmp_path):
+    monkeypatch.setenv(engine_log.LOG_DIR_ENV, str(tmp_path))
+    secret = "sk-or-v1-" + "a1b2c3d4" * 8
+    monkeypatch.setenv("OPENROUTER_API_KEY", secret)
+    leaky = err(401, f"bad key {secret}")
+    p = pool.PoolProvider(
+        [("gemini:slow", Slow("slow", 30)), ("openrouter:x", Member("x", leaky)), ("gemini:ok", Member("ok"))],
+        resting={},
+        first_reply_s=0.1,
+    )
+    assert run(p) == ['done "ok"']
+    (log,) = list(tmp_path.glob("engine-*.log"))
+    text = log.read_text(encoding="utf-8")
+    assert "[pool] gemini:slow result=no_first_reply" in text and "rests_s=60.0" in text
+    assert "[pool] openrouter:x result=key status=401" in text and "rests_s=3600.0" in text
+    assert "[pool] gemini:ok result=answering" in text and "[pool] gemini:ok result=ok" in text
+    assert secret not in text and "a1b2c3d4a1b2" not in text
+
+
+def test_the_engine_log_goes_to_the_app_logs_folder_by_default(monkeypatch):
+    monkeypatch.delenv(engine_log.LOG_DIR_ENV)
+    if os.name == "nt":
+        monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\X\AppData\Local")
+        assert str(engine_log.log_dir()) == r"C:\Users\X\AppData\Local\Freefall\logs"
+    assert engine_log.log_path(0).name.startswith("engine-") and engine_log.log_path(0).suffix == ".log"

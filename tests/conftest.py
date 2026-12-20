@@ -87,6 +87,13 @@ def _no_price_list_fetch(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def _engine_log_in_a_temp_folder(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """The engine log (engine_log.py) goes to a folder of the test's own,
+    never the real %LOCALAPPDATA%\\Freefall\\logs."""
+    monkeypatch.setenv("FREEFALL_LOG_DIR", str(tmp_path_factory.mktemp("engine-logs")))
+
+
+@pytest.fixture(autouse=True)
 def _no_real_speech_models(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """Push to talk falls back to a speech model downloaded on this computer:
     tests never see the real models folder, or a developer's downloaded model

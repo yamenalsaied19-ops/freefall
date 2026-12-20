@@ -5,29 +5,38 @@ No single free API is strong and unlimited (Gemini's free tier, OpenRouter's
 tries the members in order, best first, and when one says "too many
 requests", "quota" or "credits" before its first word, it rests that member
 (for the time the service asked, else a sensible pause) and the next one
-answers the same turn. Nothing is paid: only free-tier models are members.
+answers the same turn. A member with no first reply within FIRST_REPLY_S
+counts as busy too (an overloaded Gemini Flash often neither answers nor
+fails). Nothing is paid: only free-tier models are members.
+
+Every attempt goes to the engine log (engine_log.py): the member, what it
+returned, how long it took and how long it rests. Never a key.
 
 Members come from FREEFALL_POOL (comma-separated provider specs) or, by
-default, from the keys the user stored: Gemini, then OpenRouter's free
-router, then Groq. A member without image input is skipped while the turn
+default, from the keys the user stored: Gemini Flash-Lite (fast and rarely
+overloaded), Gemini Flash, then OpenRouter's free router, then Groq. A member without image input is skipped while the turn
 carries a screenshot, unless no other member is awake.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import datetime as _dt
 import os
 import time
 from typing import Any, AsyncIterator, Sequence
 
+from .. import engine_log
+from ..redact import error_text
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec, model_problem
 
 POOL_ENV = "FREEFALL_POOL"
 # Default members per stored key, strongest first. Text-only members carry
 # no screenshot, so the pool prefers the others while one is attached.
 DEFAULTS: list[tuple[str, str]] = [
-    ("GEMINI_API_KEY", "gemini:gemini-3.5-flash"),
     ("GEMINI_API_KEY", "gemini:gemini-3.5-flash-lite"),
+    ("GEMINI_API_KEY", "gemini:gemini-3.5-flash"),
     ("OPENROUTER_API_KEY", "openrouter:openrouter/free"),
     ("GROQ_API_KEY", "groq:openai/gpt-oss-120b"),
 ]
@@ -37,6 +46,9 @@ REST_BUSY_S = 60.0  # per-minute limits
 REST_DOWN_S = 120.0  # 5xx: the service is having trouble
 REST_CREDITS_S = 3600.0  # credits or a quota with no reset time
 REST_MAX_S = 26 * 3600.0
+# A member's first reply (its first piece of text) must come within this long;
+# slower counts as busy: it rests REST_BUSY_S and the next member answers.
+FIRST_REPLY_S = 12.0
 _DAILY = ("per day", "perday", "requests_per_day", "daily", "rpd")
 # Which members rest, shared by every task in this brain: a new task never
 # spends a request on a member that just said its quota is gone (OpenRouter
@@ -81,7 +93,13 @@ class PoolProvider:
     supports_audio_in = False
     supports_images = True  # at least one member usually sees images
 
-    def __init__(self, members: list[tuple[str, Any]], clock=time.time, resting: dict[str, float] | None = None):
+    def __init__(
+        self,
+        members: list[tuple[str, Any]],
+        clock=time.time,
+        resting: dict[str, float] | None = None,
+        first_reply_s: float = FIRST_REPLY_S,
+    ):
         if not members:
             raise ProviderError(
                 "The free pool has no models: add a free key (Gemini from AI Studio, OpenRouter, or Groq) "
@@ -90,6 +108,7 @@ class PoolProvider:
         self.members = members  # (spec, provider)
         self.clock = clock
         self.resting = RESTING if resting is None else resting  # spec -> awake again at (clock)
+        self.first_reply_s = first_reply_s
         self.active = members[0][0]
         self.name = f"pool:{self.active}"
         self.timing = StreamTiming()
@@ -118,37 +137,94 @@ class PoolProvider:
     ) -> AsyncIterator[str]:
         last: BaseException | None = None
         tried = 0
-        for spec, provider in self._awake(bool(images)):
+        awake = self._awake(bool(images))
+        if not awake:
+            engine_log.write("pool", "no member awake", members=len(self.members))
+        for spec, provider in awake:
             tried += 1
             self.active, self.name = spec, f"pool:{spec}"
             started = False
+            t0 = time.monotonic()
+            send = images if getattr(provider, "supports_images", True) else ()
+            stream = provider.stream(messages, images=send, tools=tools, max_tokens=max_tokens)
+            it = stream.__aiter__()
             try:
-                send = images if getattr(provider, "supports_images", True) else ()
-                async for text in provider.stream(messages, images=send, tools=tools, max_tokens=max_tokens):
-                    started = True
+                try:
+                    async with asyncio.timeout(self.first_reply_s):
+                        first = await it.__anext__()
+                except TimeoutError:
+                    # No first reply in time: busy. It rests, the next one answers.
+                    with contextlib.suppress(BaseException):
+                        await _close(it)
+                    self.resting[spec] = self.clock() + REST_BUSY_S
+                    last = ProviderError(f"{spec} gave no first reply within {self.first_reply_s:g} s")
+                    engine_log.write(
+                        "pool",
+                        spec,
+                        result="no_first_reply",
+                        seconds=time.monotonic() - t0,
+                        rests_s=REST_BUSY_S,
+                        images=len(send),
+                    )
+                    continue
+                except StopAsyncIteration:
+                    first = None
+                started = True
+                engine_log.write("pool", spec, result="answering", first_reply_s=time.monotonic() - t0, images=len(send))
+                if first is not None:
                     self.timing = getattr(provider, "timing", self.timing)
-                    yield text
+                    yield first
+                    async for text in it:
+                        self.timing = getattr(provider, "timing", self.timing)
+                        yield text
                 self.timing = getattr(provider, "timing", self.timing)
+                engine_log.write("pool", spec, result="ok", seconds=time.monotonic() - t0)
                 return
             except ProviderError as exc:
+                status = getattr(exc, "status", None)
                 if started:
+                    engine_log.write(
+                        "pool", spec, result="failed_mid_answer", status=status, seconds=time.monotonic() - t0,
+                        error=error_text(exc, limit=200),
+                    )
                     raise  # mid-answer: the turn cannot move to another model
                 vendor = spec.split(":", 1)[0]
                 rest = rest_for(exc, vendor, self.clock())
+                engine_log.write(
+                    "pool",
+                    spec,
+                    result=model_problem(exc) or "error",
+                    status=status,
+                    seconds=time.monotonic() - t0,
+                    rests_s=rest,
+                    error=error_text(exc, limit=200),
+                )
                 if rest is None:
                     raise
                 self.resting[spec] = self.clock() + rest
                 last = exc
                 continue
+            except Exception as exc:  # a network error or a bug: logged, then raised as before
+                engine_log.write(
+                    "pool", spec, result="error", seconds=time.monotonic() - t0, error=error_text(exc, limit=200)
+                )
+                raise
         if tried == 0 or last is not None:
             wake = min(self.resting.values(), default=self.clock())
             minutes = max(1, round((wake - self.clock()) / 60))
+            engine_log.write("pool", "every member resting", soonest_min=minutes)
             err = ProviderError(
                 f"HTTP 429: every free model is resting (the soonest is back in about {minutes} min). "
                 "Try again then, or add another free key in Settings."
             )
             err.status = 429
             raise err from last
+
+
+async def _close(it) -> None:
+    aclose = getattr(it, "aclose", None)
+    if aclose is not None:
+        await aclose()
 
 
 def create(model: str, config: Any) -> PoolProvider:
@@ -168,4 +244,11 @@ def create(model: str, config: Any) -> PoolProvider:
         if spec.split(":", 1)[0] in TEXT_ONLY_VENDORS:
             provider.supports_images = False
         members.append((spec, provider))
+    skipped = [s for s in specs if s not in {m for m, _ in members} and not s.startswith("pool:")]
+    engine_log.write(
+        "pool",
+        "members",
+        order=",".join(m for m, _ in members) or "none",
+        left_out=",".join(skipped) or None,
+    )
     return PoolProvider(members)
