@@ -24,6 +24,7 @@ from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
+from .. import answers, evidence, stability
 from .. import checklist
 from ..commands import (
     BRAIN_ONLY_VERBS,
@@ -45,7 +46,15 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
+from ..providers.base import (
+    Message,
+    Provider,
+    ProviderError,
+    blip_delay,
+    model_problem,
+    next_step,
+    unreadable_reply,
+)
 from ..redact import error_text
 from ..safety.gate import (
     AX_FOCUS_FAILED,
@@ -69,6 +78,20 @@ DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 # How long a run or batch that ends on an error, a cancel or a closed
 # connection waits for the move back and release that let go of the mouse.
 LET_GO_TIMEOUT_S = 3.0
+# `type "x\n"` and `type "x"` are the same action to the repeat guard.
+TRAILING_TYPED = re.compile(r'(?:\\[nrt]|\s)+"$')
+# No first token from the planner after this long: the app offers a faster
+# model (V3 spec › Model problems: noticed at 8 s, offered at 20 s).
+SLOW_MODEL_S = 20.0
+# A done refused as a mere promise (evidence.py): this many times, then the
+# run ends as "couldn't finish" instead of spending every turn on it.
+MAX_PROMISES = 2
+PROMISE_FEEDBACK = (
+    "You wrote done, but you only said you would do it: nothing was written and nothing on screen changed. "
+    "A promise is not done. If the user asked you to write something (an ad, a reply, a summary) and named no "
+    "app to put it in, write the complete text now in say lines, in the user's language, then done. "
+    "Otherwise do the task with actions, then done."
+)
 # The CLI input monitor's interrupt for a key the user pressed. While a
 # terminal confirmation is open it is the user's answer, not a takeover.
 # The Return (or keypad Enter) that closed the prompt can reach the monitor's
@@ -189,6 +212,8 @@ class BrainConfig:
     early_done_threshold: float | None = 0.8
     replan_check: bool | None = None  # default: on in live mode only
     replan_min_area: float = 0.02  # changes smaller than this share of the frame never trigger needs_replan
+    answer_wait_s: float = 90.0  # wait_answer: one period; Keep waiting adds one more, twice at most
+    vision_read: bool = False  # wait_answer may ask the model to read the reply (the app's consent and cap)
     show_events: bool = True
     # How the planner writes X Y: "auto" (the provider's convention), "pixels"
     # or "norm1000" (a 0-1000 grid, converted to the frame's pixels).
@@ -333,6 +358,12 @@ class RunResult:
     timings: list[ActionTiming] = field(default_factory=list)
     error: str | None = None
     verified_p: float | None = None  # step_done probability when the model said done
+    # The one outcome the user sees (evidence.py): answered | done_verified |
+    # sent_unconfirmed | couldnt_finish. Set when the run ends.
+    outcome: str = ""
+    # A model failure in plain words (providers/base.py MODEL_PROBLEMS):
+    # credits | busy | down | key, or "" for any other failure.
+    model_problem: str = ""
     # status "error": the provider's name ("openai:gpt-6-luna") when the model
     # call itself failed (bad key, rate limit, network, a reply that could not
     # be read); "" for any other failure.
@@ -491,6 +522,23 @@ class Brain:
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
         self._last_mutating_cmd: Command | None = None
+        # The evidence contract (evidence.py): did anything act, or send, in
+        # this run; how many times a done was refused as a mere promise.
+        self._acted_in_run = False
+        self._sent_in_run = False
+        self._promises_refused = 0
+        # The no-effect guard: the screen's perceptual hash and window count
+        # when the turn began (stability.py), so a caret blink is not progress.
+        self._turn_start: tuple[int | None, object] = (None, None)
+        # A stronger planner the app allows for this run (session.create
+        # escalate_to, within the daily cap): (spec, factory). Used once.
+        self.escalation: tuple[str, object] | None = None
+        self.escalated: str | None = None
+        # wait_answer (answers.py): "keep" or "cancel" from the app, the
+        # reply read (text, source), or how the wait ended without one.
+        self.wait_control: asyncio.Queue[str] = asyncio.Queue()
+        self._answer: tuple[str, str] | None = None
+        self._wait_end: str | None = None
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
@@ -1099,7 +1147,7 @@ class Brain:
             # finalize counted a hold (or a release) that never reached the OS.
             self.gate.held.clear()
             self.gate.held.update(held)
-        if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
+        if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == self._action_key(cmd):
             self._turn_actions.pop()  # _repeats recorded a line that never ran
         if cmd.verb in draw.ALL_DRAW_VERBS:
             self.draw_budget.release(cmd)
@@ -1373,6 +1421,14 @@ class Brain:
                 assessment.cancel()  # each line the pointer returns is gated on its own
             await self._point(cmd, timing, frame)
             return
+        if cmd.verb == "wait_answer":
+            # No input: the brain watches the screen and reads the reply.
+            if assessment is not None:
+                assessment.cancel()
+            timing.dispatched_t = self.clock.now()
+            await self._wait_answer(cmd.args["text"])
+            self._finish_timing(timing)
+            return
         # A note belongs to the task at dispatch, even if the active task
         # changes while we wait for the client to accept the command. A CLI
         # run keeps its notes on its own task (note_task_id).
@@ -1503,6 +1559,8 @@ class Brain:
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
+                self._acted_in_run = True
+                self._sent_in_run = self._sent_in_run or evidence.is_send(cmd.verb, cmd.args, cmd.raw)
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
@@ -1907,12 +1965,16 @@ class Brain:
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment, plan))
-                if p.verb == "done":
-                    done_queued = True
+                if p.verb in ("done", "wait_answer"):
+                    done_queued = True  # nothing after it runs: a question is sent once
 
         guard = StreamGuard()
+        # No first token for SLOW_MODEL_S: the app offers a faster model.
+        slow = asyncio.create_task(self._slow_watch())
         try:
             async for raw_chunk in stream:
+                if not slow.done():
+                    slow.cancel()
                 now = self.clock.now()
                 if self.killswitch.stopped or self.interrupted.is_set():
                     stopped = True
@@ -1982,6 +2044,7 @@ class Brain:
             stopped = True  # close the model stream below
             raise
         finally:
+            slow.cancel()
             if replan_task:
                 replan_task.cancel()
             aclose = getattr(stream, "aclose", None)
@@ -2035,11 +2098,18 @@ class Brain:
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task", "checklist"}
 
+    @staticmethod
+    def _action_key(cmd: Command) -> str:
+        """The line as the repeat guard compares it: a typed text's trailing
+        newlines and spaces do not make it a different action (Gate B:
+        type "gemini.google.com\\n" four times)."""
+        return TRAILING_TYPED.sub('"', cmd.as_written.rstrip())
+
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
         turns ran these same actions and this turn is starting a third copy."""
         i = len(self._turn_actions)
-        self._turn_actions.append(cmd.as_written)
+        self._turn_actions.append(self._action_key(cmd))
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
@@ -2065,6 +2135,16 @@ class Brain:
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
+        if moved:
+            # A new frame is not yet progress: a blinking caret or a spinner
+            # sends frames too. The screen moved only when its perceptual
+            # hash moved, or a window opened or closed (stability.py).
+            h0, windows0 = self._turn_start
+            f = self.ring.newest()
+            h1 = stability.safe_hash(f)
+            if h0 is not None and h1 is not None:
+                windows1 = f.meta.get("windows") if f is not None else None
+                moved = stability.moved(h0, h1) or windows0 != windows1
         if acts == self._prev_actions and not moved:
             self._repeat_streak += 1
         else:
@@ -2076,11 +2156,32 @@ class Brain:
             return True
         if self._repeat_streak == 1:
             self.feedback.append(
-                "You wrote exactly the same actions as last turn: " + "; ".join(acts) + ". They did not finish "
-                "the task. Do something different, or say what is blocking you. The same actions again will be "
-                "skipped."
+                "You wrote exactly the same actions as last turn: " + "; ".join(acts) + ". They had no visible "
+                'effect, twice. Change strategy: check which window is in front (open "Name" brings an app '
+                "forward), click the field before typing, or say what is blocking you. The same actions again "
+                "will be skipped."
             )
+            self._escalate("the same actions had no effect twice")
         return False
+
+    def _escalate(self, why: str) -> None:
+        """Hand the next turns to the stronger planner the app allowed, once."""
+        if self.escalation is None or self.escalated is not None:
+            return
+        spec, factory = self.escalation
+        try:
+            provider = factory()
+        except Exception as exc:
+            self.print(f"escalation to {spec} failed: {error_text(exc, limit=200)}")
+            self.escalation = None
+            return
+        self.provider, self.escalated = provider, spec
+        self.print(f"escalated to {spec}: {why}")
+        self._log("escalated", model=spec, why=why)
+        self._on_escalated(spec)
+
+    def _on_escalated(self, spec: str) -> None:
+        """The session tells the app which model plans now (model.active)."""
 
     async def _replan_watch(self, request_t: float) -> None:
         """Mid-stream stale-plan detection: an unexpected screen change (not
@@ -2320,6 +2421,140 @@ class Brain:
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
         return answers[0].probability
 
+    async def _slow_watch(self) -> None:
+        await asyncio.sleep(SLOW_MODEL_S)
+        name = str(getattr(self.provider, "name", "") or getattr(self.provider, "spec", "") or "the model")
+        self.print(f"model slow: no first token after {SLOW_MODEL_S:g} s")
+        self._log("model_slow", model=name, waited_s=SLOW_MODEL_S)
+        await self._model_slow(name, SLOW_MODEL_S)
+
+    async def _model_slow(self, model: str, waited_s: float) -> None:
+        """The session tells the app (model.slow)."""
+
+    async def _wait_answer(self, app: str) -> None:
+        """Wait for another app's reply to finish, then read it (answers.py).
+        The question was already sent; nothing here sends it again."""
+        self._sent_in_run = True
+        while not self.wait_control.empty():  # a stale keep or cancel from before
+            self.wait_control.get_nowait()
+        period = self.cfg.answer_wait_s
+        start = self.clock.now()
+        deadline, keeps_left = start + period, answers.MAX_KEEPS
+        watcher = stability.StabilityWatcher(
+            newest=self.ring.newest,
+            elements=lambda: [t for _, t in self._answer_items()] or None,
+            clock=self.clock.now,
+        )
+        self.print(f"waiting for {app}'s answer (up to {period:g} s)")
+        self._log("wait_answer", app=app, max_wait_s=period)
+        await self._waiting(app, period, keeps_left, True)
+        how = None
+        while how is None:
+            if self.killswitch.stopped:
+                how = "stopped"
+                break
+            now = self.clock.now()
+            while not self.wait_control.empty():
+                action = self.wait_control.get_nowait()
+                if action == "cancel":
+                    how = "cancelled"
+                elif action == "keep" and keeps_left > 0:
+                    keeps_left -= 1
+                    deadline = max(deadline, now) + period
+                    self._log("wait_keep", keeps_left=keeps_left)
+                    await self._waiting(app, deadline - now, keeps_left, True)
+            if how is not None:
+                break
+            watcher.sample()
+            if (
+                now - start >= answers.MIN_WAIT_S
+                and watcher.stable_for() >= answers.QUIET_S
+                and not answers.busy(self._answer_items())
+            ):
+                how = "stable"
+            elif now >= deadline:
+                how = "timeout"
+            else:
+                await asyncio.sleep(1.0 / stability.SAMPLE_HZ)
+        await self._waiting(app, 0.0, keeps_left, False)
+        if how == "stopped":
+            return
+        text, source = await self._read_answer()
+        waited = round(self.clock.now() - start)
+        self._log("wait_answer_end", how=how, source=source, chars=len(text or ""), waited_s=waited)
+        if how == "stable" and text:
+            self._answer = (text, source)
+            self.said.append(text)
+            self.print(f"answer read ({source}, {len(text)} chars)")
+            await self._answer_shown(text, source)
+            return
+        if text:
+            await self._answer_shown(text, source)  # what was read so far stays in the receipt
+        if how == "cancelled":
+            self._wait_end = f"cancelled while waiting for {app}'s answer"
+        elif how == "timeout":
+            self._wait_end = f"no complete answer from {app} within {waited} s"
+        else:
+            self._wait_end = f"{app}'s answer could not be read" + (
+                "" if self.cfg.vision_read else " (screen reading by the model is off or over today's cap)"
+            )
+
+    async def _read_answer(self) -> tuple[str | None, str | None]:
+        """UI Automation, then Windows OCR, then (when allowed) the model."""
+        text = answers.from_elements(self._answer_items(), self.task)
+        if text:
+            return text, "uia"
+        frame = self.ring.newest()
+        if frame is None:
+            return None, None
+        text = answers.clean(await self._ocr(frame.jpeg, self.cfg.language or ""))
+        if text:
+            return text, "ocr"
+        if self.cfg.vision_read:
+            text = answers.from_vision(await self._vision_read(frame))
+            if text:
+                return text, "vision"
+        return None, None
+
+    async def _vision_read(self, frame: Frame) -> str | None:
+        """The planner model transcribes the reply from the screenshot."""
+        try:
+            out = []
+            stream = self.provider.stream(
+                [Message("system", answers.VISION_PROMPT), Message("user", f"Task: {self.task}")],
+                images=[frame],
+                max_tokens=min(self.cfg.max_tokens, 2000),
+            )
+            async for chunk in stream:
+                out.append(chunk)
+            return "".join(out)
+        except Exception as exc:
+            self.print(f"vision read failed: {error_text(exc, limit=200)}")
+            return None
+
+    # Session hooks (server/dispatch.py); the terminal runner has none.
+    def _answer_items(self) -> list[tuple[str, str]]:
+        """(role, text) of the newest element table, for the answer reader."""
+        return answers.pairs(self.table)
+
+    async def _ocr(self, jpeg: bytes, language: str) -> str | None:
+        """Windows OCR through the app (capability `ocr`); None without it."""
+        return None
+
+    async def _waiting(self, app: str, seconds: float, keeps_left: int, active: bool) -> None:
+        """The app shows "Waiting for <app>'s answer" with Keep waiting and Cancel."""
+
+    async def _answer_shown(self, text: str, source: str) -> None:
+        """The app shows the reply and keeps it in the receipt."""
+
+    def _only_promised(self, summary: str) -> bool:
+        """Nothing acted in this run, and all Freefall wrote is a promise
+        ("I'll write it now"): the deliverable is missing."""
+        if self._acted_in_run or self.cfg.guide:
+            return False
+        words = [*self.said, summary]
+        return any(evidence.is_promise(w) for w in words) and not evidence.delivered(self.said)
+
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
         if why := self._app_check():
@@ -2428,6 +2663,8 @@ class Brain:
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
+            f0 = self.ring.newest()
+            self._turn_start = (stability.safe_hash(f0), f0.meta.get("windows") if f0 is not None else None)
             self._inspected = self._showed = self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
@@ -2508,6 +2745,7 @@ class Brain:
                     )
                 if self._model_failed:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
+                    result.model_problem = model_problem(exc) or ""
                 break
             reread = blip_retried = False
             result.commands += n
@@ -2528,6 +2766,30 @@ class Brain:
                 # answers with a new request.
                 result.status, result.summary = "asked", self.said[-1]
                 self._log("asked", turn=turn, said=self.said[-1])
+                break
+            if self._answer is not None:
+                # The reply was read from the screen: Answered, with its source.
+                result.status, result.summary = "done", self._answer[0][:300]
+                break
+            if self._wait_end is not None:
+                # No complete reply: the question went, nothing confirmed it.
+                result.status = "unverified"
+                result.summary = self._wait_end
+                result.error = self._wait_end
+                break
+            if self._done_summary is not None and self._only_promised(self._done_summary):
+                # Gate B: "سأكتب الإعلان الآن" then done, at step 1, with nothing
+                # written and nothing done. A promise is never done.
+                self._promises_refused += 1
+                self.print("done refused: the model only promised to do it")
+                self._escalate("the model only promised to do it")
+                self._log("done_check", ok=False, reason="promise without a deliverable")
+                if self._promises_refused <= MAX_PROMISES and turn < self.cfg.max_turns:
+                    self.feedback.append(PROMISE_FEEDBACK)
+                    self._done_summary = None
+                    continue
+                result.status, result.summary = "unverified", self._done_summary
+                result.error = "the model only said it would do it, and produced nothing"
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
@@ -2589,6 +2851,15 @@ class Brain:
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn
+        result.outcome = evidence.outcome(
+            result.status,
+            acted=(self._acted_in_run or self._wait_end is not None) and not self.cfg.dry_run and not self.cfg.guide,
+            verified=result.verified_p is not None and result.verified_p >= self.cfg.done_threshold,
+            sent=self._sent_in_run,
+            said=self.said + ([result.summary] if result.status == "done" and result.summary else []),
+        )
+        if self._answer is not None and result.status == "done":
+            result.outcome = evidence.ANSWERED
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:
             w.cancel()

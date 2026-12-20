@@ -86,6 +86,14 @@ fn client_payloads_fit_the_spec() {
     keys_fit(&s, "Display", &display);
     keys_fit(
         &s,
+        "RecentTurn",
+        &RecentTurn {
+            user: "u".into(),
+            assistant: "a".into(),
+        },
+    );
+    keys_fit(
+        &s,
         "SessionCreate",
         &SessionCreate {
             client: "freefall-windows/0.1".into(),
@@ -99,6 +107,12 @@ fn client_payloads_fit_the_spec() {
             platform: Some("windows".into()),
             owner_nonce: Some("0123456789abcdef".repeat(4)),
             owner_proof: Some("414478ee5e3b3849c5c20943ae231d5df63f434a806eda17eb925f534425b349".into()),
+            recent: vec![RecentTurn {
+                user: "write an ad about you".into(),
+                assistant: "Answered: Freefall works your PC for you…".into(),
+            }],
+            escalate_to: Some("openrouter:anthropic/claude-sonnet-5.5".into()),
+            vision_read: true,
         },
     );
     let platforms: Vec<&str> = s["$defs"]["SessionCreate"]["properties"]["platform"]["enum"]

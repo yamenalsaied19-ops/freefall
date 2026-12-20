@@ -80,6 +80,20 @@ pub enum Activity {
     Task { state: String, title: String },
     /// A finished task's model use (tokens and dollars), for the Budget.
     Spent(crate::protocol::TaskUsage),
+    /// How a finished task ended, from evidence: answered, done_verified,
+    /// sent_unconfirmed or couldnt_finish.
+    Outcome { result: String },
+    /// "Waiting for <app>'s answer" (active), or the wait is over.
+    Waiting {
+        app: String,
+        max_wait_s: f64,
+        keeps_left: u32,
+        active: bool,
+    },
+    /// Another app's reply, read from the screen (uia, ocr or vision).
+    Answer { text: String, source: String },
+    /// No first token from the planner for `waited_s` seconds.
+    ModelSlow { model: String, waited_s: f64 },
     /// A planner turn started: turn N of the run's limit.
     Turn { turn: u32, max_turns: u32 },
     /// The planner's checklist (model text: show as text only).
@@ -141,11 +155,32 @@ pub type BeforeInput = Box<dyn FnMut(&[(f64, f64)])>;
 /// stops exactly as Esc twice does: held keys and buttons let go, queued
 /// steps cancelled, the brain told (`computer.input.nack`, scope escape).
 #[derive(Debug, Clone, Default)]
-pub struct StopHandle(Arc<AtomicBool>);
+pub struct StopHandle(Arc<AtomicBool>, Arc<std::sync::atomic::AtomicU8>);
+
+/// No answer yet on the waiting card; Keep waiting; Cancel.
+const WAIT_NONE: u8 = 0;
+const WAIT_KEEP: u8 = 1;
+const WAIT_CANCEL: u8 = 2;
 
 impl StopHandle {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// "Waiting for <app>'s answer": Keep waiting (true) or Cancel (false).
+    /// The session sends it to the brain at its next check (`task.wait`).
+    pub fn request_wait(&self, keep: bool) {
+        self.1
+            .store(if keep { WAIT_KEEP } else { WAIT_CANCEL }, Ordering::SeqCst);
+    }
+
+    /// The waiting card's answer, once: Some(true) keep, Some(false) cancel.
+    pub fn take_wait(&self) -> Option<bool> {
+        match self.1.swap(WAIT_NONE, Ordering::SeqCst) {
+            WAIT_KEEP => Some(true),
+            WAIT_CANCEL => Some(false),
+            _ => None,
+        }
     }
 
     /// Ask the session to stop. Takes effect at its next check (within
@@ -190,5 +225,18 @@ mod tests {
             serde_json::to_value(&b).unwrap()["steps"][0],
             serde_json::json!({"cmd_id": "c1", "line": "type \"hi\""})
         );
+    }
+
+    #[test]
+    fn the_waiting_cards_answer_is_taken_once() {
+        let h = StopHandle::new();
+        let other = h.clone();
+        assert_eq!(h.take_wait(), None);
+        other.request_wait(true);
+        assert_eq!(h.take_wait(), Some(true));
+        assert_eq!(h.take_wait(), None, "taken once");
+        other.request_wait(false);
+        assert_eq!(h.take_wait(), Some(false));
+        assert!(!h.is_requested(), "a wait answer is not a stop");
     }
 }

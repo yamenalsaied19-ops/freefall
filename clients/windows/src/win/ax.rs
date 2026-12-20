@@ -205,6 +205,18 @@ fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
 }
 
 impl Accessibility for WinAx {
+    fn has_ocr(&self) -> bool {
+        super::ocr::available()
+    }
+
+    fn ocr(&mut self, jpeg: &[u8], lang: &str) -> Result<String, String> {
+        let r = super::ocr::read(jpeg, lang);
+        if let Err(e) = &r {
+            crate::diag::line("ocr", e);
+        }
+        r
+    }
+
     /// The keyboard focus: its role and name (never a value; a password
     /// field is a field like any other here, and its value is never read),
     /// and the app instance it belongs to. The session decides whether that

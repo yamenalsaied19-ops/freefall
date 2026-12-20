@@ -80,6 +80,8 @@
   .chip { font-size: 11px; border-radius: 999px; padding: 1px 8px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
   .chip.done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
   .chip.stopped { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+  .chip.answered { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+  .chip.sent { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
   .chip.failed { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 50%, transparent); }
   .hrow { display: flex; gap: 8px; align-items: baseline; padding: 6px 2px; border-bottom: 1px solid var(--line); font-size: 13px; }
   .hrow .rt { flex: 1; min-width: 0; unicode-bidi: plaintext; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -114,6 +116,17 @@
   .about { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 12px; }
   .about dt { color: var(--muted); }
   .about dd { margin: 0; font-family: Consolas, monospace; overflow-wrap: anywhere; }
+  /* Waiting for another app's answer; a model problem; an answer read from the screen. */
+  .waitcard, .problem { align-self: stretch; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .waitcard .top, .problem .top { display: flex; gap: 8px; align-items: baseline; }
+  .waitcard .t { font-weight: 600; flex: 1; unicode-bidi: plaintext; }
+  .waitcard .clock { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .waitcard .bar { height: 2px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 25%, transparent); overflow: hidden; }
+  .waitcard .bar i { display: block; height: 100%; background: var(--accent); transition: width .25s linear; }
+  .waitcard .row, .problem .row { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+  .problem { border-color: color-mix(in srgb, var(--warn) 55%, transparent); }
+  .problem .t { flex: 1; font-weight: 600; }
+  .src { font-size: 11px; color: var(--muted); align-self: flex-start; margin-top: -4px; }
   /* Developer details: coordinates and the raw log, off unless asked for. */
   :root:not(.dev) .coord, :root:not(.dev) details.raw { display: none; }
   header .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); display: inline-block; margin-inline-end: 6px; }
@@ -534,13 +547,13 @@ const T = {
     listening: "Listening… let go to send", pill_start: "Driving… Esc twice stops",
     "l_Starting engine": "Starting engine…", "l_Opening app": "Opening the app…",
     trust: "Autonomy", trust_careful: "Careful", trust_smart: "Smart Auto",
-    trust_careful_help: "Asks before every step it is unsure about.",
+    trust_careful_help: "In Drive, routine low-risk steps run without asking; anything that sends, deletes, pays, publishes or changes the system asks first. In one app, asks before every step it is unsure about.",
     trust_smart_help: "Runs ordinary keys without asking when only the focused field is unknown, and sends to AI chats.",
     trust_always: "Always asks before sending to people, deleting, paying, passwords and system changes.",
     trust_apps: "Trusted apps", trust_apps_help: "Unsure steps run without asking in these apps (program names, e.g. notepad, code). Browsers, mail and chat apps still ask before sending.",
     send_sites: "More sites Smart Auto may send to", send_sites_help: "Already included:",
     allow_task: "Allow for this task",
-    auto: (s, a) => "✓ " + ({ smart: "Allowed by Smart Auto", app: `Allowed: ${a.name} is trusted`, task: "Allowed for this task", site: `Allowed: sending to ${a.name}` }[a.why] || "Allowed") + " · " + s,
+    auto: (s, a) => "✓ " + ({ routine: "Routine step (low risk)", smart: "Allowed by Smart Auto", app: `Allowed: ${a.name} is trusted`, task: "Allowed for this task", site: `Allowed: sending to ${a.name}` }[a.why] || "Allowed") + " · " + s,
     plan: "Plan", verified: p => p == null ? "Checked: done ✓" : `Checked: done ✓ (${Math.round(p * 100)}%)`,
     unverified: "Freefall could not confirm it is done: check the screen.",
     model_title: (role, m) => ({ planner: "Plans with", pointer: "Points with", checker: "Checks safety with" }[role] || role) + " " + m,
@@ -552,7 +565,9 @@ const T = {
     tab_now: "Now", tab_receipts: "Receipts", tab_skills: "Skills", tab_history: "History", tab_budget: "Budget",
     spend_title: "Today's spend: open Budget", no_receipts: "No tasks yet today. Each finished task leaves a receipt here.",
     no_history: "Nothing here yet.", search_ph: "Search tasks", clear: "Clear", clear_sure: "Clear all? Click again",
-    o_done: "Done", o_stopped: "Stopped", o_failed: "Didn't finish",
+    o_done: "Done ✓", o_stopped: "Stopped", o_failed: "Couldn't finish", o_answered: "Answered", o_sent: "Sent, not confirmed",
+    res_answered: "Answered.", res_done_verified: "Done ✓ — checked on screen.", res_sent_unconfirmed: "Sent, but Freefall could not confirm it arrived. Check it.",
+    res_couldnt_finish: "Couldn't finish: nothing was produced. Try again, or say it another way.",
     m_plan: "Plan only", m_app: "In one app", m_drive: "Drive", m_background: "In one app",
     turns_n: n => `${n} ${n === 1 ? "turn" : "turns"}`, secs: n => n < 60 ? `${n} s` : `${Math.floor(n / 60)} min ${n % 60} s`,
     no_price: "price unknown", est: "estimated", tokens: n => `${n.toLocaleString("en")} tokens`,
@@ -566,6 +581,11 @@ const T = {
     instant_list: "You can say",
     sec_models: "Models", sec_look: "Appearance", sec_about: "About & diagnostics",
     dev_on: "Show developer details (coordinates, raw log)", open_logs: "Open log folder",
+    waiting_for: a => `Waiting for ${a}'s answer`, keep_waiting: "Keep waiting", cancel_wait: "Cancel",
+    src_uia: "read from the page", src_ocr: "read with Windows OCR", src_vision: "read by the model from the screen",
+    mp_credits: "Your model service's credits ran out.", mp_busy: "The model is busy right now.",
+    mp_down: "The model's service is having trouble.", mp_slow: "The model is slow today.", mp_key: "Your key was refused.",
+    switch_to: l => `Switch to ${l} for this task`, open_settings: "Open Settings › Models",
   },
   ar: {
     title: "Freefall", settings: "الإعدادات", hide: "إخفاء إلى شريط المهام",
@@ -621,13 +641,13 @@ const T = {
     listening: "أستمع… اترك المفتاح للإرسال", pill_start: "يتحكم الآن… اضغط Esc مرتين للإيقاف",
     "l_Starting engine": "جاري تشغيل المحرك…", "l_Opening app": "جاري فتح التطبيق…",
     trust: "الاستقلالية", trust_careful: "حذر", trust_smart: "تلقائي ذكي",
-    trust_careful_help: "يسألك قبل كل خطوة غير متأكد منها.",
+    trust_careful_help: "في التحكم الكامل تُنفَّذ الخطوات العادية منخفضة الخطر دون سؤال؛ وكل ما يرسل أو يحذف أو يدفع أو ينشر أو يغيّر النظام يسألك أولاً. داخل تطبيق واحد يسألك قبل كل خطوة غير متأكد منها.",
     trust_smart_help: "ينفّذ المفاتيح العادية دون سؤال حين يكون الحقل المحدد وحده غير معروف، ويرسل إلى مساعدات الذكاء الاصطناعي.",
     trust_always: "يسأل دائماً قبل الإرسال إلى أشخاص، والحذف، والدفع، وكلمات المرور، وتغييرات النظام.",
     trust_apps: "تطبيقات موثوقة", trust_apps_help: "الخطوات غير المؤكدة تُنفّذ دون سؤال في هذه التطبيقات (أسماء البرامج، مثل notepad و code). المتصفحات وتطبيقات البريد والمحادثة تسأل دائماً قبل الإرسال.",
     send_sites: "مواقع أخرى يُسمح للوضع التلقائي الذكي بالإرسال إليها", send_sites_help: "مضمّنة مسبقاً:",
     allow_task: "اسمح طوال هذه المهمة",
-    auto: (s, a) => "✓ " + ({ smart: "سُمح به تلقائياً (تلقائي ذكي)", app: `سُمح به: ${a.name} موثوق`, task: "سُمح به لهذه المهمة", site: `سُمح به: الإرسال إلى ${a.name}` }[a.why] || "سُمح به") + " · " + s,
+    auto: (s, a) => "✓ " + ({ routine: "خطوة عادية (خطر منخفض)", smart: "سُمح به تلقائياً (تلقائي ذكي)", app: `سُمح به: ${a.name} موثوق`, task: "سُمح به لهذه المهمة", site: `سُمح به: الإرسال إلى ${a.name}` }[a.why] || "سُمح به") + " · " + s,
     plan: "الخطة", verified: p => p == null ? "تم التحقق: اكتملت ✓" : `تم التحقق: اكتملت ✓ (${Math.round(p * 100)}٪)`,
     unverified: "لم يتمكن Freefall من التأكد من اكتمال المهمة: تحقق من الشاشة.",
     model_title: (role, m) => ({ planner: "يخطط باستخدام", pointer: "يشير باستخدام", checker: "يتحقق من الأمان باستخدام" }[role] || role) + " " + m,
@@ -639,7 +659,9 @@ const T = {
     tab_now: "الآن", tab_receipts: "الإيصالات", tab_skills: "المهارات", tab_history: "السجل", tab_budget: "الميزانية",
     spend_title: "إنفاق اليوم: افتح الميزانية", no_receipts: "لا مهام اليوم بعد. كل مهمة تنتهي تترك إيصالاً هنا.",
     no_history: "لا شيء هنا بعد.", search_ph: "ابحث في المهام", clear: "مسح", clear_sure: "مسح الكل؟ انقر مرة أخرى",
-    o_done: "تمت", o_stopped: "أوقفت", o_failed: "لم تكتمل",
+    o_done: "تمت ✓", o_stopped: "أوقفت", o_failed: "لم تكتمل", o_answered: "تمت الإجابة", o_sent: "أُرسلت، دون تأكيد",
+    res_answered: "تمت الإجابة.", res_done_verified: "تم ✓ — وتحقق Freefall من الشاشة.", res_sent_unconfirmed: "أُرسلت، لكن Freefall لم يتأكد من وصولها. تحقق منها.",
+    res_couldnt_finish: "لم تكتمل: لم يُنتَج شيء. حاول مجدداً أو صِغها بطريقة أخرى.",
     m_plan: "تخطيط فقط", m_app: "داخل تطبيق واحد", m_drive: "تحكم كامل", m_background: "داخل تطبيق واحد",
     turns_n: n => `${n} ${n === 1 ? "خطوة" : "خطوات"}`, secs: n => n < 60 ? `${n} ث` : `${Math.floor(n / 60)} د ${n % 60} ث`,
     no_price: "السعر غير معروف", est: "تقديري", tokens: n => `${n.toLocaleString("en")} رمز`,
@@ -653,6 +675,11 @@ const T = {
     instant_list: "يمكنك قول",
     sec_models: "النماذج", sec_look: "المظهر", sec_about: "حول ومعلومات التشخيص",
     dev_on: "إظهار تفاصيل المطوّرين (الإحداثيات، السجل الخام)", open_logs: "فتح مجلد السجلات",
+    waiting_for: a => `بانتظار رد ${a}`, keep_waiting: "انتظر أكثر", cancel_wait: "إلغاء",
+    src_uia: "قُرئ من الصفحة", src_ocr: "قُرئ بالتعرف الضوئي في Windows", src_vision: "قرأه النموذج من الشاشة",
+    mp_credits: "نفد رصيد خدمة النموذج.", mp_busy: "النموذج مشغول الآن.",
+    mp_down: "خدمة النموذج تواجه مشكلة.", mp_slow: "النموذج بطيء اليوم.", mp_key: "رُفض مفتاحك.",
+    switch_to: l => `التبديل إلى ${l} لهذه المهمة`, open_settings: "فتح الإعدادات › النماذج",
   },
 };
 function saved() { try { return localStorage.getItem("ff_lang"); } catch (_) { return null; } }
@@ -727,7 +754,8 @@ function cardText(c) {
   if (c.name || c.role) on = [c.role ? roleName(c.role) : "", c.name ? `“${c.name}”` : ""].filter(Boolean).join(" ");
   else if (c.open) on = c.open;
   let detail = "";
-  if (c.text != null) detail = c.masked ? c.text : `“${c.text}”`;
+  // A trailing line break is a Return: shown as ⏎, never as a stray blank line.
+  if (c.text != null) { const ret = /\n\s*$/.test(c.text) && !c.masked; const body = ret ? c.text.replace(/\s+$/, "") : c.text; detail = (c.masked ? body : `“${body}”`) + (ret ? " ⏎" : ""); }
   else if (c.keys) detail = c.keys.split("+").map(k => k.length === 1 ? k.toUpperCase() : k[0].toUpperCase() + k.slice(1)).join("+");
   else if (c.dir) detail = t("d_" + c.dir);
   else if (c.ms != null) detail = t("ms")(c.ms);
@@ -806,8 +834,9 @@ function send(driveOk) {
   // Drive asks first, for a spoken request too: the window comes up for it.
   if (m === "drive" && !driveOk) { if (spoken) post({ t: "show" }); openDrive(); return; }
   state.spoken = false;
-  if (!spoken) { add("me", text); $("text").value = ""; grow(); }
-  post({ t: "run", text, mode: m, app, drive_ok: !!driveOk, spoken });
+  if (!spoken) { add("me", text); $("text").value = ""; grow(); lastRun = { text, mode: m, app }; }
+  const model = pendingModel; pendingModel = null;
+  post(Object.assign({ t: "run", text, mode: m, app, drive_ok: !!driveOk, spoken }, model ? { model } : {}));
 }
 function dropSpeech() { state.spoken = false; post({ t: "drop_speech" }); }
 
@@ -818,7 +847,7 @@ function openDrive() {
   $("driveOv").classList.add("show");
   $("driveNo").focus();
 }
-$("driveNo").onclick = () => { $("driveOv").classList.remove("show"); if (state.spoken) dropSpeech(); };
+$("driveNo").onclick = () => { $("driveOv").classList.remove("show"); pendingModel = null; if (state.spoken) dropSpeech(); };
 $("driveYes").onclick = () => { $("driveOv").classList.remove("show"); send(true); };
 
 // ---- Questions from a run: one at a time, denied by default
@@ -1044,11 +1073,27 @@ window.ff = function (m) {
       $("abVersion").textContent = m.version; $("abBuild").textContent = m.build_id;
       $("abEngine").textContent = m.engine; $("abLog").textContent = m.log || "–";
       break;
+    case "waiting": renderWaiting(m); break;
+    case "answer": {
+      add("say", m.text);
+      push(el("div", "src", t("src_" + m.source) || m.source));
+      break;
+    }
+    case "model_problem": renderProblem(m); break;
     case "ask": openAsk(m); break;
     case "ask_closed": if (ask && ask.id === m.id) closeAsk(); break;
-    case "busy": setBusy(m.busy); if (m.busy) { add("log", t("busy")); showTab("now"); } break;
+    case "busy":
+      setBusy(m.busy);
+      if (m.busy) { add("log", t("busy")); showTab("now"); }
+      else { renderWaiting({ active: false }); if (state.switchAfterStop) { state.switchAfterStop = false; setTimeout(rerun, 300); } }
+      break;
     case "done": {
-      if (m.ok) { add("log", t("done_ok")); break; }
+      // The evidence decides the words: a promise is never "Done".
+      if (m.result && T[lang]["res_" + m.result]) {
+        add(m.result === "couldnt_finish" ? "error" : "log", t("res_" + m.result));
+        if (m.ok || m.result === "couldnt_finish") break;
+      }
+      if (m.ok) { if (!m.result) add("log", t("done_ok")); break; }
       // Our own sentence for a known failure; the app name is shown as text only.
       const say = m.code && T[lang]["e_" + m.code];
       if (say) add("error", typeof say === "function" ? say(m.arg || "") : say);
@@ -1207,6 +1252,75 @@ function renderSkills() {
   }));
 }
 $("instantOn").onchange = () => saveFromState({ instant: $("instantOn").checked });
+
+// ---- Waiting for another app's answer (task.waiting): live timer, Keep waiting, Cancel
+let waitBox = null, waitTimer = null;
+function renderWaiting(m) {
+  if (!m.active) { if (waitTimer) clearInterval(waitTimer); waitTimer = null; if (waitBox) waitBox.remove(); waitBox = null; return; }
+  const since = waitBox ? waitBox._since : Date.now();
+  if (!waitBox) {
+    waitBox = el("div", "waitcard"); waitBox.setAttribute("role", "status");
+    const top = el("div", "top"), title = el("span", "t"), clock = el("span", "clock");
+    title.dir = "auto"; clock.dir = "ltr";
+    top.append(title, clock);
+    const bar = el("div", "bar"); bar.append(el("i"));
+    const row = el("div", "row");
+    const keep = el("button", null, t("keep_waiting")); keep.className = "keep";
+    const cancel = el("button", null, t("cancel_wait")); cancel.className = "cancel";
+    keep.onclick = () => post({ t: "wait", keep: true });
+    cancel.onclick = () => post({ t: "wait", keep: false });
+    row.append(keep, cancel);
+    waitBox.append(top, bar, row);
+    push(waitBox);
+  }
+  waitBox._since = since; waitBox._until = Date.now() + m.max_wait_s * 1000; waitBox._total = m.max_wait_s * 1000;
+  waitBox.querySelector(".t").textContent = t("waiting_for")(m.app);
+  waitBox.querySelector(".keep").style.display = m.keeps_left > 0 ? "" : "none";
+  const tick = () => {
+    if (!waitBox) return;
+    const s = Math.floor((Date.now() - waitBox._since) / 1000);
+    waitBox.querySelector(".clock").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    const left = Math.max(0, waitBox._until - Date.now()) / Math.max(1, waitBox._total);
+    waitBox.querySelector(".bar i").style.width = (left * 100).toFixed(1) + "%";
+  };
+  tick();
+  if (!waitTimer) waitTimer = setInterval(tick, 250);
+}
+
+// ---- A model problem: one sentence, one action (switch for this task, or Settings)
+let lastRun = null, pendingModel = null;
+function renderProblem(m) {
+  const box = el("div", "problem"); box.setAttribute("role", "alert");
+  const top = el("div", "top"); const text = el("span", "t", t("mp_" + m.kind) || m.text); text.dir = "auto";
+  top.append(text); box.append(top);
+  const row = el("div", "row");
+  if (m.switch_to) {
+    const b = el("button", "primary", t("switch_to")(m.switch_label || m.switch_to));
+    b.onclick = () => { box.remove(); switchModel(m.switch_to); };
+    row.append(b);
+  } else {
+    const b = el("button", null, t("open_settings"));
+    b.onclick = () => { box.remove(); $("settingsBtn").click(); };
+    row.append(b);
+  }
+  box.append(row);
+  push(box);
+}
+// Run the last task again with another model, this time only. A slow run is
+// stopped first; Drive asks for consent again, as for any new run.
+function switchModel(spec) {
+  if (!lastRun) return;
+  pendingModel = spec;
+  if (state.busy) { state.switchAfterStop = true; post({ t: "stop" }); return; }
+  rerun();
+}
+function rerun() {
+  const r = lastRun; if (!r) return;
+  document.querySelector(`input[name=mode][value="${r.mode}"]`).checked = true;
+  $("text").value = r.text;
+  if (r.mode === "drive") { openDrive(); return; }
+  send(false);
+}
 
 // ---- Input
 function grow() { const a = $("text"); a.style.height = "auto"; a.style.height = Math.min(a.scrollHeight, 140) + "px"; }

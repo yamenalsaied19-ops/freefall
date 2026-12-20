@@ -49,6 +49,12 @@ pub struct ClientConfig {
     /// the owner proof and fails unless the brain proves the same token, so
     /// nothing is captured for a program that only holds the port.
     pub owner_token: Option<String>,
+    /// Earlier turns for follow-ups (`recent` in session.create).
+    pub recent: Vec<crate::protocol::RecentTurn>,
+    /// A stronger planner the brain may switch to once (`escalate_to`).
+    pub escalate_to: Option<String>,
+    /// wait_answer may ask the model to read a reply (`vision_read`).
+    pub vision_read: bool,
 }
 
 impl ClientConfig {
@@ -61,6 +67,9 @@ impl ClientConfig {
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
+            recent: Vec::new(),
+            escalate_to: None,
+            vision_read: false,
         }
     }
 }
@@ -415,6 +424,9 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        if self.b.ax.has_ocr() {
+            capabilities.push("ocr".to_string()); // wait_answer reads a reply with Windows OCR
+        }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -439,6 +451,17 @@ impl<T: Transport> Client<T> {
             platform: self.cfg.platform.clone(),
             owner_nonce: None,
             owner_proof: None,
+            recent: self
+                .cfg
+                .recent
+                .iter()
+                .rev()
+                .take(crate::protocol::RECENT_TURNS)
+                .rev()
+                .cloned()
+                .collect(),
+            escalate_to: self.cfg.escalate_to.clone(),
+            vision_read: self.cfg.vision_read,
         };
         let mut expected = None;
         if let Some(token) = &self.cfg.owner_token {
@@ -707,6 +730,46 @@ impl<T: Transport> Client<T> {
                 if let Some(u) = &t.usage {
                     self.report(Activity::Spent(u.clone()));
                 }
+                if let Some(r) = &t.result {
+                    self.report(Activity::Outcome { result: r.clone() });
+                }
+            }
+            BrainEvent::TaskWaiting(w) => self.report(Activity::Waiting {
+                app: w.app.clone(),
+                max_wait_s: w.max_wait_s,
+                keeps_left: w.keeps_left,
+                active: w.active,
+            }),
+            BrainEvent::TaskAnswer(a) => self.report(Activity::Answer {
+                text: a.text.clone(),
+                source: a.source.clone(),
+            }),
+            BrainEvent::ModelSlow(m) => self.report(Activity::ModelSlow {
+                model: m.model.clone(),
+                waited_s: m.waited_s,
+            }),
+            BrainEvent::OcrRequest(r) => {
+                // A frame this client sent, read by the OS's OCR on this PC.
+                let (text, error) = match crate::media::b64_decode(&r.jpeg_b64) {
+                    Some(jpeg) => match self.b.ax.ocr(&jpeg, &r.lang) {
+                        Ok(t) => (Some(t), None),
+                        Err(e) => (None, Some(e.chars().take(300).collect::<String>())),
+                    },
+                    None => (None, Some("bad image".to_string())),
+                };
+                self.log.push(format!(
+                    "ocr {} chars, error {:?}",
+                    text.as_ref().map_or(0, |t| t.chars().count()),
+                    error
+                ));
+                self.send(
+                    ev::OCR_RESULT,
+                    &OcrResult {
+                        request_id: r.request_id.clone(),
+                        text,
+                        error,
+                    },
+                )?;
             }
             BrainEvent::TaskProgress(p) => self.report(Activity::Turn {
                 turn: p.turn,
@@ -985,6 +1048,12 @@ impl<T: Transport> Client<T> {
         if self.app_stop()? {
             return Ok(Decision::KillAll);
         }
+        // The waiting card's Keep waiting or Cancel (never a re-send).
+        if let Some(keep) = self.stop.take_wait() {
+            let action = if keep { "keep" } else { "cancel" };
+            self.log.push(format!("wait {action}"));
+            self.send(ev::TASK_WAIT, &TaskWait { action: action.into() })?;
+        }
         let events = match self.monitor.as_mut() {
             Some(m) => m(),
             None => return Ok(Decision::Ignore),
@@ -1015,6 +1084,12 @@ impl<T: Transport> Client<T> {
         }
         if !open_target_ok(name) {
             return Err("bad_command: open takes a program name or an https address".into());
+        }
+        // Drive: an app that already runs is brought to the front and
+        // checked, never reached by cycling Alt+Tab. Background never
+        // changes the user's front window.
+        if self.cfg.mode == Mode::Drive && !name.contains("://") && self.b.input.focus_app(name.trim())? {
+            return Ok(json!({ "via": "focus" }));
         }
         self.b.input.open(name.trim())?;
         Ok(json!({ "via": "open" }))

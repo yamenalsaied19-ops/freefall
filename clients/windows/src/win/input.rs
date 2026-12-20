@@ -302,6 +302,31 @@ impl Input for WinInput {
         }
     }
 
+    /// Drive's `open "Claude"` with Claude running: restore and raise its
+    /// window, then check Windows really put it in front (within 600 ms).
+    fn focus_app(&mut self, name: &str) -> Result<bool, String> {
+        use super::probe;
+        let raws = probe::raw_windows();
+        let Some(h) = crate::winlist::focus_candidate(&raws, name, &probe::image_path, &probe::title) else {
+            return Ok(false);
+        };
+        bring_to_front(probe::hwnd(h));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+        loop {
+            if in_front(probe::hwnd(h)) {
+                crate::diag::line("focus", &format!("{name:?} brought to the front"));
+                return Ok(true);
+            }
+            if std::time::Instant::now() >= deadline {
+                crate::diag::line("focus", &format!("{name:?} stayed behind"));
+                return Err(format!(
+                    "focus_failed: Windows kept {name:?} behind another window; click its taskbar button once"
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+    }
+
     /// The pointer in global (physical) pixels, for client.state.
     fn pointer(&self) -> Option<(f64, f64)> {
         let mut p = POINT::default();
@@ -353,5 +378,45 @@ impl WinInput {
             return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
         }
         Ok(names)
+    }
+}
+
+/// Restore a minimized window and make it the foreground window. Windows
+/// lets a process set the foreground only while it shares input with the
+/// current foreground thread, so the calls run attached to that thread.
+/// No input is synthesized (the SendInput tag rules stay as they are).
+fn bring_to_front(h: windows::Win32::Foundation::HWND) {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE, SetForegroundWindow,
+        ShowWindow,
+    };
+    // SAFETY: plain window-manager calls on a window handle from EnumWindows;
+    // each fails harmlessly when the window is gone. Attach and detach pair up.
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let fg = GetForegroundWindow();
+        let fg_thread = GetWindowThreadProcessId(fg, None);
+        let me = GetCurrentThreadId();
+        let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
+        let _ = BringWindowToTop(h);
+        let _ = SetForegroundWindow(h);
+        let _ = SetFocus(Some(h));
+        if attached {
+            let _ = AttachThreadInput(me, fg_thread, false);
+        }
+    }
+}
+
+/// `h` (or a window it owns, such as a dialog) is the foreground window.
+fn in_front(h: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor, GetForegroundWindow};
+    // SAFETY: plain queries.
+    unsafe {
+        let fg = GetForegroundWindow();
+        !fg.is_invalid() && (fg == h || GetAncestor(fg, GA_ROOTOWNER) == GetAncestor(h, GA_ROOTOWNER))
     }
 }

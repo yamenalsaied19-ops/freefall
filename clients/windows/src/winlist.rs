@@ -234,6 +234,49 @@ pub fn find_target(
         })
 }
 
+/// `open "Claude"` when Claude already runs: the window to bring to the
+/// front instead of starting a second copy, or cycling Alt+Tab (Gate B: eight
+/// Alt+Tabs, then it gave up). Minimized windows count (they sit on the
+/// taskbar); cloaked ones (another virtual desktop), tool windows, the shell's
+/// own windows and Freefall's are skipped. The executable's name wins over
+/// the title; a title match needs 3 or more characters. Topmost first.
+pub fn focus_candidate(
+    raws: &[RawWindow],
+    name: &str,
+    image: &dyn Fn(u32) -> Option<String>,
+    title: &dyn Fn(isize) -> String,
+) -> Option<isize> {
+    let want = name.trim().trim_end_matches(".exe").trim_end_matches(".EXE");
+    if want.is_empty() || want.contains(['\\', '/', ':']) {
+        return None;
+    }
+    let usable: Vec<&RawWindow> = raws
+        .iter()
+        .filter(|w| w.visible && !w.cloaked && !w.tool && !is_shell_window(&w.class))
+        .filter(|w| {
+            let (pid, _) = owner(w);
+            image(pid).is_none_or(|p| {
+                let stem = p.rsplit(['\\', '/']).next().unwrap_or(&p).to_ascii_lowercase();
+                !NOT_OFFERED.iter().any(|n| stem.trim_end_matches(".exe") == *n)
+            })
+        })
+        .collect();
+    if let Some(w) = usable
+        .iter()
+        .find(|w| image(owner(w).0).is_some_and(|p| exe_matches(&p, want)))
+    {
+        return Some(w.hwnd);
+    }
+    if want.chars().count() < 3 {
+        return None;
+    }
+    let lower = want.to_lowercase();
+    usable
+        .iter()
+        .find(|w| title(w.hwnd).to_lowercase().contains(&lower))
+        .map(|w| w.hwnd)
+}
+
 /// The executable that hosts console programs on Windows 11 (public #919).
 const TERMINAL: &str = "WindowsTerminal";
 
@@ -974,5 +1017,79 @@ mod picker_tests {
         for a in &apps {
             assert!(find_target(&infos, &a.name, &image).is_ok(), "{}", a.name);
         }
+    }
+
+    #[test]
+    fn open_brings_a_running_app_forward_even_from_the_taskbar() {
+        let win = |hwnd, pid, iconic| RawWindow {
+            hwnd,
+            pid,
+            visible: true,
+            iconic,
+            bounds: [0, 0, 100, 100],
+            class: "Chrome_WidgetWin_1".into(),
+            ..RawWindow::default()
+        };
+        let raws = vec![
+            win(1, 10, false),
+            RawWindow {
+                class: "Shell_TrayWnd".into(),
+                ..win(2, 20, false)
+            },
+            win(3, 30, true), // Claude, minimized on the taskbar
+            win(4, 40, false),
+            RawWindow {
+                cloaked: true,
+                ..win(5, 50, false)
+            },
+            win(6, 60, false),
+        ];
+        let image = |pid: u32| {
+            Some(
+                match pid {
+                    10 => r"C:\Program Files\Google\Chrome\chrome.exe",
+                    20 => r"C:\Windows\explorer.exe",
+                    30 => r"C:\Program Files\Claude\claude.exe",
+                    40 => r"C:\Program Files\Freefall\freefall-gui.exe",
+                    50 => r"C:\x\hidden.exe",
+                    _ => r"C:\Windows\notepad.exe",
+                }
+                .to_string(),
+            )
+        };
+        let title = |h: isize| match h {
+            1 => "Gemini - Google Chrome".to_string(),
+            4 => "Claude helper — Freefall".to_string(),
+            6 => "notes.txt - Notepad".to_string(),
+            _ => String::new(),
+        };
+        assert_eq!(
+            focus_candidate(&raws, "Claude", &image, &title),
+            Some(3),
+            "by its exe, minimized"
+        );
+        assert_eq!(focus_candidate(&raws, "claude.exe", &image, &title), Some(3));
+        assert_eq!(focus_candidate(&raws, "gemini", &image, &title), Some(1), "by title");
+        assert_eq!(
+            focus_candidate(&raws, "hidden", &image, &title),
+            None,
+            "another desktop"
+        );
+        assert_eq!(
+            focus_candidate(&raws, "explorer", &image, &title),
+            None,
+            "the taskbar itself"
+        );
+        assert_eq!(
+            focus_candidate(&raws, "no", &image, &title),
+            None,
+            "titles need 3 characters"
+        );
+        assert_eq!(focus_candidate(&raws, "C:\\x\\a", &image, &title), None);
+        assert_eq!(
+            focus_candidate(&raws, "photoshop", &image, &title),
+            None,
+            "not running: start it"
+        );
     }
 }

@@ -25,6 +25,8 @@ public enum EventType {
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
     public static let drawEvent = "draw.event"
+    public static let taskWait = "task.wait"
+    public static let ocrResult = "ocr.result"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -47,6 +49,10 @@ public enum EventType {
     public static let taskChecklist = "task.checklist"
     public static let taskVerified = "task.verified"
     public static let modelActive = "model.active"
+    public static let modelSlow = "model.slow"
+    public static let taskWaiting = "task.waiting"
+    public static let taskAnswer = "task.answer"
+    public static let ocrRequest = "ocr.request"
 }
 
 /// `{"type", "id", "session", "ts", "data"}`.

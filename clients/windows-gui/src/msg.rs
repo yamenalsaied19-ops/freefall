@@ -24,7 +24,13 @@ pub enum FromUi {
         /// Send the push to talk the app holds instead of `text`.
         #[serde(default)]
         spoken: bool,
+        /// "provider:model" for this run only (a model problem card's
+        /// Switch); never saved. None: the saved model.
+        #[serde(default)]
+        model: Option<String>,
     },
+    /// The waiting card: Keep waiting (true) or Cancel (false).
+    Wait { keep: bool },
     /// Throw away the push to talk the app holds (the Drive dialog said no).
     DropSpeech,
     /// Bring the window up (a spoken Drive task needs the Drive dialog).
@@ -262,6 +268,29 @@ pub enum ToUi {
     History {
         receipts: Vec<crate::ledger::Receipt>,
     },
+    /// "Waiting for <app>'s answer" (active), or the wait is over.
+    Waiting {
+        app: String,
+        max_wait_s: f64,
+        keeps_left: u32,
+        active: bool,
+    },
+    /// Another app's reply as read: uia, ocr or vision.
+    Answer {
+        text: String,
+        source: String,
+    },
+    /// A model problem in one sentence, and the one action: switch to
+    /// `switch_to` ("provider:model", `switch_label`) for this task, or
+    /// open Settings › Models when there is none.
+    ModelProblem {
+        kind: String,
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        switch_to: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        switch_label: Option<String>,
+    },
     /// About › Diagnostics.
     About {
         version: String,
@@ -271,6 +300,10 @@ pub enum ToUi {
     },
     Done {
         ok: bool,
+        /// How it ended, from the brain's evidence: answered, done_verified,
+        /// sent_unconfirmed or couldnt_finish. None from an older brain.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<String>,
         /// One short line (English); the page prefers its own words for `code`.
         error: Option<String>,
         /// The page's sentence for this failure (`e_<code>`), if it has one.
@@ -311,9 +344,18 @@ mod tests {
                 mode: "app".into(),
                 app: "notepad".into(),
                 drive_ok: false,
-                spoken: false
+                spoken: false,
+                model: None
             }
         );
+        assert_eq!(
+            parse(r#"{"t":"wait","keep":false}"#).unwrap(),
+            FromUi::Wait { keep: false }
+        );
+        assert!(matches!(
+            parse(r#"{"t":"run","text":"x","mode":"plan","model":"gemini:gemini-3.1-flash-lite"}"#).unwrap(),
+            FromUi::Run { model: Some(m), .. } if m == "gemini:gemini-3.1-flash-lite"
+        ));
         assert_eq!(
             parse(r#"{"t":"answer","id":7,"text":"y"}"#).unwrap(),
             FromUi::Answer {

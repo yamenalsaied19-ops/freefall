@@ -12,6 +12,9 @@
 //! brain that names no category always asks, whatever the settings.
 //!
 //! Levels and scopes:
+//! - Drive, any level: unknown_focus runs without asking (a routine step:
+//!   the risk check scored it low; Gate B found asking on every keystroke
+//!   wore people down). send and risk still always ask, Deny by default.
 //! - Careful (the default): ask as before.
 //! - Smart Auto: unknown_focus runs without asking; send runs without
 //!   asking only to a site on the AI-chat list (or one the user added), as
@@ -97,6 +100,8 @@ pub struct Trust {
     pub apps: Vec<String>,
     /// Extra sites Smart Auto may send to (hosts, lowercase).
     pub sites: Vec<String>,
+    /// This run is in Drive: routine low-risk steps run without asking.
+    pub drive: bool,
 }
 
 /// Where the step's keys go, read when the question comes.
@@ -112,6 +117,8 @@ pub struct Where {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "why", content = "name", rename_all = "snake_case")]
 pub enum Allowed {
+    /// Drive: a low-risk step whose only doubt was the unnamed focus.
+    Routine,
     Smart,
     App(String),
     Task,
@@ -206,6 +213,9 @@ pub fn decide(t: &Trust, task: &HashSet<TaskKey>, category: Option<&str>, w: &Wh
     let trusted_app = app.filter(|a| t.apps.iter().any(|x| x == a));
     match category? {
         "unknown_focus" => {
+            if t.drive {
+                return Some(Allowed::Routine);
+            }
             if t.level == Level::Smart {
                 return Some(Allowed::Smart);
             }
@@ -297,6 +307,7 @@ mod tests {
             level: Level::Smart,
             apps: vec!["notepad".into(), "chrome".into()],
             sites: vec!["example.com".into()],
+            drive: false,
         };
         let mut task = HashSet::new();
         task.insert(("unknown_focus".to_string(), "notepad".to_string()));
@@ -511,5 +522,37 @@ mod tests {
         assert!(c(&req(Some("unknown_focus"))));
         assert!(c(&req(Some("unknown_focus"))));
         assert_eq!(asks(&sent), [true], "asked once, offering the task");
+    }
+
+    #[test]
+    fn drive_runs_routine_steps_but_sends_and_risks_still_ask() {
+        let careful_drive = Trust {
+            drive: true,
+            ..Default::default()
+        };
+        let none = HashSet::new();
+        assert_eq!(
+            decide(&careful_drive, &none, Some("unknown_focus"), &at("chrome", None)),
+            Some(Allowed::Routine)
+        );
+        for asks in ["send", "risk", "delete"] {
+            assert_eq!(
+                decide(
+                    &careful_drive,
+                    &none,
+                    Some(asks),
+                    &at("chrome", Some("mail.google.com"))
+                ),
+                None,
+                "{asks} always asks in Drive"
+            );
+        }
+        assert_eq!(decide(&careful_drive, &none, None, &at("chrome", None)), None);
+        let careful = Trust::default();
+        assert_eq!(
+            decide(&careful, &none, Some("unknown_focus"), &at("chrome", None)),
+            None,
+            "outside Drive, Careful asks as before"
+        );
     }
 }

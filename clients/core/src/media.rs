@@ -47,6 +47,39 @@ pub fn decode(frame: &[u8]) -> Result<(MediaKind, f64, u32, &[u8]), String> {
     Ok((kind, ts, seq, &frame[HEADER_BYTES..]))
 }
 
+/// Standard base64 (RFC 4648, padding optional, whitespace ignored), for
+/// the JPEG in `ocr.request`. None on any other character.
+pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a' + 26) as u32,
+            b'0'..=b'9' => (c - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    }
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for &c in s.as_bytes() {
+        if c == b'=' {
+            break;
+        }
+        if c.is_ascii_whitespace() {
+            continue;
+        }
+        acc = (acc << 6) | val(c)?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,5 +93,14 @@ mod tests {
         assert_eq!((k, ts, seq, p), (MediaKind::ScreenFrame, 0.5, 17, &b"jpeg"[..]));
         assert!(decode(&f[..5]).is_err());
         assert!(decode(&encode(MediaKind::VoiceOut, f64::NAN, 1, b"")).is_err());
+    }
+
+    #[test]
+    fn base64_decodes_with_and_without_padding() {
+        assert_eq!(b64_decode("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(b64_decode("aGVsbG8").unwrap(), b"hello");
+        assert_eq!(b64_decode("/9j/").unwrap(), [0xff, 0xd8, 0xff]);
+        assert_eq!(b64_decode("").unwrap(), b"");
+        assert!(b64_decode("a$b=").is_none());
     }
 }

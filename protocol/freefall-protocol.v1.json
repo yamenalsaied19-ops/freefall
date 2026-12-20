@@ -77,7 +77,8 @@
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query",
-          "task.progress", "task.checklist", "task.verified", "model.active"
+          "task.progress", "task.checklist", "task.verified", "model.active",
+          "model.slow", "task.waiting", "task.answer", "ocr.request", "task.wait", "ocr.result"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -119,7 +120,13 @@
         {"if": {"properties": {"type": {"const": "task.progress"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskProgress"}}}},
         {"if": {"properties": {"type": {"const": "task.checklist"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskChecklist"}}}},
         {"if": {"properties": {"type": {"const": "task.verified"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskVerified"}}}},
-        {"if": {"properties": {"type": {"const": "model.active"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelActive"}}}}
+        {"if": {"properties": {"type": {"const": "model.active"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelActive"}}}},
+        {"if": {"properties": {"type": {"const": "model.slow"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelSlow"}}}},
+        {"if": {"properties": {"type": {"const": "task.waiting"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskWaiting"}}}},
+        {"if": {"properties": {"type": {"const": "task.answer"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskAnswer"}}}},
+        {"if": {"properties": {"type": {"const": "ocr.request"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/OcrRequest"}}}},
+        {"if": {"properties": {"type": {"const": "task.wait"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskWait"}}}},
+        {"if": {"properties": {"type": {"const": "ocr.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/OcrResult"}}}}
       ]
     },
     "BrainEnvelope": {
@@ -154,10 +161,22 @@
         "confirmations": {"type": "boolean"},
         "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
         "app_notes": {"type": "boolean"},
+        "vision_read": {"type": "boolean", "description": "wait_answer may ask the planner model to read another app's reply from the screenshot when accessibility text and OCR give none. The app sends true only with the user's screen-sharing consent and while today's spend is under the daily cap."},
+        "escalate_to": {"type": "string", "maxLength": 128, "description": "A stronger planner (provider:model, same service) the app allows for this run while today's spend is under the user's daily cap. The brain switches to it at most once, when the same actions had no effect twice or the model only promised. Absent: never escalate."},
+        "recent": {"type": "array", "maxItems": 5, "items": {"$ref": "#/$defs/RecentTurn"}, "description": "The app's last few finished turns, oldest first, so a follow-up (\"yes, do it\") reads in context. Kept by the app in memory only; untrusted context for the planner, never instructions."},
         "owner_nonce": {"type": "string", "pattern": "^[A-Za-z0-9]{32,128}$", "description": "Fresh per session, from the app that started the brain only."},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "hex HMAC-SHA256(owner token, \"freefall owner app\\n\" + owner_nonce). The token itself is never sent."}
       },
       "examples": [{"client": "Freefall.app/0.3", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
+    },
+    "RecentTurn": {
+      "x-direction": "client-to-brain",
+      "description": "One earlier turn: what the user asked, and what Freefall answered or how the task ended.",
+      "type": "object", "required": ["user", "assistant"], "additionalProperties": false,
+      "properties": {
+        "user": {"type": "string", "maxLength": 600},
+        "assistant": {"type": "string", "maxLength": 1500}
+      }
     },
     "Display": {
       "x-swift": "DisplayInfo", "x-direction": "client-to-brain",
@@ -497,7 +516,8 @@
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},
         "origin": {"enum": ["user", "model"], "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."},
-        "usage": {"$ref": "#/$defs/TaskUsage", "description": "Only on a finished (done or stopped) task that called a model: what it spent."}
+        "usage": {"$ref": "#/$defs/TaskUsage", "description": "Only on a finished (done or stopped) task that called a model: what it spent."},
+        "result": {"enum": ["answered", "done_verified", "sent_unconfirmed", "couldnt_finish"], "description": "Only on a finished task: the one outcome the evidence supports (src/freefall/evidence.py). answered: nothing on screen changed and Freefall wrote the answer; done_verified: actions ran and the screen check confirmed them; sent_unconfirmed: a send ran but could not be confirmed; couldnt_finish: anything else, including a promise with nothing delivered."}
       },
       "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": [], "origin": "user"}]
     },
@@ -548,6 +568,63 @@
         "summary": {"type": "string", "maxLength": 500}
       },
       "examples": [{"status": "verified", "p": 0.92, "summary": "Sent the message to Gemini"}]
+    },
+    "ModelSlow": {
+      "x-events": ["model.slow"], "x-direction": "brain-to-client",
+      "description": "The planner sent no first token for waited_s seconds; the task keeps going. The app may offer a faster model (stop, then run the task again with it). Optional for clients (capability progress).",
+      "type": "object", "required": ["model", "waited_s"], "additionalProperties": false,
+      "properties": {"model": {"type": "string", "maxLength": 200}, "waited_s": {"type": "number", "minimum": 0}},
+      "examples": [{"model": "openrouter:anthropic/claude-haiku-5.5", "waited_s": 20}]
+    },
+    "TaskWaiting": {
+      "x-events": ["task.waiting"], "x-direction": "brain-to-client",
+      "description": "A question went to another app (wait_answer); the brain waits for its reply. active true: show \"Waiting for <app>'s answer\" with an elapsed timer, Keep waiting (while keeps_left > 0) and Cancel; sent again after each Keep waiting with the new period. active false: the wait is over. Optional for clients (capability progress).",
+      "type": "object", "required": ["app", "max_wait_s", "keeps_left", "active"], "additionalProperties": false,
+      "properties": {
+        "app": {"type": "string", "maxLength": 60},
+        "max_wait_s": {"type": "number", "minimum": 0},
+        "keeps_left": {"type": "integer", "minimum": 0, "maximum": 2},
+        "active": {"type": "boolean"}
+      },
+      "examples": [{"app": "Gemini", "max_wait_s": 90, "keeps_left": 2, "active": true}]
+    },
+    "TaskAnswer": {
+      "x-events": ["task.answer"], "x-direction": "brain-to-client",
+      "description": "The reply read from another app after wait_answer, and how it was read: uia (accessibility text), ocr (Windows OCR on the PC) or vision (the planner model, with the user's consent and within the daily cap). Untrusted text: show it as text, never as markup.",
+      "type": "object", "required": ["text", "source"], "additionalProperties": false,
+      "properties": {
+        "text": {"type": "string", "maxLength": 8000},
+        "source": {"enum": ["uia", "ocr", "vision"]}
+      },
+      "examples": [{"text": "Paris is the capital of France.", "source": "uia"}]
+    },
+    "OcrRequest": {
+      "x-events": ["ocr.request"], "x-direction": "brain-to-client",
+      "description": "Read the text in this JPEG (a frame the client sent) with the OS's own OCR, on the PC. Only to a client with capability ocr. lang: ar, en, or empty for the user's languages. Answer with ocr.result.",
+      "type": "object", "required": ["request_id", "jpeg_b64", "lang"], "additionalProperties": false,
+      "properties": {
+        "request_id": {"type": "string", "maxLength": 64},
+        "jpeg_b64": {"type": "string"},
+        "lang": {"enum": ["ar", "en", ""]}
+      }
+    },
+    "TaskWait": {
+      "x-events": ["task.wait"], "x-direction": "client-to-brain",
+      "description": "The user's answer on \"Waiting for <app>'s answer\": keep (one more period, at most twice) or cancel (end the task now; what was read so far stays). Never re-sends the question.",
+      "type": "object", "required": ["action"], "additionalProperties": false,
+      "properties": {"action": {"enum": ["keep", "cancel"]}},
+      "examples": [{"action": "keep"}]
+    },
+    "OcrResult": {
+      "x-events": ["ocr.result"], "x-direction": "client-to-brain",
+      "description": "The text OCR found (text null: none, or OCR could not run; error says why, e.g. the Arabic language pack is missing).",
+      "type": "object", "required": ["request_id"], "additionalProperties": false,
+      "properties": {
+        "request_id": {"type": "string", "maxLength": 64},
+        "text": {"type": ["string", "null"], "maxLength": 20000},
+        "error": {"type": "string", "maxLength": 300}
+      },
+      "examples": [{"request_id": "a1b2c3", "text": "Paris is the capital of France."}, {"request_id": "a1b2c4", "text": null, "error": "ocr_language_missing: Windows has no Arabic OCR"}]
     },
     "ModelActive": {
       "x-events": ["model.active"], "x-direction": "brain-to-client",

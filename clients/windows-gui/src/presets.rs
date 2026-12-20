@@ -98,6 +98,73 @@ pub fn score(provider: &str, model: &str) -> Option<Score> {
 }
 
 /// Every preset with its score.
+/// "Switch model" on a model problem card (V3 spec › Model problems): the
+/// planner to run this task with once, never saved. `kind`: credits, busy,
+/// down, slow or key. `has_key(provider)`: a key is stored for it. None:
+/// only Settings can help (a refused key, or nothing else to switch to).
+pub fn switch_target(
+    kind: &str,
+    provider: &str,
+    model: &str,
+    has_key: &dyn Fn(&str) -> bool,
+) -> Option<(&'static str, &'static str)> {
+    let fast_of = |p: &str| {
+        PRESETS
+            .iter()
+            .find(|&&(q, t, _)| q == p && t == "fast")
+            .map(|&(q, _, m)| (q, m))
+    };
+    // Another service with a key, Gemini first (cheap, and it reads Arabic).
+    let other = || {
+        ["gemini", "anthropic", "openrouter"]
+            .into_iter()
+            .filter(|p| *p != provider && has_key(p))
+            .find_map(fast_of)
+    };
+    let tier_of = |m: &str| {
+        PRESETS
+            .iter()
+            .find(|&&(q, _, pm)| q == provider && pm == m)
+            .map(|&(_, t, _)| t)
+    };
+    let other_tier = || {
+        let want = if tier_of(model) == Some("strong") {
+            "fast"
+        } else {
+            "strong"
+        };
+        PRESETS
+            .iter()
+            .find(|&&(q, t, _)| q == provider && t == want)
+            .map(|&(q, _, m)| (q, m))
+    };
+    match kind {
+        "credits" => other(),
+        "busy" | "down" => other().or_else(other_tier),
+        "slow" => match tier_of(model) {
+            Some("fast") => other(),
+            _ => fast_of(provider).filter(|&(_, m)| m != model).or_else(other),
+        },
+        _ => None,
+    }
+}
+
+/// The Strong preset of the same service when `model` is its Fast one: the
+/// planner a run may switch to once when it is stuck (session.create
+/// `escalate_to`). None when already strong, custom, or no strong tier.
+pub fn stronger(provider: &str, model: &str) -> Option<&'static str> {
+    let fast = PRESETS
+        .iter()
+        .any(|&(p, tier, m)| p == provider && tier == "fast" && m == model);
+    if !fast {
+        return None;
+    }
+    PRESETS
+        .iter()
+        .find(|&&(p, tier, _)| p == provider && tier == "strong")
+        .map(|&(_, _, m)| m)
+}
+
 pub fn presets() -> Vec<Preset> {
     PRESETS
         .iter()
@@ -143,5 +210,53 @@ mod tests {
         assert!(s.safety_pct < 100, "the page warns about this one");
         assert_eq!(score("anthropic", "claude-sonnet-5-5"), None, "not measured: no score");
         assert_eq!(score("openrouter", "made/up"), None);
+    }
+
+    #[test]
+    fn a_stuck_fast_model_may_hand_over_to_the_strong_one_of_the_same_service() {
+        assert_eq!(
+            stronger("openrouter", "anthropic/claude-haiku-5.5"),
+            Some("anthropic/claude-sonnet-5.5")
+        );
+        assert_eq!(stronger("anthropic", "claude-haiku-5-5"), Some("claude-sonnet-5-5"));
+        assert_eq!(
+            stronger("openrouter", "anthropic/claude-sonnet-5.5"),
+            None,
+            "already strong"
+        );
+        assert_eq!(stronger("gemini", "gemini-3.1-flash-lite"), None, "no strong tier");
+        assert_eq!(stronger("openrouter", "my/custom"), None);
+    }
+
+    #[test]
+    fn a_model_problem_switches_to_what_can_help() {
+        let gemini_too = |p: &str| p == "openrouter" || p == "gemini";
+        let only_openrouter = |p: &str| p == "openrouter";
+        let haiku = "anthropic/claude-haiku-5.5";
+        assert_eq!(
+            switch_target("credits", "openrouter", haiku, &gemini_too),
+            Some(("gemini", "gemini-3.1-flash-lite")),
+            "out of credits: another service"
+        );
+        assert_eq!(
+            switch_target("credits", "openrouter", haiku, &only_openrouter),
+            None,
+            "Settings"
+        );
+        assert_eq!(
+            switch_target("busy", "openrouter", haiku, &only_openrouter),
+            Some(("openrouter", "anthropic/claude-sonnet-5.5")),
+            "busy: the other tier of the same service"
+        );
+        assert_eq!(
+            switch_target("slow", "openrouter", "anthropic/claude-sonnet-5.5", &only_openrouter),
+            Some(("openrouter", haiku)),
+            "slow: the fast tier"
+        );
+        assert_eq!(
+            switch_target("key", "openrouter", haiku, &gemini_too),
+            None,
+            "a refused key: Settings"
+        );
     }
 }

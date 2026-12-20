@@ -315,7 +315,15 @@ impl Timeline {
                 vec![ToUi::Heard { text: title.clone() }]
             }
             // Spend goes to the ledger (the controller), not to a card.
-            Activity::Question { .. } | Activity::Answered { .. } | Activity::Task { .. } | Activity::Spent(_) => {
+            Activity::Question { .. }
+            | Activity::Answered { .. }
+            | Activity::Task { .. }
+            | Activity::Spent(_)
+            | Activity::Outcome { .. }
+            // The controller sends these (they need the settings and keys).
+            | Activity::Waiting { .. }
+            | Activity::Answer { .. }
+            | Activity::ModelSlow { .. } => {
                 Vec::new()
             }
         }

@@ -29,6 +29,10 @@ pub enum Btn {
     Deny,
     Allow,
     AllowTask,
+    /// "Waiting for <app>'s answer": one more period (at most twice).
+    KeepWaiting,
+    /// "Waiting for <app>'s answer": end the task now.
+    CancelWait,
     Stop,
     /// The mark: opens the drawer.
     Mark,
@@ -154,6 +158,16 @@ struct Ask {
     total_ms: u64,
 }
 
+/// "Waiting for <app>'s answer" (task.waiting).
+struct Waiting {
+    app: String,
+    since: u64,
+    /// When this period ends (ms, the model's clock).
+    until: u64,
+    total_ms: u64,
+    keeps_left: u32,
+}
+
 struct Done {
     ok: bool,
     text: String,
@@ -180,6 +194,12 @@ struct Words {
     allow_task: &'static str,
     done: &'static str,
     failed: &'static str,
+    waiting_for: &'static str,
+    keep_waiting: &'static str,
+    cancel: &'static str,
+    answered: &'static str,
+    verified: &'static str,
+    sent: &'static str,
 }
 
 const EN: Words = Words {
@@ -193,6 +213,12 @@ const EN: Words = Words {
     allow_task: "Allow for this task",
     done: "Done",
     failed: "Didn't finish",
+    waiting_for: "Waiting for {app}'s answer",
+    keep_waiting: "Keep waiting",
+    cancel: "Cancel",
+    answered: "Answered",
+    verified: "Done ✓ checked",
+    sent: "Sent, not confirmed",
 };
 
 const AR: Words = Words {
@@ -206,6 +232,12 @@ const AR: Words = Words {
     allow_task: "سماح لهذه المهمة",
     done: "تم",
     failed: "لم تكتمل",
+    waiting_for: "بانتظار رد {app}",
+    keep_waiting: "انتظر أكثر",
+    cancel: "إلغاء",
+    answered: "تمت الإجابة",
+    verified: "تم ✓ وتحققت",
+    sent: "أُرسل، دون تأكيد",
 };
 
 fn verb(v: &str, arabic: bool) -> &'static str {
@@ -240,6 +272,7 @@ pub struct Model {
     max: u32,
     listening_since: Option<u64>,
     ask: Option<Ask>,
+    waiting: Option<Waiting>,
     /// The keyboard path: the focused button while the island has focus.
     focus: Option<Btn>,
     done: Option<Done>,
@@ -259,6 +292,7 @@ impl Model {
             max: 0,
             listening_since: None,
             ask: None,
+            waiting: None,
             focus: None,
             done: None,
         }
@@ -323,19 +357,51 @@ impl Model {
                     self.focus = None;
                 }
             }
-            ToUi::Done { ok, error, .. } => {
+            ToUi::Waiting {
+                app,
+                max_wait_s,
+                keeps_left,
+                active,
+            } => {
+                if *active {
+                    let total_ms = (max_wait_s * 1000.0).max(1.0) as u64;
+                    let since = self.waiting.as_ref().map_or(now, |w| w.since);
+                    self.waiting = Some(Waiting {
+                        app: app.clone(),
+                        since,
+                        until: now + total_ms,
+                        total_ms,
+                        keeps_left: *keeps_left,
+                    });
+                } else {
+                    self.waiting = None;
+                }
+            }
+            ToUi::Done { ok, error, result, .. } => {
                 self.busy = false;
+                self.waiting = None;
+                // The evidence decides the words: a promise never shows "Done".
+                let ok = *ok && result.as_deref() != Some("couldnt_finish");
+                let w = self.words();
                 self.done = Some(Done {
-                    ok: *ok,
-                    text: if *ok {
-                        self.words().done.to_string()
+                    ok,
+                    text: if ok {
+                        match result.as_deref() {
+                            Some("answered") => w.answered,
+                            Some("done_verified") => w.verified,
+                            Some("sent_unconfirmed") => w.sent,
+                            _ => w.done,
+                        }
+                        .to_string()
+                    } else if result.as_deref() == Some("couldnt_finish") && error.is_none() {
+                        w.failed.to_string()
                     } else {
                         error
                             .clone()
                             .map(|e| isolate(&e))
                             .unwrap_or_else(|| self.words().failed.into())
                     },
-                    until: now + if *ok { 2500 } else { 12_000 },
+                    until: now + if ok { 2500 } else { 12_000 },
                 });
             }
             ToUi::Engine { ok: false, text } => {
@@ -435,6 +501,8 @@ impl Model {
         let words = self.words();
         let mut s = if let Some(a) = &self.ask {
             self.ask_scene(a, now, big, m)
+        } else if let Some(w) = &self.waiting {
+            self.waiting_scene(w, now, big, small, m)
         } else if let Some(since) = self.listening_since {
             let secs = now.saturating_sub(since) / 1000;
             let timer = format!("{}:{:02}", secs / 60, secs % 60);
@@ -708,6 +776,113 @@ impl Model {
         }
     }
 
+    /// "Waiting for Gemini's answer  0:42" with Keep waiting (while any are
+    /// left) and Cancel; a bar shows the time left in this period.
+    fn waiting_scene(&self, w: &Waiting, now: u64, big: f32, small: f32, m: &dyn Measure) -> Scene {
+        let words = self.words();
+        let (width, pad) = (380.0, 16.0);
+        let title = words.waiting_for.replace("{app}", &isolate(&w.app));
+        let secs = now.saturating_sub(w.since) / 1000;
+        let timer = format!("{}:{:02}", secs / 60, secs % 60);
+        let tw = m.text(&timer, small, false, None).0;
+        let (title_y, row_y, bh) = (14.0, 46.0, 30.0);
+        let h = row_y + bh + 16.0;
+        let mut items = vec![
+            Item::Circle {
+                cx: pad + 4.0,
+                cy: title_y + 9.0,
+                r: 4.0,
+                ink: Ink::Accent,
+            },
+            text(
+                &title,
+                pad + 16.0,
+                title_y,
+                width - 2.0 * pad - 24.0 - tw,
+                big,
+                true,
+                Ink::Primary,
+                m,
+            ),
+            Item::Text {
+                s: timer.clone(),
+                x: width - pad - tw,
+                y: title_y + 1.0,
+                w: tw,
+                h: 18.0,
+                size: small,
+                bold: false,
+                ink: Ink::Secondary,
+                wrap: false,
+                tabular: true,
+            },
+        ];
+        let mut x = width - pad;
+        for b in self.wait_buttons(w) {
+            let label = if b == Btn::KeepWaiting {
+                words.keep_waiting
+            } else {
+                words.cancel
+            };
+            let bw = m.text(label, big, false, None).0 + 28.0;
+            x -= bw;
+            items.push(Item::Button {
+                btn: b,
+                x,
+                y: row_y,
+                w: bw,
+                h: bh,
+                label: label.into(),
+                style: if b == Btn::CancelWait {
+                    Style::Outline
+                } else {
+                    Style::Raised
+                },
+                focused: self.focus == Some(b),
+            });
+            x -= 8.0;
+        }
+        let left = w.until.saturating_sub(now) as f32 / w.total_ms as f32;
+        items.push(Item::Bar {
+            x: 0.0,
+            y: h - 2.0,
+            w: width,
+            h: 2.0,
+            frac: left.clamp(0.0, 1.0),
+            ink: Ink::Accent,
+        });
+        Scene {
+            w: width,
+            h,
+            r: 22.0,
+            alpha: 1.0,
+            items,
+            click_through: false,
+            animated: true,
+            hidden: false,
+            name: format!("{title}, {timer}"),
+        }
+    }
+
+    /// Cancel last, nearest the hand; Keep waiting only while one is left.
+    fn wait_buttons(&self, w: &Waiting) -> Vec<Btn> {
+        if w.keeps_left > 0 {
+            vec![Btn::CancelWait, Btn::KeepWaiting]
+        } else {
+            vec![Btn::CancelWait]
+        }
+    }
+
+    /// A waiting card's button was pressed: Some(true) keep, Some(false) cancel.
+    pub fn wait_pressed(&mut self, b: Btn) -> Option<bool> {
+        self.waiting.as_ref()?;
+        match b {
+            Btn::KeepWaiting if self.waiting.as_ref().is_some_and(|w| w.keeps_left > 0) => Some(true),
+            Btn::CancelWait => Some(false),
+            _ => None,
+        }
+    }
+
     fn ask_scene(&self, a: &Ask, now: u64, big: f32, m: &dyn Measure) -> Scene {
         let words = self.words();
         let (w, pad) = (420.0, 16.0);
@@ -977,6 +1152,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_waiting_card_counts_up_offers_keep_twice_then_only_cancel() {
+        let mut m = Model::new(false, IdleMode::Always);
+        let wait = |keeps_left, active| ToUi::Waiting {
+            app: "Gemini".into(),
+            max_wait_s: 90.0,
+            keeps_left,
+            active,
+        };
+        m.on(&wait(2, true), 1000);
+        let s = m.scene(43_000, 0.0, &Fake);
+        assert!(
+            s.name.contains("Waiting for") && s.name.contains("Gemini") && s.name.ends_with("0:42"),
+            "{}",
+            s.name
+        );
+        let b: Vec<Btn> = buttons(&s).into_iter().map(|(b, _)| b).collect();
+        assert!(b.contains(&Btn::KeepWaiting) && b.contains(&Btn::CancelWait));
+        assert_eq!(m.wait_pressed(Btn::KeepWaiting), Some(true));
+        m.on(&wait(0, true), 91_000);
+        let b: Vec<Btn> = buttons(&m.scene(91_000, 0.0, &Fake))
+            .into_iter()
+            .map(|(b, _)| b)
+            .collect();
+        assert_eq!(b, [Btn::CancelWait], "no keeps left: only Cancel");
+        assert_eq!(m.wait_pressed(Btn::KeepWaiting), None);
+        assert_eq!(m.wait_pressed(Btn::CancelWait), Some(false));
+        m.on(&wait(0, false), 92_000);
+        assert_eq!(m.wait_pressed(Btn::CancelWait), None, "the wait is over");
+    }
+
     fn buttons(s: &Scene) -> Vec<(Btn, f32)> {
         s.items
             .iter()
@@ -1033,6 +1239,7 @@ mod tests {
         m.on(
             &ToUi::Done {
                 ok: true,
+                result: None,
                 error: None,
                 code: None,
                 arg: None,

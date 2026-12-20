@@ -66,6 +66,7 @@ VERBS = {
     "open",
     "ink",
     "copy",
+    "wait_answer",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
@@ -108,7 +109,7 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
 GUIDE_VERBS = {"say", "done", "note", "checklist", "task", "wait", "inspect"} | SHOW_VERBS
-STRING_VERBS = {"type", "say", "done", "note", "checklist", "point", "open"}
+STRING_VERBS = {"type", "say", "done", "note", "checklist", "point", "open", "wait_answer"}
 # Lines the brain handles itself and never sends to the client (no command
 # id, no safety check, no input): the planner's checklist.
 BRAIN_ONLY_VERBS = {"checklist"}
@@ -226,6 +227,16 @@ Parsed = Union[Command, Rejected]
 _PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
 _NUM = r"-?\d+(?:\.\d+)?"
 _SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
+
+
+_TRAILING_BREAKS = re.compile(r"[ \t]*(?:\r?\n[ \t]*)+$")
+
+
+def trim_typed(text: str) -> str:
+    """Stray trailing line breaks (and spaces around them) become one Return:
+    `type "gemini.google.com\\n\\n "` types the address and presses Return
+    once. Line breaks inside the text stay as written."""
+    return _TRAILING_BREAKS.sub("\n", text) if _TRAILING_BREAKS.search(text) else text
 
 
 def _unquote(text: str) -> str:
@@ -427,12 +438,16 @@ def parse_line(
         if _unterminated_quote(rest):
             return bad("unterminated quoted string")
         text = _unquote(rest)
+        if verb == "type":
+            text = trim_typed(text)
         if verb in {"type"} and not text:
             return bad("type needs text")
         if verb == "type" and len(text) > MAX_TYPE_CHARS:
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
         if verb == "point" and not (text.strip() and len(text) <= MAX_POINT_CHARS and text.isprintable()):
             return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
+        if verb == "wait_answer" and not (text.strip() and len(text) <= MAX_OPEN_CHARS and text.isprintable()):
+            return bad(f"wait_answer needs the app or site name (1-{MAX_OPEN_CHARS} printable chars)")
         if verb == "open":
             if not (text.strip() and len(text) <= MAX_OPEN_CHARS and text.isprintable()):
                 return bad(f"open needs an app, folder or link (1-{MAX_OPEN_CHARS} printable chars)")

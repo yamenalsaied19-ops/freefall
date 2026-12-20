@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use freefall_client_core::activity::{Activity, AimSink, BeforeInput, StopHandle};
 use freefall_client_core::confirm;
 use freefall_client_core::consent::{self, Gate};
-use freefall_client_core::protocol::{Mode, TaskUsage};
+use freefall_client_core::protocol::{Mode, RECENT_TURNS, RecentTurn, TaskUsage};
 use freefall_client_core::runner::Args;
 use freefall_windows::Ui;
 
@@ -101,6 +101,10 @@ pub struct Controller {
     speech_tool: Option<SpeechToolFn>,
     /// The launch engine check's line (About › Diagnostics).
     engine_line: Arc<Mutex<String>>,
+    /// The last few turns, in memory only, for follow-ups (session.create `recent`).
+    recent: Recent,
+    /// A model problem card's Switch, taken by the next run only.
+    model_override: Mutex<Option<(String, String)>>,
     /// A speech-model download is running (one at a time).
     downloading: Arc<AtomicBool>,
 }
@@ -119,8 +123,122 @@ const OPEN_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The end of a task: one short line, in the user's language when the page
 /// knows this failure; the detail (window lists, the brain's output) in the raw log.
-/// What a run has shown so far for its receipt: title, turns, spend.
-type Seen = (Option<String>, u32, Option<TaskUsage>);
+/// What a run has shown so far, for its receipt and the recent turns.
+#[derive(Clone, Default)]
+struct Seen {
+    title: Option<String>,
+    turns: u32,
+    usage: Option<TaskUsage>,
+    said: Vec<String>,
+    /// The brain's evidence outcome (answered, done_verified, …).
+    result: Option<String>,
+    /// Another app's reply read after wait_answer: (text, source).
+    answer: Option<(String, String)>,
+}
+
+/// The model problem card: the brain's sentence, and Switch for this task
+/// when another model can help (presets::switch_target), else Settings.
+fn model_problem(kind: &str, text: &str, now: &(String, String), keyed: &[&str]) -> ToUi {
+    let to = crate::presets::switch_target(kind, &now.0, &now.1, &|p| keyed.contains(&p));
+    ToUi::ModelProblem {
+        kind: kind.to_string(),
+        text: text.to_string(),
+        switch_to: to.map(|(p, m)| format!("{p}:{m}")),
+        switch_label: to.map(|(p, m)| {
+            let label = settings::provider(p).map_or(p, |x| x.label);
+            let tier = crate::presets::PRESETS
+                .iter()
+                .find(|&&(q, _, pm)| q == p && pm == m)
+                .map_or("", |&(_, t, _)| t);
+            if tier.is_empty() {
+                label.to_string()
+            } else {
+                format!("{label} ({tier})")
+            }
+        }),
+    }
+}
+
+/// "provider:model" from a Switch button, for a service the app knows and a
+/// plain model name; anything else is ignored (the saved model runs).
+fn override_of(spec: &str) -> Option<(String, String)> {
+    let (p, m) = spec.split_once(':')?;
+    let ok = settings::provider(p).is_some()
+        && !m.is_empty()
+        && m.len() <= 100
+        && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._/:".contains(c));
+    ok.then(|| (p.to_string(), m.to_string()))
+}
+
+/// Recent turns are context for this long (the brain's own history: 30 min).
+const RECENT_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+type Recent = Arc<Mutex<Vec<(std::time::Instant, RecentTurn)>>>;
+
+/// The turns still fresh, oldest first, at most RECENT_TURNS.
+fn recent_now(r: &Recent) -> Vec<RecentTurn> {
+    let Ok(mut v) = r.lock() else { return Vec::new() };
+    v.retain(|(t, _)| t.elapsed() < RECENT_TTL);
+    let skip = v.len().saturating_sub(RECENT_TURNS);
+    v.iter().skip(skip).map(|(_, t)| t.clone()).collect()
+}
+
+fn remember(r: &Recent, user: &str, assistant: &str) {
+    if let Ok(mut v) = r.lock() {
+        v.push((
+            std::time::Instant::now(),
+            RecentTurn {
+                user: cap_chars(user, 600),
+                assistant: cap_chars(assistant, 1500),
+            },
+        ));
+        let skip = v.len().saturating_sub(RECENT_TURNS);
+        v.drain(..skip);
+    }
+}
+
+fn cap_chars(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// Freefall's side of a turn, for the next one: the outcome, then what it
+/// said (the answer itself), or why it stopped.
+fn assistant_line(seen: &Seen, err: Option<&String>) -> String {
+    let head = match seen.result.as_deref() {
+        Some("answered") => "Answered",
+        Some("done_verified") => "Done (verified)",
+        Some("sent_unconfirmed") => "Sent, not confirmed",
+        Some("couldnt_finish") => "Couldn't finish",
+        _ if err.is_none() => "Done",
+        _ => "Couldn't finish",
+    };
+    let said = match &seen.answer {
+        Some((text, source)) if seen.said.is_empty() => format!("{text} (read via {source})"),
+        _ => seen.said.join(" "),
+    };
+    let why = err
+        .map(|e| e.lines().next().unwrap_or("").to_string())
+        .unwrap_or_default();
+    [head.to_string(), said, why]
+        .into_iter()
+        .filter(|s| !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+/// The receipt's outcome: what the evidence supports, or the user's stop.
+fn receipt_outcome(ok: bool, stopped: bool, result: Option<&str>) -> &'static str {
+    if stopped {
+        return "stopped";
+    }
+    match result {
+        Some("answered") => "answered",
+        Some("done_verified") => "done",
+        Some("sent_unconfirmed") => "sent",
+        Some("couldnt_finish") => "failed",
+        _ if ok => "done",
+        _ => "failed",
+    }
+}
 
 /// "YYYY-MM-DD", local time.
 fn today() -> String {
@@ -160,14 +278,15 @@ fn about(engine: &Mutex<String>) -> ToUi {
     }
 }
 
-fn finish(b: &Bridge, result: Result<(), String>) {
-    match &result {
+fn finish(b: &Bridge, run: Result<(), String>, result: Option<String>) {
+    match &run {
         Ok(()) => freefall_windows::diag::line("task", "end ok"),
         Err(e) => freefall_windows::diag::line("task", &format!("end error: {}", e.lines().next().unwrap_or(""))),
     }
-    let Err(e) = result else {
+    let Err(e) = run else {
         b.send(ToUi::Done {
             ok: true,
+            result,
             error: None,
             code: None,
             arg: None,
@@ -183,6 +302,7 @@ fn finish(b: &Bridge, result: Result<(), String>) {
     }
     b.send(ToUi::Done {
         ok: false,
+        result,
         error: Some(t.short),
         code: t.code,
         arg: t.arg,
@@ -269,6 +389,8 @@ impl Controller {
             speech_tool: os.speech_tool,
             downloading: Arc::new(AtomicBool::new(false)),
             engine_line: Arc::new(Mutex::new("not checked yet".into())),
+            recent: Arc::new(Mutex::new(Vec::new())),
+            model_override: Mutex::new(None),
         }
     }
 
@@ -358,6 +480,9 @@ impl Controller {
                 self.bridge.send(about(&self.engine_line));
             }
             FromUi::ClearHistory => {
+                if let Ok(mut r) = self.recent.lock() {
+                    r.clear();
+                }
                 if let Some(p) = self.history_path() {
                     let _ = History::default().save(&p);
                 }
@@ -370,7 +495,11 @@ impl Controller {
                 app,
                 drive_ok,
                 spoken,
+                model,
             } => {
+                if let Ok(mut o) = self.model_override.lock() {
+                    *o = model.and_then(|m| override_of(&m));
+                }
                 if spoken {
                     match self.take_speech() {
                         Some(pcm) => self.run_task(SPOKEN, &mode, &app, drive_ok, Some(pcm)),
@@ -470,6 +599,7 @@ impl Controller {
             }
             FromUi::Hide => return Effect::Hide,
             FromUi::Stop => self.stop_task(),
+            FromUi::Wait { keep } => self.wait_answer(keep),
             FromUi::ListApps => self.bridge.send(ToUi::Apps { apps: (self.apps)() }),
             FromUi::LaunchApp { name } => {
                 let name = name.trim().trim_end_matches(".exe").to_string();
@@ -573,6 +703,13 @@ impl Controller {
 
     /// Stop the running task as Esc twice does, and deny the question it
     /// waits on, if any. Nothing to stop: nothing happens.
+    /// The waiting card's Keep waiting or Cancel, from the island or the drawer.
+    pub fn wait_answer(&self, keep: bool) {
+        if let Some(h) = self.stop.lock().ok().and_then(|s| s.clone()) {
+            h.request_wait(keep);
+        }
+    }
+
     pub fn stop_task(&self) {
         if let Some(h) = self.stop.lock().ok().and_then(|s| s.clone()) {
             h.request_stop();
@@ -581,14 +718,37 @@ impl Controller {
     }
 
     fn fail(&self, why: String) {
-        finish(&self.bridge, Err(why));
+        finish(&self.bridge, Err(why), None);
     }
 
     fn run_task(&self, text: &str, mode: &str, app: &str, drive_ok: bool, speech: Option<Vec<i16>>) {
-        let s = self.settings();
-        let a = match task::args(text, mode, app, s.max_turns) {
+        let mut s = self.settings();
+        // A model problem card's Switch: this run only, never saved.
+        if let Some((provider, model)) = self.model_override.lock().ok().and_then(|mut o| o.take()) {
+            freefall_windows::diag::line("task", &format!("this run uses {provider}:{model}"));
+            s.provider = provider;
+            s.model = model;
+        }
+        let mut a = match task::args(text, mode, app, s.max_turns) {
             Ok(a) => a,
             Err(e) => return self.fail(e),
+        };
+        // Follow-ups ("yes, do it") read in context: the last few turns.
+        a.recent = recent_now(&self.recent);
+        // Stuck on a Fast model: one switch to the Strong one of the same
+        // service, only while today's spend is under the daily cap.
+        a.escalate_to = crate::presets::stronger(&s.provider, s.model())
+            .filter(|_| {
+                let b = self.budget();
+                b.cap_usd <= 0.0 || b.today_usd < b.cap_usd
+            })
+            .map(|m| format!("{}:{m}", s.provider));
+        // wait_answer may ask the model to read a reply from the screenshot
+        // (it already sees the screen with the user's consent) while today's
+        // spend is under the cap; otherwise only UI Automation and OCR read.
+        a.vision_read = {
+            let b = self.budget();
+            b.cap_usd <= 0.0 || b.today_usd < b.cap_usd
         };
         let p = s.provider();
         if self.keys.get(p.key_env).is_none() && std::env::var_os(p.key_env).is_none() {
@@ -614,6 +774,15 @@ impl Controller {
         };
         let max_turns = s.max_turns.min(settings::MAX_TURNS);
         let (ledger_path, history_path) = (self.ledger_path(), self.history_path());
+        // For a model problem card's Switch: the model of this run, and the
+        // services a key is stored for.
+        let now_model = (s.provider.clone(), s.model().to_string());
+        let keyed: Vec<&'static str> = settings::PROVIDERS
+            .iter()
+            .filter(|p| self.keys.get(p.key_env).is_some() || std::env::var_os(p.key_env).is_some())
+            .map(|p| p.id)
+            .collect();
+        let recent = self.recent.clone();
         let typed = text.to_string();
         let stop = StopHandle::new();
         if let Ok(mut s) = self.stop.lock() {
@@ -632,7 +801,10 @@ impl Controller {
         // Where a question's keys go: in "In one app" always the bound app
         // (its address bar only when it is the app in front); else the app
         // with the keyboard.
-        let trust_cfg = s.trust();
+        let trust_cfg = crate::trust::Trust {
+            drive: a.mode == Mode::Drive,
+            ..s.trust()
+        };
         let os_here = self.here.clone();
         let bound = if a.mode == Mode::Background {
             a.private.as_deref().map(crate::trust::app_key)
@@ -664,9 +836,10 @@ impl Controller {
             // The receipt: what the brain called the task, how many turns
             // it took, and what it spent (also added to today's ledger).
             let started = (now_text(), std::time::Instant::now());
-            let seen: Arc<Mutex<Seen>> = Arc::new(Mutex::new((None, 0, None)));
+            let seen: Arc<Mutex<Seen>> = Arc::new(Mutex::new(Seen::default()));
             let seen_in = seen.clone();
             let (ledger, cap, aed) = (ledger_path.clone(), s.daily_cap_usd, s.show_aed);
+            let (now_model, keyed) = (now_model.clone(), keyed.clone());
             let stopped = stop.clone();
             let ui = Ui {
                 consent: Gate::new(consent_path, false, bridge::consent_ask(b.clone()))
@@ -678,17 +851,53 @@ impl Controller {
                     match act {
                         Activity::Task { title, .. } if !title.trim().is_empty() => {
                             if let Ok(mut s) = seen_in.lock() {
-                                s.0.get_or_insert_with(|| title.clone());
+                                s.title.get_or_insert_with(|| title.clone());
                             }
                         }
                         Activity::Turn { turn, .. } => {
                             if let Ok(mut s) = seen_in.lock() {
-                                s.1 = s.1.max(*turn);
+                                s.turns = s.turns.max(*turn);
                             }
+                        }
+                        Activity::Say { text } => {
+                            if let Ok(mut s) = seen_in.lock() {
+                                s.said.push(text.clone());
+                            }
+                        }
+                        Activity::Outcome { result } => {
+                            if let Ok(mut s) = seen_in.lock() {
+                                s.result = Some(result.clone());
+                            }
+                        }
+                        Activity::Waiting {
+                            app,
+                            max_wait_s,
+                            keeps_left,
+                            active,
+                        } => tb.send(ToUi::Waiting {
+                            app: app.clone(),
+                            max_wait_s: *max_wait_s,
+                            keeps_left: *keeps_left,
+                            active: *active,
+                        }),
+                        Activity::Answer { text, source } => {
+                            if let Ok(mut s) = seen_in.lock() {
+                                s.answer = Some((text.clone(), source.clone()));
+                            }
+                            tb.send(ToUi::Answer {
+                                text: text.clone(),
+                                source: source.clone(),
+                            });
+                        }
+                        Activity::ModelSlow { .. } => {
+                            tb.send(model_problem("slow", "The model is slow today.", &now_model, &keyed));
+                        }
+                        Activity::BrainError { code, message } if code.starts_with("model_") => {
+                            tb.send(model_problem(&code["model_".len()..], message, &now_model, &keyed));
                         }
                         Activity::Spent(u) => {
                             if let Ok(mut s) = seen_in.lock() {
-                                s.2 = Some(u.clone());
+                                s.usage = Some(u.clone());
                             }
                             if let Some(p) = &ledger {
                                 let mut l = Ledger::load(p);
@@ -730,31 +939,35 @@ impl Controller {
                 _ => Ok(()),
             };
             let result = opened.and_then(|()| run(&a, ui, &mut out));
-            let (title, turns, usage) = seen.lock().map(|s| s.clone()).unwrap_or_default();
+            let seen = seen.lock().map(|s| s.clone()).unwrap_or_default();
+            let title = seen.title.clone().unwrap_or_else(|| typed.clone());
             let receipt = Receipt {
                 at: started.0,
                 mode: a.mode.as_str().to_string(),
-                title: title.unwrap_or_else(|| typed.clone()),
-                outcome: match &result {
-                    Ok(()) => "done",
-                    Err(_) if stopped.is_requested() => "stopped",
-                    Err(_) => "failed",
-                }
-                .into(),
-                detail: result
-                    .as_ref()
-                    .err()
-                    .map(|e| e.lines().next().unwrap_or("").to_string()),
-                turns,
+                title: title.clone(),
+                outcome: receipt_outcome(result.is_ok(), stopped.is_requested(), seen.result.as_deref()).into(),
+                // The answer read from the other app stays in the receipt,
+                // with its source; otherwise why it did not finish.
+                detail: match &seen.answer {
+                    Some((text, source)) => Some(format!("[{source}] {}", cap_chars(text, 2000))),
+                    None => result
+                        .as_ref()
+                        .err()
+                        .map(|e| e.lines().next().unwrap_or("").to_string()),
+                },
+                turns: seen.turns,
                 seconds: started.1.elapsed().as_secs() as u32,
-                usage,
+                usage: seen.usage.clone(),
             };
+            if !title.trim().is_empty() {
+                remember(&recent, &title, &assistant_line(&seen, result.as_ref().err()));
+            }
             if let Some(p) = &history_path {
                 let mut h = History::load(p);
                 h.push(receipt.clone());
                 let _ = h.save(p);
             }
-            finish(&b, result);
+            finish(&b, result, seen.result.clone());
             b.send(ToUi::Receipt(receipt));
             if let Ok(mut s) = stop_slot.lock() {
                 *s = None;
@@ -768,6 +981,95 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_names_a_known_service_and_a_plain_model_only() {
+        assert_eq!(
+            override_of("gemini:gemini-3.1-flash-lite"),
+            Some(("gemini".into(), "gemini-3.1-flash-lite".into()))
+        );
+        assert_eq!(override_of("evil:x"), None);
+        assert_eq!(override_of("openrouter:"), None);
+        assert_eq!(override_of("openrouter:a b"), None);
+    }
+
+    #[test]
+    fn model_problem_cards_offer_a_switch_or_settings() {
+        let now = ("openrouter".to_string(), "anthropic/claude-haiku-5.5".to_string());
+        match model_problem(
+            "credits",
+            "Your OpenRouter credits ran out.",
+            &now,
+            &["openrouter", "gemini"],
+        ) {
+            ToUi::ModelProblem {
+                switch_to,
+                switch_label,
+                ..
+            } => {
+                assert_eq!(switch_to.as_deref(), Some("gemini:gemini-3.1-flash-lite"));
+                assert_eq!(switch_label.as_deref(), Some("Google Gemini (fast)"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            model_problem(
+                "key",
+                "Your OpenRouter key was refused.",
+                &now,
+                &["openrouter", "gemini"]
+            ),
+            ToUi::ModelProblem { switch_to: None, .. }
+        ));
+    }
+
+    #[test]
+    fn recent_turns_keep_the_last_five_capped_and_oldest_first() {
+        let r: Recent = Arc::new(Mutex::new(Vec::new()));
+        for i in 0..8 {
+            remember(&r, &format!("q{i}"), &"a".repeat(3000));
+        }
+        let v = recent_now(&r);
+        assert_eq!(
+            v.iter().map(|t| t.user.as_str()).collect::<Vec<_>>(),
+            ["q3", "q4", "q5", "q6", "q7"]
+        );
+        assert_eq!(v[0].assistant.chars().count(), 1500);
+    }
+
+    #[test]
+    fn the_next_turn_sees_the_answer_itself_and_how_it_ended() {
+        let seen = Seen {
+            said: vec!["Freefall: your PC, done for you.".into()],
+            result: Some("answered".into()),
+            ..Seen::default()
+        };
+        assert_eq!(
+            assistant_line(&seen, None),
+            "Answered: Freefall: your PC, done for you."
+        );
+        let failed = Seen {
+            result: Some("couldnt_finish".into()),
+            ..Seen::default()
+        };
+        assert_eq!(
+            assistant_line(&failed, Some(&"no window\nraw".to_string())),
+            "Couldn't finish: no window"
+        );
+    }
+
+    #[test]
+    fn receipts_say_what_the_evidence_supports() {
+        assert_eq!(receipt_outcome(true, false, Some("answered")), "answered");
+        assert_eq!(
+            receipt_outcome(true, false, Some("couldnt_finish")),
+            "failed",
+            "a promise is never done"
+        );
+        assert_eq!(receipt_outcome(true, false, Some("sent_unconfirmed")), "sent");
+        assert_eq!(receipt_outcome(false, true, Some("done_verified")), "stopped");
+        assert_eq!(receipt_outcome(true, false, None), "done", "an older brain");
+    }
 
     #[test]
     fn days_before_crosses_months_years_and_leap_days() {
@@ -1227,6 +1529,7 @@ mod tests {
                 error: Some(e),
                 code: Some("app_not_started"),
                 arg: Some(a),
+                ..
             } => {
                 assert_eq!(a, "notepad");
                 assert!(!e.contains('\n'), "{e}");

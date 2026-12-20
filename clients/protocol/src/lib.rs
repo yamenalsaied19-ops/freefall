@@ -60,9 +60,16 @@ pub mod ev {
     pub const TASK_CHECKLIST: &str = "task.checklist";
     pub const TASK_VERIFIED: &str = "task.verified";
     pub const MODEL_ACTIVE: &str = "model.active";
+    pub const MODEL_SLOW: &str = "model.slow";
+    pub const TASK_WAITING: &str = "task.waiting";
+    pub const TASK_ANSWER: &str = "task.answer";
+    pub const OCR_REQUEST: &str = "ocr.request";
+    // client to brain (Pass C)
+    pub const TASK_WAIT: &str = "task.wait";
+    pub const OCR_RESULT: &str = "ocr.result";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 19] = [
+pub const CLIENT_TO_BRAIN: [&str; 21] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -82,8 +89,10 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ROUTINES_SET,
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
+    ev::TASK_WAIT,
+    ev::OCR_RESULT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 19] = [
+pub const BRAIN_TO_CLIENT: [&str; 23] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -103,6 +112,10 @@ pub const BRAIN_TO_CLIENT: [&str; 19] = [
     ev::TASK_CHECKLIST,
     ev::TASK_VERIFIED,
     ev::MODEL_ACTIVE,
+    ev::MODEL_SLOW,
+    ev::TASK_WAITING,
+    ev::TASK_ANSWER,
+    ev::OCR_REQUEST,
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
@@ -213,7 +226,28 @@ pub struct SessionCreate {
     pub owner_nonce: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_proof: Option<String>,
+    /// The app's last few turns, oldest first (at most 5), for follow-ups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<RecentTurn>,
+    /// A stronger planner (same service) allowed for this run, within the
+    /// user's daily cap. None: never escalate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalate_to: Option<String>,
+    /// wait_answer may ask the model to read a reply (consent, under the cap).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vision_read: bool,
 }
+
+/// One earlier turn: what the user asked, and what Freefall answered or how
+/// the task ended. Untrusted context for the planner.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct RecentTurn {
+    pub user: String,
+    pub assistant: String,
+}
+
+/// At most this many recent turns go with session.create.
+pub const RECENT_TURNS: usize = 5;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct FrameMeta {
@@ -475,6 +509,52 @@ pub struct ModelActive {
     pub model: String,
 }
 
+/// `model.slow`: no first token from the planner for `waited_s` seconds.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ModelSlow {
+    pub model: String,
+    pub waited_s: f64,
+}
+
+/// `task.waiting`: "Waiting for <app>'s answer" (active), or the wait is over.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TaskWaiting {
+    pub app: String,
+    pub max_wait_s: f64,
+    pub keeps_left: u32,
+    pub active: bool,
+}
+
+/// `task.answer`: another app's reply as read (uia, ocr or vision).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TaskAnswer {
+    pub text: String,
+    pub source: String,
+}
+
+/// `ocr.request`: read the text in this JPEG with the OS's own OCR.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct OcrRequest {
+    pub request_id: String,
+    pub jpeg_b64: String,
+    pub lang: String,
+}
+
+/// `task.wait`: keep (one more period) or cancel, from the waiting card.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TaskWait {
+    pub action: String,
+}
+
+/// `ocr.result`: the text found, or why there is none.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct OcrResult {
+    pub request_id: String,
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Say {
     pub text: String,
@@ -505,6 +585,10 @@ pub struct TaskUpdated {
     /// Only on a finished task that called a model: what it spent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TaskUsage>,
+    /// Only on a finished task: answered | done_verified | sent_unconfirmed |
+    /// couldnt_finish (the brain's evidence.py).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
 }
 
 /// A task's model use (src/freefall/spend.py).
@@ -535,6 +619,10 @@ pub enum BrainEvent {
     TaskChecklist(TaskChecklist),
     TaskVerified(TaskVerified),
     ModelActive(ModelActive),
+    ModelSlow(ModelSlow),
+    TaskWaiting(TaskWaiting),
+    TaskAnswer(TaskAnswer),
+    OcrRequest(OcrRequest),
     /// The safety gate's verdict on one line (`computer.safety.finished`).
     SafetyFinished(brain::SafetyEvent),
     Other(String),
@@ -583,6 +671,13 @@ impl BrainEvent {
             ev::MODEL_ACTIVE => {
                 data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::ModelActive)
             }
+            // Pass C feedback: one this crate cannot read is ignored, never fatal.
+            ev::MODEL_SLOW => data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::ModelSlow),
+            ev::TASK_WAITING => {
+                data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::TaskWaiting)
+            }
+            ev::TASK_ANSWER => data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::TaskAnswer),
+            ev::OCR_REQUEST => data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::OcrRequest),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

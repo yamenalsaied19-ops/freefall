@@ -30,6 +30,34 @@ use crate::tokens::{System, Theme};
 /// Turns every backdrop off (for a PC where Acrylic or Mica misbehaves).
 pub const OFF_ENV: &str = "FREEFALL_NO_BACKDROP";
 
+/// Mica behind the drawer: off unless this is "1". On Windows 11 a WebView2
+/// over Mica left a white rectangle the size of the first window (Gate B);
+/// the drawer is solid by default and Mica is an experiment you turn on.
+pub const DRAWER_MICA_ENV: &str = "FREEFALL_DRAWER_MICA";
+
+pub fn drawer_mica() -> bool {
+    allowed() && std::env::var(DRAWER_MICA_ENV).is_ok_and(|v| v == "1")
+}
+
+/// The title bar in the theme's light or dark, with no backdrop.
+pub fn title_bar(h: HWND, theme: Theme) {
+    let dark = BOOL::from(theme == Theme::Dark);
+    // SAFETY: an attribute of our own window; fails harmlessly where unsupported.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            h,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark as *const BOOL).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        );
+    }
+}
+
+/// (r, g, b, a) for wry, from 0xRRGGBB.
+pub fn rgba(rgb: u32) -> (u8, u8, u8, u8) {
+    ((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255)
+}
+
 pub fn allowed() -> bool {
     std::env::var(OFF_ENV).map_or(true, |v| v != "1")
 }

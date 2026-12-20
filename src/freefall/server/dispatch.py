@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
@@ -8,7 +9,7 @@ from contextlib import suppress
 from io import BytesIO
 
 from PIL import Image
-from .. import draw
+from .. import answers, draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
@@ -444,6 +445,9 @@ def client_to_session(at, frame):
     return at + (frame.t - client_ts)
 
 
+OCR_TIMEOUT_S = 10.0  # Windows OCR on one frame takes well under a second
+
+
 class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
@@ -451,6 +455,7 @@ class SessionBrain(Brain):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._background: set = set()  # fire-and-forget emits, kept alive until done
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
@@ -461,6 +466,57 @@ class SessionBrain(Brain):
         s = self.executor.s
         if "progress" in s.capabilities:
             await s.emit("task.progress", turn=turn, max_turns=max(max_turns, turn))
+
+    def _answer_items(self):
+        # The newest table the app sent (In one app), else this turn's.
+        store = self.executor.s.elements
+        table = store.latest if store is not None and store.latest is not None else self.table
+        return answers.pairs(table)
+
+    async def _ocr(self, jpeg, language):
+        s = self.executor.s
+        if "ocr" not in s.capabilities:
+            return None
+        key = uuid.uuid4().hex[:12]
+        text = await s.request(
+            "ocr:" + key,
+            "ocr.request",
+            OCR_TIMEOUT_S,
+            request_id=key,
+            jpeg_b64=base64.b64encode(jpeg).decode("ascii"),
+            lang=language if language in ("ar", "en") else "",
+        )
+        return text if isinstance(text, str) else None
+
+    async def _waiting(self, app, seconds, keeps_left, active):
+        s = self.executor.s
+        if "progress" in s.capabilities:
+            await s.emit(
+                "task.waiting",
+                app=app[:60],
+                max_wait_s=round(max(0.0, seconds), 1),
+                keeps_left=keeps_left,
+                active=active,
+            )
+
+    async def _answer_shown(self, text, source):
+        s = self.executor.s
+        if "progress" in s.capabilities:
+            await s.emit("task.answer", text=text[: answers.MAX_ANSWER_CHARS], source=source)
+
+    async def _model_slow(self, model, waited_s):
+        s = self.executor.s
+        if "progress" in s.capabilities:
+            await s.emit("model.slow", model=model[:200], waited_s=waited_s)
+
+    def _on_escalated(self, spec):
+        # A stronger planner took over (within the user's daily cap): the
+        # app shows which model plans now.
+        s = self.executor.s
+        if "progress" in s.capabilities:
+            task = asyncio.get_running_loop().create_task(s.emit("model.active", role="planner", model=spec))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
 
     async def _checklist(self, items):
         await super()._checklist(items)

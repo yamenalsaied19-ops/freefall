@@ -63,6 +63,15 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// The OS's own OCR on the PC (Windows.Media.Ocr), for reading another
+    /// app's reply when its accessibility text is missing. `lang`: ar, en,
+    /// or "" for the user's languages. Capability `ocr` only when true.
+    fn has_ocr(&self) -> bool {
+        false
+    }
+    fn ocr(&mut self, _jpeg: &[u8], _lang: &str) -> Result<String, String> {
+        Err("ocr_unavailable".into())
+    }
 }
 
 pub trait Input {
@@ -78,6 +87,13 @@ pub trait Input {
     /// first (`session::open_target_ok`). No input events.
     fn open(&mut self, _target: &str) -> Result<(), String> {
         Err("bad_command: this client cannot open apps or folders yet".into())
+    }
+    /// Drive's `open "Name"` when the app already runs: bring its window to
+    /// the front (restoring it from the taskbar) and check it is in front.
+    /// Ok(false): no window of that app, so `open` starts it. Err: a window
+    /// exists but Windows kept it behind.
+    fn focus_app(&mut self, _name: &str) -> Result<bool, String> {
+        Ok(false)
     }
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.

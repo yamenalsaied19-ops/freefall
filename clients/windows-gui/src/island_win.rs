@@ -120,6 +120,8 @@ pub enum Action {
     Answer(u64, &'static str),
     Stop,
     OpenDrawer,
+    /// The waiting card: Keep waiting (true) or Cancel (false).
+    Wait(bool),
 }
 
 static SINK: OnceLock<Box<dyn Fn(Input) + Send + Sync>> = OnceLock::new();
@@ -803,6 +805,11 @@ impl NativeIsland {
         match b {
             Btn::Stop => Some(Action::Stop),
             Btn::Mark => Some(Action::OpenDrawer),
+            Btn::KeepWaiting | Btn::CancelWait => {
+                let keep = self.model.wait_pressed(b)?;
+                self.release_focus();
+                Some(Action::Wait(keep))
+            }
             _ => {
                 let a = self.model.answer(b).map(|(id, t)| Action::Answer(id, t));
                 if a.is_some() {
@@ -1084,6 +1091,8 @@ impl NativeIsland {
                         id: match btn {
                             Btn::Deny => "deny",
                             Btn::Allow => "allow",
+                            Btn::KeepWaiting => "keep_waiting",
+                            Btn::CancelWait => "cancel_wait",
                             _ => "allow_task",
                         },
                         name: label.clone(),

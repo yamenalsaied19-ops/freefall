@@ -146,6 +146,36 @@ def next_step(exc: BaseException) -> str | None:
     return None
 
 
+_CREDITS = re.compile(r"credit|quota|insufficient|billing|balance|payment required|exceeded your", re.I)
+
+# The plain sentence the app shows for each model problem (V3 spec › Model
+# problems). `{service}` is the service's own name.
+MODEL_PROBLEMS = {
+    "credits": "Your {service} credits ran out.",
+    "busy": "The model is busy right now.",
+    "down": "The model's service is having trouble.",
+    "key": "Your {service} key was refused.",
+    "slow": "The model is slow today.",
+}
+
+
+def model_problem(exc: BaseException) -> str | None:
+    """credits (HTTP 402, or credits or quota wording), busy (429), down
+    (5xx, 529), key (401, 403), or None for anything else."""
+    for e in _chain(exc):
+        status = _status(e)
+        text = str(e)
+        if status == 402 or (status in (400, 403, 429) and _CREDITS.search(text)):
+            return "credits"
+        if status in (401, 403):
+            return "key"
+        if status == 429:
+            return "busy"
+        if status is not None and (500 <= status <= 599):
+            return "down"
+    return None
+
+
 def unreadable_reply(exc: BaseException) -> bool:
     """The model server ended the stream because it could not parse the
     model's own reply (public #1060): Ollama runs its Qwen tool-call parser

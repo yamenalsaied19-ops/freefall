@@ -23,6 +23,17 @@ pub struct System {
     pub gray_text: u32,
 }
 
+/// The drawer page's own background (`--bg` in ui/index.html), 0xRRGGBB.
+/// The window and the WebView paint it before the page loads, so the drawer
+/// never flashes white.
+pub fn page_rgb(theme: Theme, sys: &System) -> u32 {
+    match theme {
+        Theme::Dark => 0x0D0F13,
+        Theme::Light => 0xF3F4F6,
+        Theme::Contrast => sys.window,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub surface: (u32, f32),
@@ -167,5 +178,19 @@ mod tests {
         assert_eq!(p.ink(Ink::Primary), (0xFFFFFF, 1.0));
         assert_eq!(p.ink(Ink::Accent), (0x1AEBFF, 1.0));
         assert!(!p.shadow && !p.idle_alpha);
+    }
+
+    #[test]
+    fn the_drawer_paints_its_page_colour_never_white_in_dark() {
+        let sys = System {
+            window: 0x000000,
+            text: 0xffffff,
+            highlight: 0x1aebff,
+            highlight_text: 0,
+            gray_text: 0x3ff23f,
+        };
+        assert_eq!(page_rgb(Theme::Dark, &sys), 0x0D0F13);
+        assert_eq!(page_rgb(Theme::Light, &sys), 0xF3F4F6);
+        assert_eq!(page_rgb(Theme::Contrast, &sys), 0x000000);
     }
 }

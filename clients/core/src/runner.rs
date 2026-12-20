@@ -38,6 +38,12 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// Earlier turns for follow-ups, oldest first (the GUI sets these).
+    pub recent: Vec<crate::protocol::RecentTurn>,
+    /// A stronger planner allowed for this run (`escalate_to`).
+    pub escalate_to: Option<String>,
+    /// wait_answer may ask the model to read a reply (consent, under the cap).
+    pub vision_read: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -49,6 +55,9 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        recent: Vec::new(),
+        escalate_to: None,
+        vision_read: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -250,6 +259,9 @@ pub fn run_with_output(
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.drive_consent = a.mode == Mode::Drive && hooks.drive_consent;
+    cfg.recent = a.recent.clone();
+    cfg.escalate_to = a.escalate_to.clone();
+    cfg.vision_read = a.vision_read;
     if hooks.confirmer.is_some() {
         cfg.confirm = ConfirmPolicy::Ask;
     }

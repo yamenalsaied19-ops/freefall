@@ -153,6 +153,7 @@ impl Settings {
             level: self.trust,
             apps: self.trusted_apps.clone(),
             sites: self.send_sites.clone(),
+            drive: false,
         }
     }
 }

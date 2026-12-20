@@ -174,7 +174,7 @@ const T = {
     placeholder: "What should Freefall do?", bar_hint: "Enter to run · Esc to close · Tab switches Plan / Drive",
     cancel: "Cancel", drive_yes: "Allow Drive for this task", drawer: "Open the chat window",
     working: "Working", thinking: "Thinking", step: (n, m) => `Step ${n} of ${m}`, listening: "Listening… let go to send",
-    heard: s => `“${s}”`, done: "Done", failed: "Didn't finish", esc: "Esc twice stops",
+    heard: s => `“${s}”`, done: "Done", failed: "Couldn't finish", r_answered: "Answered", r_done_verified: "Done ✓ checked", r_sent_unconfirmed: "Sent, not confirmed", esc: "Esc twice stops",
     v: { click: "Clicking", double: "Double-clicking", right: "Right-clicking", type: "Typing", key: "Pressing", scroll: "Scrolling",
          drag: "Dragging", open: "Opening", wait: "Waiting", focus: "Focusing", move: "Moving", other: "Working" },
     l: { Thinking: "Thinking", Working: "Working", Paused: "Paused" },
@@ -185,7 +185,7 @@ const T = {
     placeholder: "ماذا تريد أن يفعل Freefall؟", bar_hint: "Enter للتنفيذ · Esc للإغلاق · Tab للتبديل بين الخطة والقيادة",
     cancel: "إلغاء", drive_yes: "السماح بالقيادة لهذه المهمة", drawer: "فتح نافذة المحادثة",
     working: "يعمل", thinking: "يفكر", step: (n, m) => `الخطوة ${n} من ${m}`, listening: "أستمع… اترك المفتاح للإرسال",
-    heard: s => `«${s}»`, done: "تم", failed: "لم تكتمل", esc: "Esc مرتين للإيقاف",
+    heard: s => `«${s}»`, done: "تم", failed: "لم تكتمل", r_answered: "تمت الإجابة", r_done_verified: "تم ✓ وتحققت", r_sent_unconfirmed: "أُرسل، دون تأكيد", esc: "Esc مرتين للإيقاف",
     v: { click: "ينقر", double: "ينقر مرتين", right: "ينقر بالزر الأيمن", type: "يكتب", key: "يضغط", scroll: "يمرر",
          drag: "يسحب", open: "يفتح", wait: "ينتظر", focus: "يركز", move: "يحرك", other: "يعمل" },
     l: { Thinking: "يفكر", Working: "يعمل", Paused: "متوقف مؤقتاً" },
@@ -357,7 +357,13 @@ window.ff = function (m) {
     case "heard": st.what = t("heard")(m.text); renderWork(); break;
     case "ask": if (m.kind === "confirm") openAsk(m); break;
     case "ask_closed": if (st.ask && st.ask.id === m.id) closeAsk(); break;
-    case "done": st.busy = false; done(!!m.ok, m.ok ? t("done") : (m.error || t("failed"))); break;
+    case "done": {
+      // The evidence decides the words: a promise is never "Done".
+      st.busy = false;
+      const ok = !!m.ok && m.result !== "couldnt_finish";
+      done(ok, ok ? (t("r_" + m.result) || t("done")) : (m.error || t("failed")));
+      break;
+    }
   }
 };
 applyLang();

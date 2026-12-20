@@ -459,15 +459,27 @@ pub fn run() -> ! {
         // The drawer: hidden at launch (the tray and the island open it),
         // except on first run.
         .with_visible(false)
-        // See-through so Mica shows behind the page; the page paints its
-        // own background unless it is told the glass is on.
-        .with_transparent(crate::backdrop::allowed())
+        // Never a transparent (blur-behind) window: its first-size surface
+        // stayed white under Mica on Windows 11 (Gate B). Solid by default.
+        .with_transparent(false)
         .build(&event_loop)
         .unwrap_or_else(|e| fail(&format!("Freefall cannot open its window: {e}")));
     let mut drawer_theme = crate::backdrop::theme();
-    let drawer_glass =
-        crate::backdrop::allowed() && crate::backdrop::apply(hwnd(&window), crate::backdrop::Kind::Mica, drawer_theme);
-    diag::line("drawer", &format!("Mica {}", if drawer_glass { "on" } else { "off" }));
+    let drawer_mica = crate::backdrop::drawer_mica();
+    crate::backdrop::title_bar(hwnd(&window), drawer_theme);
+    let drawer_glass = drawer_mica && crate::backdrop::apply(hwnd(&window), crate::backdrop::Kind::Mica, drawer_theme);
+    diag::line(
+        "drawer",
+        &format!(
+            "Mica {}",
+            if drawer_glass {
+                "on (FREEFALL_DRAWER_MICA=1)"
+            } else {
+                "off (solid theme surface)"
+            }
+        ),
+    );
+    let page_rgba = |t| crate::backdrop::rgba(crate::tokens::page_rgb(t, &crate::backdrop::system()));
 
     let to_ui = {
         let send = send.clone();
@@ -610,7 +622,10 @@ pub fn run() -> ! {
     let webview = {
         WebViewBuilder::new_with_web_context(&mut web_context)
             .with_html(INDEX_HTML)
-            .with_transparent(crate::backdrop::allowed())
+            // Transparent only over Mica; otherwise the page's own colour from
+            // the first frame (WebView2 paints white before the page loads).
+            .with_transparent(drawer_glass)
+            .with_background_color(page_rgba(drawer_theme))
             .with_initialization_script(crate::fonts::init_script())
             .with_initialization_script(crate::backdrop::look_init(drawer_theme, drawer_glass))
             .with_ipc_handler(make_ipc())
@@ -990,8 +1005,12 @@ pub fn run() -> ! {
                 // the drawer and the bar follow.
                 if let Some(t) = island.as_ref().map(|i| i.theme()).filter(|t| *t != drawer_theme) {
                     drawer_theme = t;
-                    let glass = crate::backdrop::allowed()
-                        && crate::backdrop::apply(hwnd(&window), crate::backdrop::Kind::Mica, t);
+                    crate::backdrop::title_bar(hwnd(&window), t);
+                    let glass =
+                        drawer_glass && crate::backdrop::apply(hwnd(&window), crate::backdrop::Kind::Mica, t);
+                    if !drawer_glass {
+                        let _ = webview.set_background_color(page_rgba(t));
+                    }
                     let _ = webview.evaluate_script(&crate::backdrop::look_script(t, glass));
                     if let Some(b) = bar.as_mut() {
                         b.set_theme(t);
@@ -1003,6 +1022,7 @@ pub fn run() -> ! {
                         handle_ipc(&body, &controller, &send);
                     }
                     Some(Action::Stop) => handle_ipc(r#"{"t":"stop"}"#, &controller, &send),
+                    Some(Action::Wait(keep)) => controller.wait_answer(keep),
                     Some(Action::OpenDrawer) => {
                         window.set_visible(true);
                         window.set_minimized(false);
