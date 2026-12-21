@@ -627,6 +627,7 @@ const T = {
     wb_title: "Allow Python and files for this task?", wb_body: "Qudra asks once per task. Deny is the default: if you do nothing, the answer is no.",
     v_done: "Done", v_say: "Said", v_task: "Task", v_inspect: "Looked closer", v_point: "Pointer",
     w_run_python: "Ran Python", w_read_file: p => `Read ${p}`, w_write_file: p => `Wrote ${p}`, w_list_dir: p => `Listed ${p}`, w_fetch: u => `Fetched ${u}`,
+    w_web_open: u => `Opened ${u}`, w_web_read: "Read the page",
     allow: "Allow", deny: "Deny",
     consent_title: "Share your screen with the model?", consent_yes: "Share", consent_no: "Don't share",
     seconds: s => `Denied automatically in ${s} s.`,
@@ -740,6 +741,7 @@ const T = {
     wb_title: "السماح بتشغيل بايثون والملفات لهذه المهمة؟", wb_body: "تسأل قُدرة مرة واحدة لكل مهمة. الرفض هو الافتراضي: إن لم تفعل شيئاً فالجواب لا.",
     v_done: "تم", v_say: "قال", v_task: "مهمة", v_inspect: "نظرة أقرب", v_point: "مؤشر",
     w_run_python: "شغّل بايثون", w_read_file: p => `قرأ ${p}`, w_write_file: p => `كتب ${p}`, w_list_dir: p => `عرض ${p}`, w_fetch: u => `جلب ${u}`,
+    w_web_open: u => `فتح ${u}`, w_web_read: "قرأ الصفحة",
     allow: "السماح", deny: "رفض",
     consent_title: "مشاركة شاشتك مع النموذج؟", consent_yes: "مشاركة", consent_no: "عدم المشاركة",
     seconds: s => `سيُرفض تلقائياً بعد ${s} ثانية.`,
@@ -899,7 +901,7 @@ function setBusy(b) {
 // ---- Timeline: one card per step, badges as verdicts and results arrive
 const ICONS = { click: "🖱", double_click: "🖱", right_click: "🖱", move: "➜", drag: "✥", scroll: "↕", type: "⌨",
   press: "⌨", hold: "✋", release: "✋", wait: "⏱", open: "↗", focus: "◎", note: "•", other: "•",
-  done: "✓", say: "💬", run_python: "🐍", read_file: "📄", write_file: "💾", list_dir: "📁", fetch: "🌐" };
+  done: "✓", say: "💬", run_python: "🐍", read_file: "📄", write_file: "💾", list_dir: "📁", fetch: "🌐", web_open: "🧭", web_read: "👁" };
 const ROLES = { ar: { button: "زر", edit: "حقل", "text field": "حقل نص", field: "حقل", link: "رابط", tab: "تبويب",
   checkbox: "مربع اختيار", "check box": "مربع اختيار", "menu item": "عنصر قائمة", menuitem: "عنصر قائمة",
   "list item": "عنصر قائمة", combobox: "قائمة منسدلة", "combo box": "قائمة منسدلة", document: "مستند" } };
@@ -948,7 +950,7 @@ function addCard(c) {
 // A workbench step ran in the brain (nothing was clicked): what it did, ok or
 // failed, and one short line of its result. All of it is text, never markup.
 function addWorkStep(m) {
-  const verb = ["run_python", "read_file", "write_file", "list_dir", "fetch"].includes(m.verb) ? m.verb : "";
+  const verb = ["run_python", "read_file", "write_file", "list_dir", "fetch", "web_open", "web_read"].includes(m.verb) ? m.verb : "";
   if (!verb) return;
   const label = t("w_" + verb);
   const what = typeof label === "function" ? label(m.target || "") : label;

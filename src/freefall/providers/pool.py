@@ -170,7 +170,9 @@ class PoolProvider:
                 except StopAsyncIteration:
                     first = None
                 started = True
-                engine_log.write("pool", spec, result="answering", first_reply_s=time.monotonic() - t0, images=len(send))
+                engine_log.write(
+                    "pool", spec, result="answering", first_reply_s=time.monotonic() - t0, images=len(send)
+                )
                 if first is not None:
                     self.timing = getattr(provider, "timing", self.timing)
                     yield first
@@ -184,7 +186,11 @@ class PoolProvider:
                 status = getattr(exc, "status", None)
                 if started:
                     engine_log.write(
-                        "pool", spec, result="failed_mid_answer", status=status, seconds=time.monotonic() - t0,
+                        "pool",
+                        spec,
+                        result="failed_mid_answer",
+                        status=status,
+                        seconds=time.monotonic() - t0,
                         error=error_text(exc, limit=200),
                     )
                     raise  # mid-answer: the turn cannot move to another model

@@ -80,6 +80,10 @@ def test_the_free_pool_costs_nothing_never_a_negative_price():
 
 
 def test_negative_catalog_prices_are_dropped():
-    data = {"data": [{"id": "openrouter/auto", "pricing": {"prompt": "-1", "completion": "-1"}},
-                     {"id": "a/b", "pricing": {"prompt": "0.000001", "completion": "0.000002"}}]}
+    data = {
+        "data": [
+            {"id": "openrouter/auto", "pricing": {"prompt": "-1", "completion": "-1"}},
+            {"id": "a/b", "pricing": {"prompt": "0.000001", "completion": "0.000002"}},
+        ]
+    }
     assert spend.parse_catalog(data) == {"a/b": (0.000001, 0.000002)}

@@ -36,6 +36,8 @@ from ..commands import (
     NORM1000,
     WORKBENCH_ASKS,
     WORKBENCH_VERBS,
+    WEB_VERBS,
+    IN_BRAIN_VERBS,
     Command,
     LineParser,
     Rejected,
@@ -1509,6 +1511,9 @@ class Brain:
         if cmd.verb in WORKBENCH_VERBS:
             await self._workbench(cmd, timing, assessment)
             return
+        if cmd.verb in WEB_VERBS:
+            await self._web(cmd, timing, assessment)
+            return
         if "draw_checked" not in timing.extra and self.refuses_draw(cmd, timing, assessment):
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
@@ -1807,6 +1812,67 @@ class Brain:
         except Exception:  # the drawer's feedback never fails the step
             pass
         self._log("workbench", verb=cmd.verb, ok=result.ok)
+        self._finish_timing(timing)
+
+    def _web_browser(self):
+        """Qudra's own Edge window (web/browser.py); tests replace it."""
+        from ..web import browser
+
+        return browser.get()
+
+    async def _web(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
+        """Run a web line in Qudra's own Edge window, here in the brain, over
+        DevTools: never sent to the client, never a screen action. The page
+        goes back to the planner as a numbered list, marked as the site's own
+        (untrusted) text."""
+        from ..web import browser as web_browser
+
+        if assessment is not None:
+            assessment.cancel()
+        timing.extra["verdict"] = "allow"
+        b = self._web_browser()
+        try:
+            if cmd.verb == "web_open":
+                result = await b.open(cmd.args["url"], should_stop=self._stopping)
+            else:
+                result = await b.read(should_stop=self._stopping)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            result = workbench.Result(False, f"{type(exc).__name__}: {exc}", shown=type(exc).__name__)
+        timing.dispatched_t = self.clock.now()
+        if self._stopping():
+            self._skip_stopped(cmd, timing)
+            return
+        if result.ok:
+            self._worked_in_run = True
+        else:
+            timing.extra["error"] = "web"
+            self._refused_turn = True
+            self._note_refusal("web_failed")
+        self.confirmed.append(f"{cmd.raw} ({'ok' if result.ok else 'failed'})")
+        self.feedback.append(web_browser.for_planner(cmd.raw, result))
+        if not result.ok:
+            self.feedback.append(
+                f"Because {cmd.raw} did not succeed, the lines after it in that reply did not run, done included. "
+                "Do not claim it worked: try another way, or tell the user with say what happened."
+            )
+        self.print(f"  WEB {cmd.raw}: {'ok' if result.ok else 'failed'}")
+        engine_log.write("web", cmd.verb, ok="yes" if result.ok else "no")
+        try:
+            await self._workbench_step(
+                {
+                    "verb": cmd.verb,
+                    "target": workbench._cut(cmd.args["url"], 200) if cmd.args.get("url") else None,
+                    "ok": bool(result.ok),
+                    "summary": workbench._cut(result.shown or (result.text.splitlines()[0] if result.text else "")),
+                }
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+        self._log("web", verb=cmd.verb, ok=result.ok)
         self._finish_timing(timing)
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
@@ -2183,8 +2249,8 @@ class Brain:
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)
-                if p.verb in WORKBENCH_VERBS:
-                    assessment = None  # runs in the brain, never on the screen: _workbench decides
+                if p.verb in IN_BRAIN_VERBS:
+                    assessment = None  # runs in the brain, never on the screen: _workbench / _web decide
                 else:
                     assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
                     assessments.append(assessment)

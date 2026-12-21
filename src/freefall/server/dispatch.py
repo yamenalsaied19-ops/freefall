@@ -21,7 +21,7 @@ from ..commands import (
     GUIDE_VERBS,
     MUTATING,
     WORKBENCH_ASKS,
-    WORKBENCH_VERBS,
+    IN_BRAIN_VERBS,
     Command,
     describe_command,
     parse_line,
@@ -635,12 +635,12 @@ class SessionBrain(Brain):
         return el
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
-        if cmd.verb == "point" or cmd.verb in BRAIN_ONLY_VERBS or cmd.verb in WORKBENCH_VERBS or self.refuses(cmd):
+        if cmd.verb == "point" or cmd.verb in BRAIN_ONLY_VERBS or cmd.verb in IN_BRAIN_VERBS or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
             # Guide mode refuses acting lines before they get a command id.
-            # Workbench lines run in the brain (Brain._workbench): never a
-            # command id, never sent to the client.
+            # Workbench and web lines run in the brain (Brain._workbench,
+            # Brain._web): never a command id, never sent to the client.
             return await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
         s = self.executor.s
         if (self.interrupted.is_set() or self.killswitch.stopped) and not self._releasing:

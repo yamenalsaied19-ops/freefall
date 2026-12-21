@@ -162,8 +162,10 @@ def test_private_and_non_https_urls_are_refused(url):
 
 def test_a_name_that_resolves_to_a_private_address_is_refused(monkeypatch):
     def resolve(host, port, *a, **kw):
-        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
-                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", port))]
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", port)),
+        ]
 
     connected = []
     monkeypatch.setattr(workbench.socket, "getaddrinfo", resolve)
@@ -419,7 +421,6 @@ def test_drive_mode_asks_and_a_denied_done_never_reaches_the_client(monkeypatch,
     assert not (ws_root / "ran.txt").exists() and len(seen) == 2
 
 
-
 # ---------------------------------------------- the app's drawer (G1.2)
 def test_workbench_steps_go_only_to_clients_that_draw_them(monkeypatch, ws_root):
     as_brain_host(monkeypatch, "windows")
@@ -450,9 +451,14 @@ def test_workbench_steps_go_only_to_clients_that_draw_them(monkeypatch, ws_root)
 def test_a_step_line_is_short_and_never_the_planner_text():
     r = workbench.Result(True, "exit code 0\nstdout:\n" + "line\n" * 500 + "Total: 49.75\n")
     assert workbench.step_event("run_python", {"body": "print(1)"}, r) == {
-        "verb": "run_python", "target": None, "ok": True, "summary": "Total: 49.75"
+        "verb": "run_python",
+        "target": None,
+        "ok": True,
+        "summary": "Total: 49.75",
     }
-    denied = workbench.Result(False, "the user did not allow ... Do not ask again", shown="not allowed (Deny, or no answer in time)")
+    denied = workbench.Result(
+        False, "the user did not allow ... Do not ask again", shown="not allowed (Deny, or no answer in time)"
+    )
     assert workbench.step_event("write_file", {"path": "r.txt"}, denied)["summary"].startswith("not allowed")
     big = workbench.step_event("read_file", {"path": "x" * 500}, workbench.Result(True, "y" * 9000))
     assert len(big["target"]) <= 200 and big["summary"] == "9000 characters"

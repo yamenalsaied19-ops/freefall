@@ -596,10 +596,10 @@
     },
     "WorkbenchStep": {
       "x-events": ["workbench.step"], "x-direction": "brain-to-client",
-      "description": "One workbench step ran in the brain (Python, a file read or write, a folder list, a web fetch): nothing was posted to the screen. Sent only to clients that list the `workbench` capability. target: the path or URL (none for run_python). summary: one short line of the result, never the code or a whole file. Untrusted text: show it as text, never as markup.",
+      "description": "One workbench step ran in the brain (Python, a file read or write, a folder list, a web fetch, a page opened or read in Qudra's own Edge window): nothing was posted to the screen. Sent only to clients that list the `workbench` capability. target: the path or URL (none for run_python). summary: one short line of the result, never the code or a whole file. Untrusted text: show it as text, never as markup.",
       "type": "object", "required": ["verb", "ok", "summary"], "additionalProperties": false,
       "properties": {
-        "verb": {"enum": ["run_python", "read_file", "write_file", "list_dir", "fetch"]},
+        "verb": {"enum": ["run_python", "read_file", "write_file", "list_dir", "fetch", "web_open", "web_read"]},
         "target": {"type": ["string", "null"], "maxLength": 200},
         "ok": {"type": "boolean"},
         "summary": {"type": "string", "maxLength": 160}

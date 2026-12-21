@@ -15,6 +15,8 @@ One command per line; a line is executed as soon as its newline arrives.
                                       or the file's text is the fenced block
                                       on the lines right after the verb line)
     read_file "path" | list_dir ["path"] | fetch "https://..."
+    web_open "https://..." | web_read   (Qudra's own Edge window, see web/:
+                                         the page as a numbered element list)
     copy X Y W H        (copy that part of the screenshot to the clipboard as
                          an image; the brain crops the frame, the client only
                          puts the picture on the clipboard)
@@ -83,6 +85,12 @@ MAX_BLOCK_CHARS = 64 * 1024
 MAX_PATH_CHARS = 1_000
 MAX_URL_CHARS = 2_000
 VERBS |= WORKBENCH_VERBS
+# Qudra's own browser (web/): run in the brain over DevTools, never sent to the
+# client, never a screen action. Not in MUTATING, POINTER or GUIDE_VERBS.
+WEB_VERBS = {"web_open", "web_read"}
+VERBS |= WEB_VERBS
+# Lines the brain runs itself, in Python (no command id, no screen).
+IN_BRAIN_VERBS = WORKBENCH_VERBS | WEB_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
     "double_click": "double",
@@ -396,7 +404,9 @@ def _workbench_line(verb: str, verb_word: str, rest: str, raw: str, index: int) 
         return Rejected(raw, "unterminated quoted string", index)
     if verb == "run_python":
         if rest:
-            return Rejected(raw, "run_python takes no arguments: put the code in a fenced block on the next lines", index)
+            return Rejected(
+                raw, "run_python takes no arguments: put the code in a fenced block on the next lines", index
+            )
         return Command(verb, {"body": None}, raw, index)
     if verb == "list_dir" and not rest:
         return Command(verb, {"path": "."}, raw, index)
@@ -415,6 +425,31 @@ def _workbench_line(verb: str, verb_word: str, rest: str, raw: str, index: int) 
     if verb == "write_file":
         args["body"] = None
     return Command(verb, args, raw, index)
+
+
+def _web_line(verb: str, verb_word: str, rest: str, raw: str, index: int) -> Parsed | None:
+    """`web_open "https://..."`, `web_read`."""
+    if rest.startswith(":"):
+        rest = rest[1:].strip()
+    quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]
+    if verb_word[0].isupper() and rest and not quoted:
+        return None  # prose
+    if _unterminated_quote(rest):
+        return Rejected(raw, "unterminated quoted string", index)
+    if verb == "web_read":
+        if rest:
+            return Rejected(raw, "web_read takes no arguments", index)
+        return Command(verb, {}, raw, index)
+    if not quoted:
+        return Rejected(raw, 'web_open needs a quoted address: web_open "https://example.com"', index)
+    url = _unquote(rest).strip()
+    if not url or len(url) > MAX_URL_CHARS or not url.isprintable() or any(c.isspace() for c in url):
+        return Rejected(raw, f"web_open needs an address of 1-{MAX_URL_CHARS} characters, no spaces", index)
+    if "://" not in url and re.match(r"[\w-]+(\.[\w-]+)+(/|$)", url):
+        url = "https://" + url  # web_open "example.com"
+    if not url.lower().startswith(("https://", "http://")):
+        return Rejected(raw, "web_open takes http:// or https:// addresses only", index)
+    return Command(verb, {"url": url}, raw, index)
 
 
 def parse_line(
@@ -476,6 +511,9 @@ def parse_line(
 
     if verb in WORKBENCH_VERBS:
         return _workbench_line(verb, m.group(1), rest, raw, index)
+
+    if verb in WEB_VERBS:
+        return _web_line(verb, m.group(1), rest, raw, index)
 
     if verb in INK_VERBS:
         return draw.parse(verb, verb_word, rest, raw, index, in_bounds, (width, height), elements, Command)
@@ -762,7 +800,9 @@ class LineParser:
             body = "\n".join(self.block)
             self.pending, self.block = None, None
             if len(body) > MAX_BLOCK_CHARS:
-                return [Rejected(cmd.raw, f"{cmd.verb} block over {MAX_BLOCK_CHARS} characters; nothing ran", cmd.index)]
+                return [
+                    Rejected(cmd.raw, f"{cmd.verb} block over {MAX_BLOCK_CHARS} characters; nothing ran", cmd.index)
+                ]
             return [Command(cmd.verb, {**cmd.args, "body": body}, cmd.raw, cmd.index)]
         if sum(len(b) + 1 for b in self.block) <= MAX_BLOCK_CHARS:
             self.block.append(line.rstrip("\r"))

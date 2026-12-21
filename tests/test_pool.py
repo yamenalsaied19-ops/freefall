@@ -123,8 +123,9 @@ def test_flash_lite_is_first_then_flash():
 def test_a_member_with_no_first_reply_in_time_rests_and_the_next_answers():
     clock = [1000.0]
     slow, fast = Slow("slow", wait=30), Member("fast")
-    p = pool.PoolProvider([("gemini:slow", slow), ("gemini:fast", fast)], clock=lambda: clock[0], resting={},
-                          first_reply_s=0.2)
+    p = pool.PoolProvider(
+        [("gemini:slow", slow), ("gemini:fast", fast)], clock=lambda: clock[0], resting={}, first_reply_s=0.2
+    )
     t = time.monotonic()
     assert run(p) == ['done "fast"']
     assert time.monotonic() - t < 5, "the slow member was given up on, not waited for"

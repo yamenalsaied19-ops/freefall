@@ -93,6 +93,9 @@ assert.equal(cards.length, 3, "an unknown verb draws nothing");
 assert.match(text(cards[0]), /Ran Python.*Result: 49\.75.*done/);
 assert.match(text(cards[1]), /Wrote result\.txt.*wrote result\.txt \(5 bytes\).*done/);
 assert.match(text(cards[2]), /Fetched https:\/\/example\.com\/.*fetch refused.*failed/);
+send({ t: "work_step", verb: "web_open", target: "https://example.com/", ok: true, summary: "Example Domain · 1 elements" });
+const web = chat.children.filter(c => c.className.includes("work")).pop();
+assert.match(text(web), /Opened https:\/\/example\.com\/.*Example Domain.*done/);
 
 send({ t: "step", card: { cmd_id: "c9", verb: "done", text: "تم حفظ 49.75 في result.txt", quiet: true, raw: "done ..." } });
 const done = chat.children.filter(c => c.dataset && c.dataset.cmd === "c9").pop();

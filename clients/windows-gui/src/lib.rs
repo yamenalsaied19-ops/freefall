@@ -95,6 +95,8 @@ mod page_tests {
             "w_read_file",
             "w_write_file",
             "w_list_dir",
+            "w_web_open",
+            "w_web_read",
             "w_fetch",
             "v_done:",
         ] {
