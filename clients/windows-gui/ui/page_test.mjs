@@ -1,0 +1,102 @@
+// Runs the drawer page's script (ui/index.html) in Node with a tiny fake DOM
+// and checks the workbench question, workbench step cards and done cards.
+// Run: node clients/windows-gui/ui/page_test.mjs   (exit code 0 = pass)
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import vm from "node:vm";
+import assert from "node:assert/strict";
+
+const html = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.html"), "utf8");
+const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].pop()[1];
+
+// ---- a fake DOM: every element accepts anything the page does to it
+const byId = new Map();
+function makeEl(tag = "div", id = "") {
+  const classes = new Set();
+  const e = {
+    tagName: tag.toUpperCase(), id, children: [], style: {}, dataset: {}, attributes: {}, hidden: false,
+    textContent: "", value: "", checked: false, disabled: false, dir: "", title: "", placeholder: "", scrollTop: 0, scrollHeight: 0,
+    classList: {
+      add: (...c) => c.forEach(x => classes.add(x)), remove: (...c) => c.forEach(x => classes.delete(x)),
+      toggle: (c, on) => { const v = on === undefined ? !classes.has(c) : !!on; v ? classes.add(c) : classes.delete(c); return v; },
+      contains: c => classes.has(c),
+    },
+    get className() { return [...classes].join(" "); },
+    set className(v) { classes.clear(); String(v).split(/\s+/).filter(Boolean).forEach(c => classes.add(c)); },
+    appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
+    append(...cs) { cs.forEach(c => typeof c === "string" ? this.children.push({ textContent: c }) : this.appendChild(c)); },
+    prepend(...cs) { this.children.unshift(...cs); },
+    replaceChildren(...cs) { this.children = []; this.append(...cs); },
+    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(x => x !== this); },
+    insertBefore(c) { return this.appendChild(c); },
+    querySelector() { return makeEl(); }, querySelectorAll() { return []; },
+    closest() { return makeEl(); }, setAttribute(k, v) { this.attributes[k] = v; }, getAttribute(k) { return this.attributes[k]; },
+    removeAttribute(k) { delete this.attributes[k]; },
+    addEventListener() {}, removeEventListener() {}, focus() { focused = this.id; }, blur() {}, click() { this.onclick && this.onclick(); },
+    scrollIntoView() {}, getBoundingClientRect() { return { top: 0, left: 0, width: 0, height: 0 }; }, select() {},
+  };
+  return e;
+}
+let focused = "";
+const document = {
+  getElementById(id) { if (!byId.has(id)) byId.set(id, makeEl("div", id)); return byId.get(id); },
+  createElement: tag => makeEl(tag), createTextNode: t => ({ textContent: t }),
+  querySelector: () => makeEl(), querySelectorAll: () => [], addEventListener() {},
+  documentElement: makeEl("html"), body: makeEl("body"), activeElement: null,
+};
+const posted = [];
+const timers = [];
+const ctx = {
+  document, console, navigator: { language: "en" }, matchMedia: () => ({ matches: false, addEventListener() {} }),
+  setTimeout: () => 0, clearTimeout() {}, setInterval: f => { timers.push(f); return timers.length; }, clearInterval() {},
+  requestAnimationFrame: () => 0, localStorage: { getItem: () => null, setItem() {} },
+  ipc: { postMessage: m => posted.push(typeof m === "string" ? JSON.parse(m) : m) },
+  Intl, Date, Math, JSON, Number, String, Array, Object, Set, Map, RegExp, Promise, Error, isFinite, parseInt, parseFloat,
+};
+ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
+vm.createContext(ctx);
+vm.runInContext(script, ctx);
+const send = m => ctx.window.ff(m);
+const $ = id => document.getElementById(id);
+const text = n => (n.textContent || "") + (n.children || []).map(text).join("");
+
+// ---- 1. the workbench question: full text, Allow/Deny, Deny first, no on timeout
+const q = "Qudra wants to run Python code and write files in ~/Qudra for this task. The code can also reach other files and the internet. Allow?\nيريد قدرة تشغيل كود بايثون وكتابة ملفات في ~/Qudra لهذه المهمة. يمكن للكود أيضًا الوصول إلى ملفات أخرى وإلى الإنترنت. هل تسمح؟";
+send({ t: "ask", id: 7, kind: "workbench", text: q, seconds: 3, task: true });
+assert.ok($("askOv").classList.contains("show"), "the dialog is open");
+assert.ok($("askDlg").classList.contains("workbench"), "the workbench dialog");
+assert.equal($("askTitle").textContent, "Allow Python and files for this task?");
+assert.equal($("askWhat").textContent, q, "the whole question, Arabic included");
+assert.equal($("askYes").textContent, "Allow");
+assert.equal($("askNo").textContent, "Deny");
+assert.equal($("askTask").style.display, "none", "never 'for this task'");
+assert.equal(focused, "askNo", "Deny has the focus: Enter never allows");
+for (let i = 0; i < 3; i++) timers[timers.length - 1]();
+assert.deepEqual(posted.filter(m => m.t === "answer"), [{ t: "answer", id: 7, text: "n" }], "the countdown ends in no");
+assert.ok(!$("askOv").classList.contains("show"), "and the dialog closes");
+
+// Allow is a yes.
+send({ t: "ask", id: 8, kind: "workbench", text: q, seconds: 60 });
+$("askYes").onclick();
+assert.deepEqual(posted.filter(m => m.t === "answer").pop(), { t: "answer", id: 8, text: "y" });
+
+// ---- 2. workbench steps and done words in the timeline
+const chat = $("chat");
+const before = chat.children.length;
+send({ t: "work_step", verb: "run_python", target: null, ok: true, summary: "Result: 49.75" });
+send({ t: "work_step", verb: "write_file", target: "result.txt", ok: true, summary: "wrote result.txt (5 bytes)" });
+send({ t: "work_step", verb: "fetch", target: "https://example.com/", ok: false, summary: "fetch refused: only public sites" });
+send({ t: "work_step", verb: "<img src=x onerror=alert(1)>", ok: true, summary: "x" });
+const cards = chat.children.slice(before).filter(c => c.className.includes("work"));
+assert.equal(cards.length, 3, "an unknown verb draws nothing");
+assert.match(text(cards[0]), /Ran Python.*Result: 49\.75.*done/);
+assert.match(text(cards[1]), /Wrote result\.txt.*wrote result\.txt \(5 bytes\).*done/);
+assert.match(text(cards[2]), /Fetched https:\/\/example\.com\/.*fetch refused.*failed/);
+
+send({ t: "step", card: { cmd_id: "c9", verb: "done", text: "تم حفظ 49.75 في result.txt", quiet: true, raw: "done ..." } });
+const done = chat.children.filter(c => c.dataset && c.dataset.cmd === "c9").pop();
+assert.ok(done.className.includes("done") && !done.className.includes("quiet"), "a done with words is a full card");
+assert.match(text(done), /Done.*تم حفظ 49\.75 في result\.txt/);
+
+console.log("page tests: ok");

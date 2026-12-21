@@ -62,3 +62,24 @@ def test_the_catalog_is_parsed_and_cached_a_day(tmp_path):
     )
     assert spend.load_prices(tmp_path, fetch=False) == {"a/b": (1e-6, 2e-6)}
     assert spend.load_prices(None, fetch=False) == {}
+
+
+def test_the_free_pool_costs_nothing_never_a_negative_price():
+    # OpenRouter lists its routers at -1 ("varies"); "pool:auto" matched
+    # "openrouter/auto" and a task showed -$7,788 (7,631 + 157 tokens at -1).
+    prices = {"openrouter/auto": (-1.0, -1.0), "google/gemini-3.5-flash-lite": (1e-7, 4e-7)}
+    m = spend.Meter(model="pool:auto")
+    m.record(7631, 157)
+    s = m.summary(prices)
+    assert s["cost_usd"] == 0.0 and s["estimated"] is False and s["calls"] == 1
+    assert spend.lookup(prices, "openrouter:openrouter/auto") is None
+    assert spend.lookup({"auto": (-1.0, -1.0)}, "x:auto") is None
+    other = spend.Meter(model="openrouter:openrouter/auto")
+    other.record(100, 10)
+    assert other.summary(prices)["cost_usd"] is None, "no usable price: tokens only, never negative"
+
+
+def test_negative_catalog_prices_are_dropped():
+    data = {"data": [{"id": "openrouter/auto", "pricing": {"prompt": "-1", "completion": "-1"}},
+                     {"id": "a/b", "pricing": {"prompt": "0.000001", "completion": "0.000002"}}]}
+    assert spend.parse_catalog(data) == {"a/b": (0.000001, 0.000002)}

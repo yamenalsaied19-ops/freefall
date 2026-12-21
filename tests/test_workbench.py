@@ -7,6 +7,7 @@ Workbench lines never reach the client.
 """
 
 import asyncio
+import json
 import os
 import socket
 import sys
@@ -327,7 +328,7 @@ def test_workbench_lines_never_reach_the_client_and_the_question_is_honest(monke
             s.cfg.provider = "openrouter:test/planner"
             await send(ws, "input.text.append", text="احفظ ملف hello")
             q = await until(ws, "confirm.request")
-            assert q["cmd_id"] is None and q["category"] == "risk"
+            assert q["cmd_id"] is None and q["category"] == "workbench"
             assert q["summary"].startswith("Qudra wants to run Python code and write files in")
             assert "reach other files and the internet" in q["summary"] and "هل تسمح؟" in q["summary"]
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
@@ -402,7 +403,7 @@ def test_drive_mode_asks_and_a_denied_done_never_reaches_the_client(monkeypatch,
             s.cfg.provider = "openrouter:test/planner"
             await send(ws, "input.text.append", text="save it")
             q = await until(ws, "confirm.request")
-            assert q["category"] == "risk" and "Allow?" in q["summary"]
+            assert q["category"] == "workbench" and "Allow?" in q["summary"]
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
             lines = []
             while True:
@@ -416,3 +417,42 @@ def test_drive_mode_asks_and_a_denied_done_never_reaches_the_client(monkeypatch,
 
     asyncio.run(run())
     assert not (ws_root / "ran.txt").exists() and len(seen) == 2
+
+
+
+# ---------------------------------------------- the app's drawer (G1.2)
+def test_workbench_steps_go_only_to_clients_that_draw_them(monkeypatch, ws_root):
+    as_brain_host(monkeypatch, "windows")
+    planner(monkeypatch, [['read_file "a.txt"', 'done "read"']], [])
+    (ws_root / "a.txt").write_text("hello")
+
+    async def run(caps):
+        steps = []
+        async with client("background", platform="windows", capabilities=caps) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="read a.txt")
+            async with asyncio.timeout(5):
+                while True:
+                    e = json.loads(await ws.recv())
+                    if e["type"] == "workbench.step":
+                        steps.append(e["data"])
+                    elif e["type"] == "computer.commands":
+                        await ack(ws, e["data"]["cmds"][0])
+                    elif e["type"] == "task.updated" and e["data"].get("state") == "done":
+                        return steps
+
+    assert asyncio.run(run(["progress", "workbench"])) == [
+        {"verb": "read_file", "target": "a.txt", "ok": True, "summary": "5 characters"}
+    ]
+    assert asyncio.run(run(["progress"])) == [], "an older client never gets an event it does not know"
+
+
+def test_a_step_line_is_short_and_never_the_planner_text():
+    r = workbench.Result(True, "exit code 0\nstdout:\n" + "line\n" * 500 + "Total: 49.75\n")
+    assert workbench.step_event("run_python", {"body": "print(1)"}, r) == {
+        "verb": "run_python", "target": None, "ok": True, "summary": "Total: 49.75"
+    }
+    denied = workbench.Result(False, "the user did not allow ... Do not ask again", shown="not allowed (Deny, or no answer in time)")
+    assert workbench.step_event("write_file", {"path": "r.txt"}, denied)["summary"].startswith("not allowed")
+    big = workbench.step_event("read_file", {"path": "x" * 500}, workbench.Result(True, "y" * 9000))
+    assert len(big["target"]) <= 200 and big["summary"] == "9000 characters"

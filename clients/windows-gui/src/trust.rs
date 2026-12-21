@@ -31,7 +31,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use freefall_client_core::confirm;
-use freefall_client_core::protocol::ConfirmRequest;
+use freefall_client_core::protocol::{ConfirmRequest, WORKBENCH_CATEGORY};
 use freefall_client_core::session::Confirmer;
 use serde::{Deserialize, Serialize};
 
@@ -267,6 +267,14 @@ pub fn confirmer(b: Arc<Bridge>, t: Trust, here: WhereFn) -> Confirmer {
                 allowed: why,
             });
             return true;
+        }
+        if category == Some(WORKBENCH_CATEGORY) {
+            // The workbench's once-per-task question: the drawer's full dialog
+            // (kind "workbench"), never the island's compact card, never
+            // pre-approved, never "for this task". Only Allow is a yes; Deny,
+            // closing it and the countdown running out are a no.
+            let answer = b.ask_offering_task("workbench", &r.summary, confirm::wait_for(r), false);
+            return answer.as_deref().is_some_and(|a| a == "y");
         }
         let key = task_key(category, &w);
         let answer = b.ask_offering_task("confirm", &r.summary, confirm::wait_for(r), key.is_some());
@@ -513,6 +521,55 @@ mod tests {
         )));
         assert!(!c(&req(Some("risk"))), "the user said no");
         assert_eq!(asks(&sent), [false], "asked, with no 'for this task' offer");
+    }
+
+    fn kinds(sent: &Arc<std::sync::Mutex<Vec<ToUi>>>) -> Vec<(String, bool)> {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                ToUi::Ask { kind, task, .. } => Some((kind.clone(), *task)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_workbench_question_goes_to_the_drawer_dialog_and_is_never_pre_approved() {
+        // Smart trust, Drive's routine trust and a trusted app answer some
+        // questions themselves; never this one.
+        let everything = Trust {
+            level: Level::Smart,
+            drive: true,
+            apps: vec!["notepad".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            decide(&everything, &HashSet::new(), Some("workbench"), &at("notepad", None)),
+            None
+        );
+        for (answer, yes) in [("y", true), ("n", false), ("task", false), ("", false)] {
+            let (b, sent) = bridge(answer);
+            let mut c = confirmer(b, everything.clone(), Arc::new(|| at("notepad", None)));
+            assert_eq!(c(&req(Some("workbench"))), yes, "answer {answer:?}");
+            assert_eq!(
+                kinds(&sent),
+                [("workbench".to_string(), false)],
+                "the drawer's dialog, no 'for this task'"
+            );
+        }
+    }
+
+    #[test]
+    fn no_answer_to_the_workbench_question_is_a_no() {
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = sent.clone();
+        let b = Bridge::new(Arc::new(move |m: ToUi| s.lock().unwrap().push(m)));
+        let mut c = confirmer(b, Trust::default(), Arc::new(Where::default));
+        let mut r = req(Some("workbench"));
+        r.countdown_s = 0.2;
+        assert!(!c(&r));
+        assert_eq!(kinds(&sent).len(), 1);
     }
 
     #[test]

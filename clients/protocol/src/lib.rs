@@ -65,6 +65,8 @@ pub mod ev {
     pub const TASK_WAITING: &str = "task.waiting";
     pub const TASK_ANSWER: &str = "task.answer";
     pub const OCR_REQUEST: &str = "ocr.request";
+    /// One workbench step ran in the brain (only with `WORKBENCH_CAPABILITY`).
+    pub const WORKBENCH_STEP: &str = "workbench.step";
     // client to brain (Pass C)
     pub const TASK_WAIT: &str = "task.wait";
     pub const INPUT_STEER: &str = "input.steer";
@@ -95,7 +97,7 @@ pub const CLIENT_TO_BRAIN: [&str; 22] = [
     ev::OCR_RESULT,
     ev::INPUT_STEER,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 24] = [
+pub const BRAIN_TO_CLIENT: [&str; 25] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -120,6 +122,7 @@ pub const BRAIN_TO_CLIENT: [&str; 24] = [
     ev::TASK_ANSWER,
     ev::OCR_REQUEST,
     ev::LIVE_USAGE,
+    ev::WORKBENCH_STEP,
 ];
 
 /// Capabilities every client session sends; a Live session adds LIVE_CAPABILITIES.
@@ -132,6 +135,11 @@ pub const LIVE_CAPABILITIES: [&str; 2] = ["live", "voice.out"];
 /// task.checklist, task.verified, model.active); a brain sends them only
 /// to clients that say so.
 pub const PROGRESS_CAPABILITY: &str = "progress";
+/// The client draws workbench steps (`workbench.step`) and shows the
+/// workbench question (confirm category `workbench`) in full.
+pub const WORKBENCH_CAPABILITY: &str = "workbench";
+/// The confirm.request category of the workbench's once-per-task question.
+pub const WORKBENCH_CATEGORY: &str = "workbench";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -543,6 +551,17 @@ pub struct TaskAnswer {
     pub source: String,
 }
 
+/// `workbench.step`: one workbench step ran in the brain (Python, a file, a
+/// folder, a web fetch). Nothing was posted to the screen. Untrusted text.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct WorkbenchStep {
+    pub verb: String,
+    #[serde(default)]
+    pub target: Option<String>,
+    pub ok: bool,
+    pub summary: String,
+}
+
 /// `ocr.request`: read the text in this JPEG with the OS's own OCR.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct OcrRequest {
@@ -644,6 +663,7 @@ pub enum BrainEvent {
     TaskWaiting(TaskWaiting),
     TaskAnswer(TaskAnswer),
     OcrRequest(OcrRequest),
+    WorkbenchStep(WorkbenchStep),
     /// The safety gate's verdict on one line (`computer.safety.finished`).
     SafetyFinished(brain::SafetyEvent),
     Other(String),
@@ -707,6 +727,10 @@ impl BrainEvent {
             }
             ev::TASK_ANSWER => data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::TaskAnswer),
             ev::OCR_REQUEST => data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::OcrRequest),
+            // Feedback only: one this crate cannot read is ignored, never fatal.
+            ev::WORKBENCH_STEP => {
+                data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::WorkbenchStep)
+            }
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })
@@ -727,6 +751,20 @@ pub fn encode(kind: &str, session: Option<&str>, ts: f64, id: u64, data: &impl S
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_workbench_step_parses_and_a_bad_one_is_ignored() {
+        let ok = r#"{"type":"workbench.step","id":"e","session":"s","ts":1,"data":{"verb":"run_python","target":null,"ok":true,"summary":"49.75"}}"#;
+        match BrainEvent::parse(ok).unwrap() {
+            BrainEvent::WorkbenchStep(w) => assert!(w.ok && w.verb == "run_python" && w.target.is_none()),
+            e => panic!("{e:?}"),
+        }
+        let bad = r#"{"type":"workbench.step","id":"e","session":"s","ts":1,"data":{"verb":1}}"#;
+        assert_eq!(
+            BrainEvent::parse(bad).unwrap(),
+            BrainEvent::Other("workbench.step".into())
+        );
+    }
+
     use super::*;
 
     #[test]

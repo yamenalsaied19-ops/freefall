@@ -58,6 +58,7 @@ SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 class Result:
     ok: bool
     text: str
+    shown: str = ""  # the drawer's line when `text` is meant for the planner only
 
 
 def workspace() -> Path:
@@ -395,3 +396,41 @@ def for_planner(cmd_raw: str, result: Result) -> str:
         marker = "\n[cut]"
         body = body[: max(0, room - len(marker))] + marker
     return head + body
+
+
+# ------------------------------------------------------- the app's drawer
+STEP_SUMMARY_CHARS = 160
+
+
+def _cut(text: str, n: int = STEP_SUMMARY_CHARS) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def step_event(verb: str, args: dict, result: Result) -> dict:
+    """What the app's drawer shows for one workbench step (`workbench.step`):
+    the verb, what it worked on (a path or URL; none for run_python), ok, and
+    one short line of the result. Never the code, never a whole file."""
+    target = args.get("url") if verb == "fetch" else args.get("path")
+    text = result.text or ""
+    if result.shown:
+        summary = result.shown
+    elif verb == "run_python":
+        out = text.split("stdout:\n", 1)[1].split("\nstderr:\n", 1)[0] if "stdout:\n" in text else ""
+        err = text.split("stderr:\n", 1)[1] if "stderr:\n" in text else ""
+        last = [ln for ln in (out if result.ok or not err else err).splitlines() if ln.strip() and ln != "[output cut]"]
+        summary = last[-1] if last else text.splitlines()[0] if text else ""
+        if not result.ok and last and not text.startswith("exit code"):
+            summary = text.splitlines()[0]
+    elif verb == "read_file" and result.ok:
+        summary = f"{len(text)} characters"
+    elif verb == "list_dir" and result.ok:
+        summary = f"{max(0, len(text.splitlines()))} entries"
+    else:
+        summary = text.splitlines()[0] if text else ""
+    return {
+        "verb": verb,
+        "target": _cut(str(target), 200) if target else None,
+        "ok": bool(result.ok),
+        "summary": _cut(summary),
+    }

@@ -184,7 +184,9 @@ class WireGate(SafetyGate):
         if cmd.verb in WORKBENCH_ASKS:
             # The workbench's one question per task (Brain._ask_workbench):
             # the honest text as it is, no command id (nothing goes to the
-            # client), category risk so no trust setting pre-approves it.
+            # client). Category "workbench": the app shows it in its drawer
+            # as a full dialog; no trust setting pre-approves it (a client
+            # that does not know the category treats it as risk and asks).
             # No answer in 60 s is a no.
             approved = await s.request(
                 key,
@@ -194,7 +196,7 @@ class WireGate(SafetyGate):
                 cmd_id=None,
                 summary=verdict.reason,
                 countdown_s=60,
-                category="risk",
+                category="workbench",
             )
             await s.label("Working")
             return approved is True
@@ -485,6 +487,13 @@ class SessionBrain(Brain):
         s = self.executor.s
         if "progress" in s.capabilities:
             await s.emit("task.progress", turn=turn, max_turns=max(max_turns, turn))
+
+    async def _workbench_step(self, step):
+        # Only to clients that draw it (capability `workbench`): an older
+        # client stops on an event it does not know.
+        s = self.executor.s
+        if "workbench" in s.capabilities:
+            await s.emit("workbench.step", **step)
 
     def _answer_items(self):
         # The newest table the app sent (In one app), else this turn's.

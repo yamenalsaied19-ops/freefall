@@ -17,6 +17,8 @@ use crate::msg::ToUi;
 
 /// Typed text longer than this is cut, with an ellipsis.
 pub const TEXT_CHARS: usize = 60;
+/// A done or note card shows its words up to this long (the answer itself).
+pub const SAID_CHARS: usize = 400;
 
 /// One step, ready to draw. `verb` is a key the page translates.
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
@@ -86,8 +88,12 @@ pub fn is_secret_name(name: &str) -> bool {
 }
 
 fn shorten(text: &str) -> String {
-    let mut out: String = text.chars().take(TEXT_CHARS).collect();
-    if text.chars().count() > TEXT_CHARS {
+    shorten_to(text, TEXT_CHARS)
+}
+
+fn shorten_to(text: &str, n: usize) -> String {
+    let mut out: String = text.chars().take(n).collect();
+    if text.chars().count() > n {
         out.push('…');
     }
     out
@@ -182,9 +188,24 @@ pub fn card(step: &Step, secret_focus: bool) -> Card {
             c.verb = "open";
             c.open = Some(target);
         }
-        Ok(Line::NoInput { .. }) => {
-            c.verb = "note";
+        Ok(Line::NoInput { verb }) => {
+            // The card says what kind of line it was, with its words: a done
+            // shows the summary (the answer), not an empty "Note".
+            c.verb = match verb.as_str() {
+                "done" => "done",
+                "say" => "say",
+                "task" => "task",
+                "inspect" => "inspect",
+                "point" => "point",
+                _ => "note",
+            };
             c.quiet = true;
+            if matches!(c.verb, "done" | "note") {
+                // (a say is already its own chat bubble: its card stays short)
+                c.text = lines::said_text(&step.line)
+                    .filter(|t| !t.trim().is_empty())
+                    .map(|t| shorten_to(&t, SAID_CHARS));
+            }
         }
         Err(_) => {}
     }
@@ -302,6 +323,17 @@ impl Timeline {
                 }]
             }
             Activity::Checklist { items } => vec![ToUi::Checklist { items: items.clone() }],
+            Activity::Workbench {
+                verb,
+                target,
+                ok,
+                summary,
+            } => vec![ToUi::WorkStep {
+                verb: verb.clone(),
+                target: target.clone(),
+                ok: *ok,
+                summary: summary.clone(),
+            }],
             Activity::Verified { status, p } => vec![ToUi::Verified {
                 status: status.clone(),
                 p: *p,
@@ -350,6 +382,42 @@ mod tests {
                 name: Some(name.into()),
             }),
         }
+    }
+
+    #[test]
+    fn a_done_card_shows_its_words_not_an_empty_note() {
+        let c = card(&step("c1", r#"done "Saved result.txt (49.75)""#, None), false);
+        assert_eq!((c.verb, c.text.as_deref()), ("done", Some("Saved result.txt (49.75)")));
+        let n = card(&step("c2", r#"note "total 49.75""#, None), false);
+        assert_eq!((n.verb, n.text.as_deref()), ("note", Some("total 49.75")));
+        let s = card(&step("c3", r#"say "hi""#, None), false);
+        assert_eq!((s.verb, s.text), ("say", None), "a say is its own chat bubble");
+        let arabic = "تم حساب المجموع (49.75) وحفظ النتيجة في ملف result.txt";
+        let a = card(&step("c4", &format!("done \"{arabic}\""), None), false);
+        assert_eq!(a.text.as_deref(), Some(arabic));
+        let long = "x".repeat(SAID_CHARS + 50);
+        let l = card(&step("c5", &format!("done \"{long}\""), None), false);
+        assert_eq!(l.text.unwrap().chars().count(), SAID_CHARS + 1, "cut, with an ellipsis");
+    }
+
+    #[test]
+    fn a_workbench_step_becomes_a_work_card() {
+        let mut t = Timeline::new(10);
+        let out = t.on(&Activity::Workbench {
+            verb: "write_file".into(),
+            target: Some("result.txt".into()),
+            ok: true,
+            summary: "wrote result.txt (5 bytes)".into(),
+        });
+        assert_eq!(
+            out,
+            [ToUi::WorkStep {
+                verb: "write_file".into(),
+                target: Some("result.txt".into()),
+                ok: true,
+                summary: "wrote result.txt (5 bytes)".into(),
+            }]
+        );
     }
 
     #[test]

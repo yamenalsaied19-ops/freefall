@@ -1710,6 +1710,9 @@ class Brain:
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
 
+    async def _workbench_step(self, step: dict) -> None:
+        """A workbench step finished (the session shows it in the app)."""
+
     async def _ask_workbench(self, cmd: Command) -> bool:
         """Ask the user once per task before the first run_python or
         write_file, through the gate's confirmation (the app's prompt, or the
@@ -1756,6 +1759,7 @@ class Brain:
                     False,
                     "the user did not allow running code or writing files for this task. Do not ask again with "
                     "run_python or write_file; do the task another way, or tell the user with say.",
+                    shown="not allowed (Deny, or no answer in time)",
                 )
         if result is None:
             timing.extra["verdict"] = "allow"
@@ -1796,6 +1800,12 @@ class Brain:
             )
         self.print(f"  WORKBENCH {what}: {'ok' if result.ok else 'failed'}")
         engine_log.write("workbench", cmd.verb, ok="yes" if result.ok else "no")
+        try:
+            await self._workbench_step(workbench.step_event(cmd.verb, cmd.args, result))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # the drawer's feedback never fails the step
+            pass
         self._log("workbench", verb=cmd.verb, ok=result.ok)
         self._finish_timing(timing)
 

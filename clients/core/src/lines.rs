@@ -341,6 +341,22 @@ pub fn parse(line: &str) -> Result<Line, String> {
     })
 }
 
+/// The words of a `say`, `done` or `note` line (`done "Saved result.txt"` ->
+/// `Saved result.txt`), for the timeline. None for any other line, or a
+/// string that never closes. Untrusted model text: shown as text only.
+pub fn said_text(line: &str) -> Option<String> {
+    if !matches!(parse(line), Ok(Line::NoInput { ref verb }) if matches!(verb.as_str(), "say" | "done" | "note")) {
+        return None;
+    }
+    let line = line.trim();
+    let end = line
+        .find(|c: char| !(c.is_ascii_alphabetic() || c == '_'))
+        .unwrap_or(line.len());
+    let rest = line[end..].trim();
+    let rest = rest.strip_prefix(':').unwrap_or(rest).trim();
+    unquote(rest).ok()
+}
+
 /// `press #N`, `click #N`, `type #N "text"`, `focus #N`.
 fn element(verb: &str, right: bool, rest: &str) -> Result<Line, String> {
     let (n, tail) = element_id(rest)?;
@@ -406,6 +422,14 @@ mod tests {
             Line::NoInput { verb: "say".into() }
         );
         assert_eq!(parse("drag 1 2 3 4").unwrap().point(), Some((1, 2)));
+        assert_eq!(
+            said_text(r#"done "Saved \"result.txt\" (49.75)""#).as_deref(),
+            Some(r#"Saved "result.txt" (49.75)"#)
+        );
+        assert_eq!(said_text(r#"note "x""#).as_deref(), Some("x"));
+        assert_eq!(said_text("finish \"ok\"").as_deref(), Some("ok"));
+        assert_eq!(said_text(r#"click 1 2"#), None);
+        assert_eq!(said_text(r#"done "never closed"#), None);
         assert_eq!(parse("hold Control").unwrap(), Line::Hold { key: "control".into() });
         assert_eq!(
             parse("hold mouse").unwrap(),

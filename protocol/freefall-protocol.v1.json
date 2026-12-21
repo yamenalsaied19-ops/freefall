@@ -78,7 +78,8 @@
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query",
           "task.progress", "task.checklist", "task.verified", "model.active",
-          "model.slow", "task.waiting", "task.answer", "ocr.request", "task.wait", "ocr.result", "live.usage", "input.steer"
+          "model.slow", "task.waiting", "task.answer", "ocr.request", "task.wait", "ocr.result", "live.usage", "input.steer",
+          "workbench.step"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -125,6 +126,7 @@
         {"if": {"properties": {"type": {"const": "model.slow"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelSlow"}}}},
         {"if": {"properties": {"type": {"const": "task.waiting"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskWaiting"}}}},
         {"if": {"properties": {"type": {"const": "task.answer"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskAnswer"}}}},
+        {"if": {"properties": {"type": {"const": "workbench.step"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WorkbenchStep"}}}},
         {"if": {"properties": {"type": {"const": "ocr.request"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/OcrRequest"}}}},
         {"if": {"properties": {"type": {"const": "input.steer"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputSteer"}}}},
         {"if": {"properties": {"type": {"const": "task.wait"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskWait"}}}},
@@ -486,7 +488,7 @@
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
         "countdown_s": {"type": "number"},
-        "category": {"enum": ["unknown_focus", "send", "risk"], "description": "Why the brain asks. unknown_focus: the risk check scored the line low, but no fresh report says which element has focus, so a key could land anywhere. send: Return or a send shortcut where the focused field may send. risk: everything else (a risky score or target, deleting, closing, system changes, no usable score). A client may let the user pre-approve unknown_focus, and send to a site the user chose; it never pre-approves risk. Absent: treat as risk."}
+        "category": {"enum": ["unknown_focus", "send", "risk", "workbench"], "description": "Why the brain asks. workbench: the once-per-task question before the planner runs Python or writes files (no cmd_id; the summary is the whole question, in English and, in an Arabic session, Arabic too); a client shows it in full and never pre-approves it. unknown_focus: the risk check scored the line low, but no fresh report says which element has focus, so a key could land anywhere. send: Return or a send shortcut where the focused field may send. risk: everything else (a risky score or target, deleting, closing, system changes, no usable score). A client may let the user pre-approve unknown_focus, and send to a site the user chose; it never pre-approves risk. Absent: treat as risk."}
       },
       "examples": [
         {"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60},
@@ -591,6 +593,18 @@
         "active": {"type": "boolean"}
       },
       "examples": [{"app": "Gemini", "max_wait_s": 90, "keeps_left": 2, "active": true}]
+    },
+    "WorkbenchStep": {
+      "x-events": ["workbench.step"], "x-direction": "brain-to-client",
+      "description": "One workbench step ran in the brain (Python, a file read or write, a folder list, a web fetch): nothing was posted to the screen. Sent only to clients that list the `workbench` capability. target: the path or URL (none for run_python). summary: one short line of the result, never the code or a whole file. Untrusted text: show it as text, never as markup.",
+      "type": "object", "required": ["verb", "ok", "summary"], "additionalProperties": false,
+      "properties": {
+        "verb": {"enum": ["run_python", "read_file", "write_file", "list_dir", "fetch"]},
+        "target": {"type": ["string", "null"], "maxLength": 200},
+        "ok": {"type": "boolean"},
+        "summary": {"type": "string", "maxLength": 160}
+      },
+      "examples": [{"verb": "write_file", "target": "result.txt", "ok": true, "summary": "wrote result.txt (5 bytes)"}]
     },
     "TaskAnswer": {
       "x-events": ["task.answer"], "x-direction": "brain-to-client",

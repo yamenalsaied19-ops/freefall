@@ -185,6 +185,11 @@
   .badge.bad { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 50%, transparent); }
   .badge.ask { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
   .card.quiet { padding: 2px 10px; border-style: dashed; font-size: 12px; color: var(--muted); }
+  .card .detail.said { font-family: inherit; font-size: 13px; color: var(--text); }
+  .card.done { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+  .card.work .detail { color: var(--text); }
+  .dialog.workbench { max-width: 460px; border: 2px solid var(--warn); }
+  .dialog.workbench .what { font-family: inherit; font-size: 14px; line-height: 1.5; }
   .card.quiet .what { font-weight: 400; }
   .card .err { color: var(--danger); font-size: 12px; unicode-bidi: plaintext; }
   .notice { align-self: center; font-size: 12px; font-weight: 600; color: var(--warn); }
@@ -619,6 +624,9 @@ const T = {
     drive_title: "Allow Drive mode?", drive_body: "This applies to this task only.",
     drive_yes: "Allow for this task", cancel: "Cancel",
     confirm_title: "Qudra wants to do this", confirm_body: "This step can send, delete, pay or change something. Check it before you allow it.",
+    wb_title: "Allow Python and files for this task?", wb_body: "Qudra asks once per task. Deny is the default: if you do nothing, the answer is no.",
+    v_done: "Done", v_say: "Said", v_task: "Task", v_inspect: "Looked closer", v_point: "Pointer",
+    w_run_python: "Ran Python", w_read_file: p => `Read ${p}`, w_write_file: p => `Wrote ${p}`, w_list_dir: p => `Listed ${p}`, w_fetch: u => `Fetched ${u}`,
     allow: "Allow", deny: "Deny",
     consent_title: "Share your screen with the model?", consent_yes: "Share", consent_no: "Don't share",
     seconds: s => `Denied automatically in ${s} s.`,
@@ -729,6 +737,9 @@ const T = {
     drive_title: "السماح بالتحكم الكامل؟", drive_body: "ينطبق هذا على هذه المهمة فقط.",
     drive_yes: "السماح لهذه المهمة", cancel: "إلغاء",
     confirm_title: "تريد قُدرة تنفيذ هذا", confirm_body: "قد ترسل هذه الخطوة أو تحذف أو تدفع أو تغيّر شيئاً. تحقّق منها قبل السماح.",
+    wb_title: "السماح بتشغيل بايثون والملفات لهذه المهمة؟", wb_body: "تسأل قُدرة مرة واحدة لكل مهمة. الرفض هو الافتراضي: إن لم تفعل شيئاً فالجواب لا.",
+    v_done: "تم", v_say: "قال", v_task: "مهمة", v_inspect: "نظرة أقرب", v_point: "مؤشر",
+    w_run_python: "شغّل بايثون", w_read_file: p => `قرأ ${p}`, w_write_file: p => `كتب ${p}`, w_list_dir: p => `عرض ${p}`, w_fetch: u => `جلب ${u}`,
     allow: "السماح", deny: "رفض",
     consent_title: "مشاركة شاشتك مع النموذج؟", consent_yes: "مشاركة", consent_no: "عدم المشاركة",
     seconds: s => `سيُرفض تلقائياً بعد ${s} ثانية.`,
@@ -887,7 +898,8 @@ function setBusy(b) {
 
 // ---- Timeline: one card per step, badges as verdicts and results arrive
 const ICONS = { click: "🖱", double_click: "🖱", right_click: "🖱", move: "➜", drag: "✥", scroll: "↕", type: "⌨",
-  press: "⌨", hold: "✋", release: "✋", wait: "⏱", open: "↗", focus: "◎", note: "•", other: "•" };
+  press: "⌨", hold: "✋", release: "✋", wait: "⏱", open: "↗", focus: "◎", note: "•", other: "•",
+  done: "✓", say: "💬", run_python: "🐍", read_file: "📄", write_file: "💾", list_dir: "📁", fetch: "🌐" };
 const ROLES = { ar: { button: "زر", edit: "حقل", "text field": "حقل نص", field: "حقل", link: "رابط", tab: "تبويب",
   checkbox: "مربع اختيار", "check box": "مربع اختيار", "menu item": "عنصر قائمة", menuitem: "عنصر قائمة",
   "list item": "عنصر قائمة", combobox: "قائمة منسدلة", "combo box": "قائمة منسدلة", document: "مستند" } };
@@ -902,7 +914,8 @@ function cardText(c) {
   else if (c.open) on = c.open;
   let detail = "";
   // A trailing line break is a Return: shown as ⏎, never as a stray blank line.
-  if (c.text != null) { const ret = /\n\s*$/.test(c.text) && !c.masked; const body = ret ? c.text.replace(/\s+$/, "") : c.text; detail = (c.masked ? body : `“${body}”`) + (ret ? " ⏎" : ""); }
+  if (c.text != null && (c.verb === "done" || c.verb === "note")) detail = c.text;
+  else if (c.text != null) { const ret = /\n\s*$/.test(c.text) && !c.masked; const body = ret ? c.text.replace(/\s+$/, "") : c.text; detail = (c.masked ? body : `“${body}”`) + (ret ? " ⏎" : ""); }
   else if (c.keys) detail = c.keys.split("+").map(k => k.length === 1 ? k.toUpperCase() : k[0].toUpperCase() + k.slice(1)).join("+");
   else if (c.dir) detail = t("d_" + c.dir);
   else if (c.ms != null) detail = t("ms")(c.ms);
@@ -911,7 +924,9 @@ function cardText(c) {
   return { what: t("v_" + c.verb) || t("v_other"), on, detail, coord };
 }
 function addCard(c) {
-  const box = el("div", "card" + (c.quiet ? " quiet" : ""));
+  // A done with words is the answer: a full card, not a quiet one.
+  const said = (c.verb === "done" || c.verb === "note") && c.text;
+  const box = el("div", "card" + (c.quiet && !said ? " quiet" : "") + (c.verb === "done" && said ? " done" : ""));
   box.dataset.cmd = c.cmd_id;
   const x = cardText(c);
   const main = el("div", "main");
@@ -923,12 +938,31 @@ function addCard(c) {
     const name = el("bdi", "on", `“${c.name}”`); name.dir = "auto"; head.append(" ", name);
   } else if (x.on) { const on = el("bdi", "on" + (x.coord ? " coord" : ""), x.on); on.dir = "auto"; head.append(" ", on); }
   main.appendChild(head);
-  if (x.detail) { const d = el("div", "detail", x.detail); d.dir = "auto"; main.appendChild(d); }
+  if (x.detail) { const d = el("div", "detail" + (said ? " said" : ""), x.detail); d.dir = "auto"; main.appendChild(d); }
   box.append(el("span", "ic", ICONS[c.verb] || "•"), main, el("span", "badges"));
   cards[c.cmd_id] = { box, card: c };
   push(box);
   $("pillLast").textContent = head.textContent + (x.detail ? " · " + x.detail : "");
   rawLine(c.cmd_id + "  " + c.raw);
+}
+// A workbench step ran in the brain (nothing was clicked): what it did, ok or
+// failed, and one short line of its result. All of it is text, never markup.
+function addWorkStep(m) {
+  const verb = ["run_python", "read_file", "write_file", "list_dir", "fetch"].includes(m.verb) ? m.verb : "";
+  if (!verb) return;
+  const label = t("w_" + verb);
+  const what = typeof label === "function" ? label(m.target || "") : label;
+  const box = el("div", "card work");
+  const main = el("div", "main");
+  const head = el("div"); const w = el("bdi", "what", what); w.dir = "auto"; head.appendChild(w);
+  main.appendChild(head);
+  if (m.summary) { const d = el("div", "detail", m.summary); d.dir = "auto"; main.appendChild(d); }
+  const badges = el("span", "badges");
+  badges.appendChild(el("span", "badge r " + (m.ok ? "ok" : "bad"), t(m.ok ? "r_ok" : "r_bad")));
+  box.append(el("span", "ic", ICONS[verb]), main, badges);
+  push(box);
+  $("pillLast").textContent = what + (m.summary ? " · " + m.summary : "");
+  rawLine("workbench  " + verb + (m.target ? " " + m.target : "") + "  " + (m.ok ? "ok" : "failed"));
 }
 function badge(id, cls, text) {
   const c = cards[id]; if (!c) return;
@@ -1063,10 +1097,13 @@ let ask = null, askTimer = null;
 function openAsk(m) {
   closeAsk();
   ask = { id: m.id, kind: m.kind, left: m.seconds };
-  const confirm = m.kind === "confirm";
-  $("askDlg").classList.toggle("danger", confirm);
-  $("askTitle").textContent = t(confirm ? "confirm_title" : "consent_title");
-  $("askBody").textContent = confirm ? t("confirm_body") : "";
+  // The workbench's question is a confirmation too: Allow or Deny, no by default.
+  const wb = m.kind === "workbench";
+  const confirm = m.kind === "confirm" || wb;
+  $("askDlg").classList.toggle("danger", confirm && !wb);
+  $("askDlg").classList.toggle("workbench", wb);
+  $("askTitle").textContent = t(wb ? "wb_title" : confirm ? "confirm_title" : "consent_title");
+  $("askBody").textContent = wb ? t("wb_body") : confirm ? t("confirm_body") : "";
   $("askWhat").textContent = m.text;
   const why = !confirm ? "" : /the focused element is unknown/.test(m.text) ? t("why_unknown") : /where Return may send/.test(m.text) ? t("why_return") : "";
   $("askWhy").textContent = why;
@@ -1074,7 +1111,7 @@ function openAsk(m) {
   $("askYes").textContent = t(confirm ? "allow" : "consent_yes");
   $("askNo").textContent = t(confirm ? "deny" : "consent_no");
   $("askTask").textContent = t("allow_task");
-  $("askTask").style.display = confirm && m.task ? "" : "none";
+  $("askTask").style.display = confirm && !wb && m.task ? "" : "none";
   const tick = () => { $("askCount").textContent = t("seconds")(Math.max(0, ask ? ask.left : 0)); };
   tick();
   askTimer = setInterval(() => { if (!ask) return; ask.left--; tick(); if (ask.left <= 0) answer("n"); }, 1000);
@@ -1250,6 +1287,7 @@ window.ff = function (m) {
     case "line": if (m.kind === "raw") rawLine(m.text); else add(m.kind, m.text); break;
     case "progress": $("progress").textContent = $("pillStep").textContent = t("step")(m.step, m.max); break;
     case "step": addCard(m.card); break;
+    case "work_step": addWorkStep(m); break;
     case "step_safety":
       if (m.outcome) badge(m.cmd_id, "s " + (m.outcome === "allow" ? "ok" : m.outcome === "block" ? "bad" : "ask"), t("s_" + m.outcome) || m.outcome);
       break;

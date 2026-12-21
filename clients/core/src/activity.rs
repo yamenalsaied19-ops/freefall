@@ -92,6 +92,14 @@ pub enum Activity {
     },
     /// Another app's reply, read from the screen (uia, ocr or vision).
     Answer { text: String, source: String },
+    /// A workbench step ran in the brain (Python, a file, a fetch): nothing
+    /// was posted to the screen. `summary` is one short line; untrusted text.
+    Workbench {
+        verb: String,
+        target: Option<String>,
+        ok: bool,
+        summary: String,
+    },
     /// No first token from the planner for `waited_s` seconds.
     ModelSlow { model: String, waited_s: f64 },
     /// Live started (on) or ended, with why: reason "daily_cap", or an error.

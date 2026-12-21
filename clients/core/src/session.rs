@@ -444,7 +444,11 @@ impl<T: Transport> Client<T> {
             CaptureScope::Private { name, .. } => Some(name.clone()),
             CaptureScope::FullScreen { .. } => None,
         };
-        let mut capabilities = vec![CAPABILITIES[0].to_string(), PROGRESS_CAPABILITY.to_string()];
+        let mut capabilities = vec![
+            CAPABILITIES[0].to_string(),
+            PROGRESS_CAPABILITY.to_string(),
+            WORKBENCH_CAPABILITY.to_string(), // workbench.step and the workbench question
+        ];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
@@ -839,6 +843,12 @@ impl<T: Transport> Client<T> {
             BrainEvent::TaskAnswer(a) => self.report(Activity::Answer {
                 text: a.text.clone(),
                 source: a.source.clone(),
+            }),
+            BrainEvent::WorkbenchStep(w) => self.report(Activity::Workbench {
+                verb: w.verb.clone(),
+                target: w.target.clone(),
+                ok: w.ok,
+                summary: w.summary.clone(),
             }),
             BrainEvent::ModelSlow(m) => self.report(Activity::ModelSlow {
                 model: m.model.clone(),

@@ -10,12 +10,18 @@ is estimated from OpenRouter's public price list for the same model
 (``https://openrouter.ai/api/v1/models``, cached a day in the data folder) and
 marked ``estimated``. A model with no price anywhere leaves ``cost_usd`` null:
 the app shows tokens only, never a guess.
+
+The free pool (``pool:...``, providers/pool.py) has only free-tier members:
+it costs $0, exactly. A negative price in the list (OpenRouter writes -1 for
+routers whose price varies, such as ``openrouter/auto``) is never used: it
+once matched ``pool:auto`` and showed a task costing -$7,788.
 """
 
 from __future__ import annotations
 
 import contextvars
 import json
+import math
 import os
 import time
 import urllib.request
@@ -62,6 +68,15 @@ class Meter:
         """The ``usage`` object of task.updated, or None when no model ran."""
         if not self.calls:
             return None
+        if self.model.startswith("pool:"):
+            return {
+                "model": self.model,
+                "calls": self.calls,
+                "input_tokens": self.input_tokens,
+                "output_tokens": self.output_tokens,
+                "cost_usd": 0.0,
+                "estimated": False,
+            }
         cost: float | None = self.reported_usd
         estimated = False
         if self.unpriced_in or self.unpriced_out:
@@ -105,11 +120,15 @@ def lookup(prices: dict[str, tuple[float, float]], model: str) -> tuple[float, f
     if not model:
         return None
     spec = model.split(":", 1)[1] if ":" in model else model
-    if spec in prices:
+
+    def usable(per) -> bool:
+        return all(isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 for v in per)
+
+    if spec in prices and usable(prices[spec]):
         return prices[spec]
     want = _norm(spec)
     for name, per in prices.items():
-        if _norm(name) == want:
+        if _norm(name) == want and usable(per):
             return per
     return None
 
@@ -120,9 +139,11 @@ def parse_catalog(data: dict) -> dict[str, tuple[float, float]]:
     for m in data.get("data") or []:
         try:
             p = m["pricing"]
-            out[m["id"]] = (float(p["prompt"]), float(p["completion"]))
+            per = (float(p["prompt"]), float(p["completion"]))
         except (KeyError, TypeError, ValueError):
             continue
+        if all(math.isfinite(v) and v >= 0 for v in per):  # -1: "varies" (a router), never a price
+            out[m["id"]] = per
     return out
 
 

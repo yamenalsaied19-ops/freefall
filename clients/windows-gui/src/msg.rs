@@ -296,6 +296,14 @@ pub enum ToUi {
         text: String,
         source: String,
     },
+    /// A workbench step ran in the brain (Python, a file, a folder, a fetch):
+    /// drawn as a card with ok or failed and one short line. Untrusted text.
+    WorkStep {
+        verb: String,
+        target: Option<String>,
+        ok: bool,
+        summary: String,
+    },
     /// A model problem in one sentence, and the one action: switch to
     /// `switch_to` ("provider:model", `switch_label`) for this task, or
     /// open Settings › Models when there is none.
