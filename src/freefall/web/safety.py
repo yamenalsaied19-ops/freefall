@@ -114,7 +114,8 @@ def decide_click(f: Facts, name: str) -> Decision:
         return Decision("ask", "it submits a form")
     if RISK_WORDS.search(f"{name} {f.text}"):
         return Decision("ask", "it may send, pay, delete or confirm something")
-    if f.tag != "a" and RISK_WORDS.search(f.around) and f.in_form:
+    button = f.tag == "button" or f.role == "button" or (f.tag == "input" and f.type in ("button", "submit", "image"))
+    if button and f.in_form and RISK_WORDS.search(f.around):
         return Decision("ask", "it is a button in a form that sends something")
     return Decision("run")
 
@@ -153,18 +154,22 @@ def _clip(s: str, n: int) -> str:
 def _fields(f: Facts, typed: tuple[str, str] | None = None) -> list[str]:
     out = []
     for fd in f.fields[:10]:
-        label = _clip(fd.get("label") or fd.get("name") or fd.get("type") or "field", 40)
-        if typed and label == _clip(typed[0], 40):
+        label = _clip((fd.get("label") or fd.get("name") or fd.get("type") or "field").rstrip(" :："), 40)
+        if typed and label == _clip(typed[0].rstrip(" :："), 40):
             continue  # the field Qudra types into: shown below with its new text
         kind = (fd.get("type") or "").lower()
         value = fd.get("value") or ""
+        if kind in ("checkbox", "radio"):
+            if value:
+                out.append(f"  {label}: ticked")
+            continue  # an unticked option says nothing
         if kind == "password" or fd.get("secret"):
             shown = "••••" if value else "(empty)"
         else:
             shown = f'"{_clip(sensitive.hide_cards(value), 60)}"' if value else "(empty)"
         out.append(f"  {label}: {shown}")
     if typed:
-        out.append(f'  {_clip(typed[0], 40)}: "{_clip(typed[1], 60)}" (Qudra is typing this)')
+        out.append(f'  {_clip(typed[0].rstrip(" :："), 40)}: "{_clip(typed[1], 60)}" (Qudra is typing this)')
     return out
 
 

@@ -385,6 +385,27 @@ def facts(**kw):
     return safety.Facts(**base)
 
 
+def test_choosing_options_in_a_form_whose_button_sends_runs():
+    # httpbin's pizza form (live run): "Small" asked, because the form's own
+    # button says "Submit order". Only buttons are judged by the form's words.
+    around = "Submit order"
+    for f in [facts(tag="input", type="radio", in_form=True, around=around),
+              facts(tag="input", type="checkbox", in_form=True, around=around),
+              facts(tag="select", in_form=True, around=around)]:  # fmt: skip
+        assert safety.decide_click(f, "Small").action == "run"
+    assert safety.decide_click(facts(type="button", in_form=True, around=around), "Add topping").action == "ask"
+
+
+def test_the_question_lists_ticked_options_only_and_tidy_labels():
+    f = facts(
+        submits=True, in_form=True,
+        fields=[{"label": "Customer name:", "value": "Test"}, {"label": "Small", "type": "radio", "value": "checked"},
+                {"label": "Large", "type": "radio", "value": ""}, {"label": "Bacon", "type": "checkbox", "value": ""}],
+    )  # fmt: skip
+    q = safety.ask_text("web_click", "Submit order", f, "https://httpbin.org/forms/post")
+    assert 'Customer name: "Test"' in q and "Small: ticked" in q and "Large" not in q and "Bacon" not in q
+
+
 def test_plain_clicks_run():
     assert (
         safety.decide_click(facts(tag="a", href="https://x.example/next", text="Next page"), "Next page").action
@@ -749,3 +770,14 @@ def test_real_edge_stop_ends_a_slow_load(tmp_path, shop):
     finally:
         srv.shutdown()
     assert not r.ok and "stopped" in r.text and took < 3, took
+
+
+# ------------------------------------------------------------- G2.3: prompt
+def test_only_the_windows_prompt_offers_qudras_browser():
+    from freefall.brain.prompt import WEB_PROMPT, system_prompt
+
+    assert WEB_PROMPT in system_prompt(platform="windows")
+    assert "web_open" not in system_prompt(platform="macos") and "web_open" not in system_prompt(platform="linux")
+    for line in ['web_open "https://duckduckgo.com/?q=cheap+flights"', 'web_type #3 "shoes" enter']:
+        assert line in WEB_PROMPT and not isinstance(parse_line(line), Rejected)
+    assert "never types passwords, codes or card numbers" in WEB_PROMPT
