@@ -22,6 +22,7 @@ from ..commands import (
     MUTATING,
     WORKBENCH_ASKS,
     IN_BRAIN_VERBS,
+    WEB_ELEMENT_VERBS,
     Command,
     describe_command,
     parse_line,
@@ -197,6 +198,24 @@ class WireGate(SafetyGate):
                 summary=verdict.reason,
                 countdown_s=60,
                 category="workbench",
+            )
+            await s.label("Working")
+            return approved is True
+        if cmd.verb in WEB_ELEMENT_VERBS:
+            # A web action in Qudra's own Edge window that submits, sends,
+            # pays or deletes (Brain._ask_web): the whole question (site,
+            # what, the form's fields with passwords and cards hidden), no
+            # command id. Category "web_submit": the app's drawer dialog,
+            # never pre-approved. No answer in 60 s is a no.
+            approved = await s.request(
+                key,
+                "confirm.request",
+                60,
+                confirm_id=key,
+                cmd_id=None,
+                summary=verdict.reason,
+                countdown_s=60,
+                category="web_submit",
             )
             await s.label("Working")
             return approved is True

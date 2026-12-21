@@ -72,7 +72,9 @@ mod page_tests {
     #[test]
     fn the_workbench_question_is_a_full_dialog_in_both_languages_with_deny_first() {
         let js = script();
-        assert!(js.contains(r#"const wb = m.kind === "workbench";"#));
+        assert!(js.contains(r#"const wb = m.kind === "workbench" || web;"#));
+        assert_eq!(js.matches("web_title:").count(), 2, "English and Arabic");
+        assert_eq!(js.matches("web_body:").count(), 2);
         assert_eq!(js.matches("wb_title:").count(), 2, "English and Arabic");
         assert_eq!(js.matches("wb_body:").count(), 2);
         assert!(
@@ -97,6 +99,11 @@ mod page_tests {
             "w_list_dir",
             "w_web_open",
             "w_web_read",
+            "w_web_click",
+            "w_web_type",
+            "w_web_select",
+            "w_web_back",
+            "w_web_scroll",
             "w_fetch",
             "v_done:",
         ] {

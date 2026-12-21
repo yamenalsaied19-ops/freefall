@@ -17,6 +17,9 @@ One command per line; a line is executed as soon as its newline arrives.
     read_file "path" | list_dir ["path"] | fetch "https://..."
     web_open "https://..." | web_read   (Qudra's own Edge window, see web/:
                                          the page as a numbered element list)
+    web_click #N | web_type #N "text" [enter] | web_select #N "option"
+    web_back | web_scroll [up|down]     (act on element N of the last reading;
+                                         web/safety.py decides run, ask or refuse)
     copy X Y W H        (copy that part of the screenshot to the clipboard as
                          an image; the brain crops the frame, the client only
                          puts the picture on the clipboard)
@@ -87,7 +90,11 @@ MAX_URL_CHARS = 2_000
 VERBS |= WORKBENCH_VERBS
 # Qudra's own browser (web/): run in the brain over DevTools, never sent to the
 # client, never a screen action. Not in MUTATING, POINTER or GUIDE_VERBS.
-WEB_VERBS = {"web_open", "web_read"}
+WEB_VERBS = {"web_open", "web_read", "web_click", "web_type", "web_select", "web_back", "web_scroll"}
+# The web verbs that act on a page element: checked in code before they run
+# (web/safety.py); some ask the user first (a form submission, Enter, a click
+# that sends, pays or deletes), with the confirm category "web_submit".
+WEB_ELEMENT_VERBS = {"web_click", "web_type", "web_select"}
 VERBS |= WEB_VERBS
 # Lines the brain runs itself, in Python (no command id, no screen).
 IN_BRAIN_VERBS = WORKBENCH_VERBS | WEB_VERBS
@@ -427,19 +434,57 @@ def _workbench_line(verb: str, verb_word: str, rest: str, raw: str, index: int) 
     return Command(verb, args, raw, index)
 
 
+_WEB_ELEMENT = re.compile(r"#(\d{1,4})(?:\s+(.*))?$", re.S)
+
+
+def _web_element_line(verb: str, rest: str, raw: str, index: int) -> Parsed:
+    m = _WEB_ELEMENT.match(rest)
+    usage = {
+        "web_click": "web_click #N",
+        "web_type": 'web_type #N "text" (add enter to press Enter after it)',
+        "web_select": 'web_select #N "option"',
+    }[verb]
+    if not m or int(m.group(1)) < 1:
+        return Rejected(raw, f"{verb} needs an element number from the last web reading: {usage}", index)
+    n, tail = int(m.group(1)), (m.group(2) or "").strip()
+    if verb == "web_click":
+        if tail:
+            return Rejected(raw, f"web_click takes only the element: {usage}", index)
+        return Command(verb, {"n": n}, raw, index)
+    enter = False
+    if verb == "web_type" and re.search(r"\s+enter$", tail, re.I) and not _unterminated_quote(tail[:-5].strip()):
+        enter, tail = True, re.sub(r"\s+enter$", "", tail, flags=re.I).strip()
+    if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]) or _unterminated_quote(tail):
+        return Rejected(raw, f"{verb} needs quoted text: {usage}", index)
+    text = _unquote(tail)
+    if len(text) > MAX_TYPE_CHARS or (verb == "web_select" and not text.strip()):
+        return Rejected(raw, f"{verb} needs 0-{MAX_TYPE_CHARS} characters of text", index)
+    if verb == "web_select":
+        return Command(verb, {"n": n, "option": text}, raw, index)
+    return Command(verb, {"n": n, "text": text, "enter": enter}, raw, index)
+
+
 def _web_line(verb: str, verb_word: str, rest: str, raw: str, index: int) -> Parsed | None:
-    """`web_open "https://..."`, `web_read`."""
+    """`web_open "https://..."`, `web_read`, `web_click #N`, `web_type #N "text" [enter]`,
+    `web_select #N "option"`, `web_back`, `web_scroll [up|down]`."""
     if rest.startswith(":"):
         rest = rest[1:].strip()
     quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]
-    if verb_word[0].isupper() and rest and not quoted:
+    if verb_word[0].isupper() and rest and not quoted and not rest.startswith("#"):
         return None  # prose
+    if verb in WEB_ELEMENT_VERBS:
+        return _web_element_line(verb, rest, raw, index)
     if _unterminated_quote(rest):
         return Rejected(raw, "unterminated quoted string", index)
-    if verb == "web_read":
+    if verb in ("web_read", "web_back"):
         if rest:
-            return Rejected(raw, "web_read takes no arguments", index)
+            return Rejected(raw, f"{verb} takes no arguments", index)
         return Command(verb, {}, raw, index)
+    if verb == "web_scroll":
+        d = rest.lower() or "down"
+        if d not in ("up", "down"):
+            return Rejected(raw, "web_scroll takes up or down", index)
+        return Command(verb, {"direction": d}, raw, index)
     if not quoted:
         return Rejected(raw, 'web_open needs a quoted address: web_open "https://example.com"', index)
     url = _unquote(rest).strip()

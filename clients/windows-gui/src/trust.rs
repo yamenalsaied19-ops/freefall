@@ -31,7 +31,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use freefall_client_core::confirm;
-use freefall_client_core::protocol::{ConfirmRequest, WORKBENCH_CATEGORY};
+use freefall_client_core::protocol::{ConfirmRequest, WEB_SUBMIT_CATEGORY, WORKBENCH_CATEGORY};
 use freefall_client_core::session::Confirmer;
 use serde::{Deserialize, Serialize};
 
@@ -268,12 +268,17 @@ pub fn confirmer(b: Arc<Bridge>, t: Trust, here: WhereFn) -> Confirmer {
             });
             return true;
         }
-        if category == Some(WORKBENCH_CATEGORY) {
-            // The workbench's once-per-task question: the drawer's full dialog
-            // (kind "workbench"), never the island's compact card, never
-            // pre-approved, never "for this task". Only Allow is a yes; Deny,
-            // closing it and the countdown running out are a no.
-            let answer = b.ask_offering_task("workbench", &r.summary, confirm::wait_for(r), false);
+        if let Some(kind) = match category {
+            Some(WORKBENCH_CATEGORY) => Some("workbench"),
+            Some(WEB_SUBMIT_CATEGORY) => Some("web"),
+            _ => None,
+        } {
+            // The workbench's once-per-task question, and a web submission in
+            // Qudra's own Edge window: the drawer's full dialog, never the
+            // island's compact card, never pre-approved, never "for this
+            // task". Only Allow is a yes; Deny, closing it and the countdown
+            // running out are a no.
+            let answer = b.ask_offering_task(kind, &r.summary, confirm::wait_for(r), false);
             return answer.as_deref().is_some_and(|a| a == "y");
         }
         let key = task_key(category, &w);
@@ -557,6 +562,39 @@ mod tests {
                 [("workbench".to_string(), false)],
                 "the drawer's dialog, no 'for this task'"
             );
+        }
+    }
+
+    #[test]
+    fn a_web_submission_goes_to_the_drawer_dialog_every_time_and_is_never_pre_approved() {
+        let everything = Trust {
+            level: Level::Smart,
+            drive: true,
+            apps: vec!["msedge".into()],
+            sites: vec!["shop.example".into()],
+        };
+        assert_eq!(
+            decide(
+                &everything,
+                &HashSet::new(),
+                Some("web_submit"),
+                &at("msedge", Some("shop.example"))
+            ),
+            None
+        );
+        let (b, sent) = bridge("y");
+        let mut c = confirmer(b, everything.clone(), Arc::new(|| at("msedge", Some("shop.example"))));
+        assert!(c(&req(Some("web_submit"))));
+        assert!(c(&req(Some("web_submit"))));
+        assert_eq!(
+            kinds(&sent),
+            [("web".to_string(), false), ("web".to_string(), false)],
+            "asked each time"
+        );
+        for answer in ["n", "task", ""] {
+            let (b, _) = bridge(answer);
+            let mut c = confirmer(b, everything.clone(), Arc::new(Where::default));
+            assert!(!c(&req(Some("web_submit"))), "answer {answer:?}");
         }
     }
 

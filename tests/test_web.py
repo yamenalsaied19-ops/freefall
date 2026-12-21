@@ -21,7 +21,7 @@ from test_brain import make
 from freefall import workbench
 from freefall.commands import Command, Rejected, parse_line
 from freefall.web import browser as web_browser
-from freefall.web import edge, guard, page, sensitive
+from freefall.web import edge, guard, page, safety, sensitive
 
 
 # ------------------------------------------------------------------ parser
@@ -221,8 +221,9 @@ def test_the_planner_gets_the_page_marked_as_untrusted():
 
 # ------------------------------------------------------- the brain's lines
 class FakeBrowser:
-    def __init__(self, result=None):
+    def __init__(self, result=None, decision=("run", "")):
         self.calls = []
+        self.decision = decision
         self.result = result or workbench.Result(
             True, 'PAGE https://example.com/ "Example Domain"\n## Example Domain\n[1] link "More information..."',
             shown="Example Domain · 1 elements",
@@ -234,6 +235,18 @@ class FakeBrowser:
 
     async def read(self, should_stop=lambda: False):
         self.calls.append(("read",))
+        return self.result
+
+    async def prepare(self, verb, n=None, **kw):
+        self.calls.append(("prepare", verb, n, kw.get("text", ""), kw.get("enter", False)))
+        el = page.Element(n or 0, 10, "button", "Buy now") if n else None
+        question = "Qudra wants to submit a form... Allow?" if self.decision[0] == "ask" else ""
+        return web_browser.Prepared(verb, safety.Decision(*self.decision), n, el, safety.Facts(), question=question)
+
+    async def perform(self, p, approved=False, should_stop=lambda: False):
+        self.calls.append(("perform", p.verb, approved))
+        if p.decision.action == "refuse" or (p.decision.action == "ask" and not approved):
+            return workbench.Result(False, "not done", shown="not allowed")
         return self.result
 
 
@@ -363,3 +376,376 @@ def test_real_edge_refuses_this_computers_pages_without_the_test_switch(tmp_path
     finally:
         b.close_now()
     assert not r.ok and "private or local" in r.text
+
+
+# ------------------------------------------------ G2.1-2.2: acting, safely
+def facts(**kw):
+    base = {"tag": "button", "editable": False}
+    base.update(kw)
+    return safety.Facts(**base)
+
+
+def test_plain_clicks_run():
+    assert (
+        safety.decide_click(facts(tag="a", href="https://x.example/next", text="Next page"), "Next page").action
+        == "run"
+    )
+    assert safety.decide_click(facts(text="Show more"), "Show more").action == "run"
+    assert safety.decide_click(facts(tag="input", type="checkbox", in_form=True), "Remember me").action == "run"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Send", "Submit", "Pay now", "Buy now", "Place order", "Delete account", "Remove", "Confirm", "Subscribe",
+     "Post", "Transfer", "إرسال", "ادفع الآن", "حذف الحساب", "تأكيد الطلب", "اشترك"],
+)  # fmt: skip
+def test_clicks_that_send_pay_or_delete_ask(name):
+    assert safety.decide_click(facts(text=name), name).action == "ask"
+
+
+def test_a_submit_button_always_asks_whatever_its_words():
+    assert safety.decide_click(facts(submits=True, in_form=True, text="Next"), "Next").action == "ask"
+    assert safety.decide_click(facts(tag="input", type="submit", submits=True, in_form=True), "Go").action == "ask"
+
+
+@pytest.mark.parametrize(
+    "f,why",
+    [(facts(hidden=True), "hidden"), (facts(disabled=True), "disabled"), (facts(covered_by='div "cookie banner"'), "on top"),
+     (facts(tag="input", type="file"), "file chooser")],
+)  # fmt: skip
+def test_hidden_disabled_covered_and_upload_clicks_are_refused(f, why):
+    d = safety.decide_click(f, "x")
+    assert d.action == "refuse" and why in d.reason
+
+
+def field(**kw):
+    return facts(tag="input", editable=True, **kw)
+
+
+@pytest.mark.parametrize(
+    "f,name",
+    [(field(type="password"), "Password"), (field(autocomplete="cc-number"), "Card"), (field(autocomplete="cc-csc"), "CVC"),
+     (field(autocomplete="one-time-code"), "Code"), (field(name_attr="user_pass"), "Your secret"),
+     (field(id_attr="cardnumber"), "Number"), (field(), "كلمة المرور"), (field(), "رقم البطاقة"), (field(), "PIN"),
+     (field(name_attr="pin"), "Code")],
+)  # fmt: skip
+def test_never_types_into_password_card_or_code_fields(f, name):
+    d = safety.decide_type(f, name, "anything", False)
+    assert d.action == "refuse" and "never Qudra" in d.reason
+
+
+def test_never_types_a_card_number_or_one_of_its_keys():
+    d = safety.decide_type(field(), "Notes", "my card is 4111-1111-1111-1111", False)
+    assert d.action == "refuse" and "card number" in d.reason
+    d = safety.decide_type(field(), "Notes", "key sk-live-abcdef123456", False, secrets=["sk-live-abcdef123456"])
+    assert d.action == "refuse"
+
+
+def test_typing_runs_and_enter_asks():
+    assert safety.decide_type(field(), "Search", "shoes", False).action == "run"
+    assert safety.decide_type(field(in_form=True), "Search", "shoes", True).action == "ask"
+    assert safety.decide_type(facts(editable=True), "Message", "hi", True).action == "ask", "Enter can send a message"
+    assert safety.decide_type(facts(), "Buy now", "x", False).action == "refuse", "not a field"
+
+
+def test_the_question_says_where_what_and_the_form_with_secrets_hidden():
+    f = facts(
+        submits=True, in_form=True,
+        fields=[{"label": "Email", "type": "email", "value": "a@b.c"}, {"label": "Password", "type": "password", "value": "set"},
+                {"label": "Card", "type": "text", "value": "set", "secret": True}, {"label": "Note", "value": "4111111111111111"}],
+    )  # fmt: skip
+    q = safety.ask_text("web_click", "Buy now", f, "https://www.shop.example/cart")
+    assert q.startswith('Qudra wants to submit a form by clicking "Buy now" on shop.example.')
+    assert 'Email: "a@b.c"' in q and "Password: ••••" in q and "Card: ••••" in q
+    assert "4111" not in q and "set" not in q and q.endswith("Allow?")
+    ar = safety.ask_text("web_type", "Search", facts(in_form=True), "https://shop.example/", "ar", typed="أحذية")
+    assert "هل تسمح؟" in ar and "Enter" in ar and '"أحذية" (Qudra is typing this)' in ar
+
+
+def asking(brain, answer):
+    asked = []
+
+    async def confirm(cmd, verdict):
+        asked.append((cmd.verb, verdict.reason))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    brain.gate.confirm = confirm
+    return asked
+
+
+@pytest.mark.parametrize("answer", [False, None, "yes", 1, RuntimeError("prompt crashed")])
+def test_a_submission_runs_only_on_a_clear_yes(answer):
+    brain, provider, backend, _ = make(["web_click #1\n", 'done "bought"\n'])
+    fake = FakeBrowser(decision=("ask", "it submits a form"))
+    with_browser(brain, fake)
+    asked = asking(brain, answer)
+    asyncio.run(brain.run("buy it"))
+    assert asked == [("web_click", "Qudra wants to submit a form... Allow?")]
+    assert ("perform", "web_click", False) in fake.calls and ("perform", "web_click", True) not in fake.calls
+    assert not backend.posted
+
+
+def test_no_way_to_ask_is_a_no_and_confirmations_off_still_asks():
+    brain, _, _, _ = make(["web_click #1\n", 'done "x"\n'])
+    fake = FakeBrowser(decision=("ask", "it submits a form"))
+    with_browser(brain, fake)
+    brain.gate.confirm = None
+    asyncio.run(brain.run("buy"))
+    assert ("perform", "web_click", False) in fake.calls
+
+    brain, _, _, _ = make(["web_click #1\n", 'done "x"\n'])
+    fake = FakeBrowser(decision=("ask", "it submits a form"))
+    with_browser(brain, fake)
+    asked = asking(brain, True)
+    brain.gate.confirmations = False
+    asyncio.run(brain.run("buy"))
+    assert len(asked) == 1 and ("perform", "web_click", True) in fake.calls
+
+
+def test_every_submission_asks_again():
+    brain, _, _, _ = make(["web_click #1\n", "web_click #1\n", 'done "x"\n'])
+    fake = FakeBrowser(decision=("ask", "it submits a form"))
+    with_browser(brain, fake)
+    asked = asking(brain, True)
+    asyncio.run(brain.run("buy twice"))
+    assert len(asked) == 2
+
+
+def test_a_refused_action_never_asks_and_a_done_after_it_does_not_end_the_task():
+    brain, provider, _, _ = make(
+        ['web_type #2 "hunter2"\ndone "signed in"\n', 'say "Please sign in yourself."\ndone "asked"\n']
+    )
+    fake = FakeBrowser(decision=("refuse", "it is a password field: the user types there themselves, never Qudra"))
+    with_browser(brain, fake)
+    asked = asking(brain, True)
+    result = asyncio.run(brain.run("sign in"))
+    assert asked == [] and ("perform", "web_type", False) in fake.calls
+    assert len(provider.calls) == 2 and result.summary == "asked"
+
+
+def test_a_denied_submission_then_done_does_not_end_the_task():
+    brain, provider, _, _ = make(['web_click #1\ndone "bought"\n', 'done "not bought"\n'])
+    with_browser(brain, FakeBrowser(decision=("ask", "it submits a form")))
+    asking(brain, False)
+    result = asyncio.run(brain.run("buy"))
+    assert len(provider.calls) == 2 and result.summary == "not bought"
+    assert "did not run, done included" in told(provider)
+
+
+def test_stop_while_asking_means_nothing_is_done():
+    brain, _, _, _ = make(["web_click #1\n", 'done "x"\n'])
+    fake = FakeBrowser(decision=("ask", "it submits a form"))
+    with_browser(brain, fake)
+
+    async def confirm(cmd, verdict):
+        brain.killswitch.on_escape(10.0)  # Esc twice while the question is open
+        brain.killswitch.on_escape(10.3)
+        return True
+
+    brain.gate.confirm = confirm
+    asyncio.run(brain.run("buy"))
+    assert not any(c[0] == "perform" for c in fake.calls)
+
+
+def test_the_drawer_card_names_the_element():
+    brain, _, _, _ = make(["web_click #1\n", 'done "x"\n'])
+    fake = FakeBrowser(decision=("ask", "it submits a form"))
+    steps = with_browser(brain, fake)
+    asking(brain, False)
+    asyncio.run(brain.run("buy"))
+    assert steps[0]["verb"] == "web_click" and steps[0]["target"] == '"Buy now"' and steps[0]["ok"] is False
+
+
+def test_the_app_gets_a_web_submit_question_and_no_answer_is_no(monkeypatch):
+    from brain_host import as_brain_host
+    from test_background_recovery import planner
+    from test_server import ack, client, send, until
+
+    from freefall.brain.loop import Brain
+
+    as_brain_host(monkeypatch, "windows")
+    fake = FakeBrowser(decision=("ask", "it submits a form"))
+    monkeypatch.setattr(Brain, "_web_browser", lambda self: fake)
+    planner(monkeypatch, [["web_click #1"], ['done "not bought"']], [])
+
+    async def run():
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="buy it")
+            q = await until(ws, "confirm.request")
+            assert q["category"] == "web_submit" and q["cmd_id"] is None and q["countdown_s"] == 60
+            assert q["summary"] == "Qudra wants to submit a form... Allow?"
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=None)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'done "not bought"', "the click never reached the screen"
+            await ack(ws, c)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    assert ("perform", "web_click", False) in fake.calls
+
+
+# ------------------------------------------------- real Edge: acting
+class Site:
+    """A local shop that records every request it gets."""
+
+    PAGES = {
+        "/": "<title>Shop</title><h1>Shop</h1>"
+        "<form method=post action=/buy><label>Email <input name=email value='a@b.c'></label>"
+        "<label>Password <input type=password name=pw></label><button>Buy now</button></form>"
+        "<form method=get action=/search><label>Search <input name=q></label></form>"
+        "<a href='/other'>Other page</a> <a href='/other' target=_blank>New tab link</a>"
+        "<div onclick='document.forms[0].submit()' role=button tabindex=0>Continue</div>"
+        "<div onclick='document.forms[1].submit()' role=button tabindex=0>Look</div>"
+        "<div style='position:relative'><button>Under</button><div style='position:absolute;inset:0;background:#fff'>"
+        "overlay</div></div><button onclick=\"this.textContent='Renamed'\">Rename me</button>",
+        "/other": "<title>Other</title><p>Second page</p>",
+        "/buy": "<title>Bought</title><p>Thanks</p>",
+        "/search": "<title>Results</title><p>Results</p>",
+    }
+
+    def __init__(self):
+        self.hits = []
+        site = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                site.hits.append((self.command, self.path))
+                body = site.PAGES.get(self.path.split("?")[0], "").encode()
+                self.send_response(200 if body else 404)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.do_GET()
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def sent(self):
+        return [h for h in self.hits if h[1] != "/favicon.ico" and (h[0] == "POST" or "?" in h[1])]
+
+
+@pytest.fixture
+def shop():
+    s = Site()
+    yield s
+    s.srv.shutdown()
+
+
+def num(b, name):
+    return next(n for n, e in b.snapshot.elements.items() if e.name == name)
+
+
+def edge_run(tmp_path, body):
+    b = web_browser.WebBrowser(profile=tmp_path / "profile", headless=True, allow_local=True)
+    try:
+        return asyncio.run(body(b))
+    finally:
+        b.close_now()
+
+
+@edge_only
+def test_real_edge_a_form_is_sent_only_after_a_yes_and_only_once(tmp_path, shop):
+    async def body(b):
+        await b.open(shop.base + "/")
+        p = await b.prepare("web_click", num(b, "Buy now"))
+        assert p.decision.action == "ask" and 'Email: "a@b.c"' in p.question and "Password: (empty)" in p.question
+        denied = await b.perform(p)
+        assert not denied.ok and shop.sent() == []
+        yes = await b.perform(p, approved=True)
+        assert yes.ok and b.snapshot.title == "Bought" and shop.sent() == [("POST", "/buy")]
+        # The yes covered that one submission: a page script sending it again is blocked.
+        await b.open(shop.base + "/")
+        cont = await b.perform(await b.prepare("web_click", num(b, "Continue")))
+        assert not cont.ok and "Nothing was sent" in cont.text and shop.sent() == [("POST", "/buy")]
+        assert b.snapshot.title == "Shop", "the page stays (no error page)"
+
+    edge_run(tmp_path, body)
+
+
+@edge_only
+def test_real_edge_enter_and_script_submitted_get_forms_ask_or_are_blocked(tmp_path, shop):
+    async def body(b):
+        await b.open(shop.base + "/")
+        look = await b.perform(await b.prepare("web_click", num(b, "Look")))
+        assert not look.ok and "form submission was blocked" in look.text and shop.sent() == []
+        p = await b.prepare("web_type", num(b, "Search"), text="shoes", enter=True)
+        assert p.decision.action == "ask" and '"shoes" (Qudra is typing this)' in p.question
+        assert not (await b.perform(p)).ok and shop.sent() == []
+        r = await b.perform(p, approved=True)
+        assert r.ok and shop.sent() == [("GET", "/search?q=shoes")]
+
+    edge_run(tmp_path, body)
+
+
+@edge_only
+def test_real_edge_refuses_passwords_cards_covered_and_stale(tmp_path, shop):
+    async def body(b):
+        await b.open(shop.base + "/")
+        pw = await b.prepare("web_type", num(b, "Password"), text="hunter2")
+        assert pw.decision.action == "refuse" and not (await b.perform(pw, approved=True)).ok
+        card = await b.prepare("web_type", num(b, "Email"), text="4111 1111 1111 1111")
+        assert card.decision.action == "refuse"
+        under = await b.prepare("web_click", num(b, "Under"))
+        assert under.decision.action == "refuse" and "overlay" in under.decision.reason
+        n = num(b, "Rename me")
+        assert (await b.perform(await b.prepare("web_click", n))).ok
+        # The list still says "Rename me" only after a new reading; an old number is refused.
+        b.snapshot.elements[n] = page.Element(n, b.snapshot.elements[n].backend, "button", "Rename me")
+        stale = await b.prepare("web_click", n)
+        assert stale.decision.action == "refuse" and "changed" in stale.decision.reason
+        assert "hunter2" not in (await b.read()).text
+
+    edge_run(tmp_path, body)
+
+
+@edge_only
+def test_real_edge_new_tab_links_open_here_and_back_works(tmp_path, shop):
+    async def body(b):
+        await b.open(shop.base + "/")
+        r = await b.perform(await b.prepare("web_click", num(b, "New tab link")))
+        assert r.ok and b.snapshot.url.endswith("/other")
+        back = await b.perform(await b.prepare("web_back"))
+        assert back.ok and b.snapshot.title == "Shop"
+        sc = await b.perform(await b.prepare("web_scroll", direction="down"))
+        assert sc.ok
+
+    edge_run(tmp_path, body)
+
+
+@edge_only
+def test_real_edge_stop_ends_a_slow_load(tmp_path, shop):
+    import time as _time
+
+    class Slow(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            _time.sleep(5)
+            self.send_response(200)
+            self.end_headers()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    async def body(b):
+        await b.open(shop.base + "/")
+        t0 = _time.monotonic()
+        r = await b.open(f"http://127.0.0.1:{srv.server_address[1]}/", should_stop=lambda: _time.monotonic() - t0 > 1.0)
+        return r, _time.monotonic() - t0
+
+    try:
+        r, took = edge_run(tmp_path, body)
+    finally:
+        srv.shutdown()
+    assert not r.ok and "stopped" in r.text and took < 3, took

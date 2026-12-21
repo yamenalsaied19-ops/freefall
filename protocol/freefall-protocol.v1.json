@@ -488,7 +488,7 @@
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
         "countdown_s": {"type": "number"},
-        "category": {"enum": ["unknown_focus", "send", "risk", "workbench"], "description": "Why the brain asks. workbench: the once-per-task question before the planner runs Python or writes files (no cmd_id; the summary is the whole question, in English and, in an Arabic session, Arabic too); a client shows it in full and never pre-approves it. unknown_focus: the risk check scored the line low, but no fresh report says which element has focus, so a key could land anywhere. send: Return or a send shortcut where the focused field may send. risk: everything else (a risky score or target, deleting, closing, system changes, no usable score). A client may let the user pre-approve unknown_focus, and send to a site the user chose; it never pre-approves risk. Absent: treat as risk."}
+        "category": {"enum": ["unknown_focus", "send", "risk", "workbench", "web_submit"], "description": "Why the brain asks. web_submit: a click, Enter or choice in Qudra's own Edge window that submits a form, sends, pays, deletes or confirms (no cmd_id; the summary is the whole question: the site, what, and the form's fields with passwords and cards hidden; English and, in an Arabic session, Arabic too); asked every time, a client shows it in full and never pre-approves it. workbench: the once-per-task question before the planner runs Python or writes files (no cmd_id; the summary is the whole question, in English and, in an Arabic session, Arabic too); a client shows it in full and never pre-approves it. unknown_focus: the risk check scored the line low, but no fresh report says which element has focus, so a key could land anywhere. send: Return or a send shortcut where the focused field may send. risk: everything else (a risky score or target, deleting, closing, system changes, no usable score). A client may let the user pre-approve unknown_focus, and send to a site the user chose; it never pre-approves risk. Absent: treat as risk."}
       },
       "examples": [
         {"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60},
@@ -599,7 +599,7 @@
       "description": "One workbench step ran in the brain (Python, a file read or write, a folder list, a web fetch, a page opened or read in Qudra's own Edge window): nothing was posted to the screen. Sent only to clients that list the `workbench` capability. target: the path or URL (none for run_python). summary: one short line of the result, never the code or a whole file. Untrusted text: show it as text, never as markup.",
       "type": "object", "required": ["verb", "ok", "summary"], "additionalProperties": false,
       "properties": {
-        "verb": {"enum": ["run_python", "read_file", "write_file", "list_dir", "fetch", "web_open", "web_read"]},
+        "verb": {"enum": ["run_python", "read_file", "write_file", "list_dir", "fetch", "web_open", "web_read", "web_click", "web_type", "web_select", "web_back", "web_scroll"]},
         "target": {"type": ["string", "null"], "maxLength": 200},
         "ok": {"type": "boolean"},
         "summary": {"type": "string", "maxLength": 160}

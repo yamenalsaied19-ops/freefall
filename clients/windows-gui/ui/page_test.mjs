@@ -81,6 +81,16 @@ send({ t: "ask", id: 8, kind: "workbench", text: q, seconds: 60 });
 $("askYes").onclick();
 assert.deepEqual(posted.filter(m => m.t === "answer").pop(), { t: "answer", id: 8, text: "y" });
 
+// A web submission: its own title, the whole question, Deny first, no on timeout.
+const wq = 'Qudra wants to submit a form by clicking "Buy now" on shop.example. This may send, pay, delete or confirm something.\n  Email: "a@b.c"\n  Password: ••••\nAllow?';
+send({ t: "ask", id: 9, kind: "web", text: wq, seconds: 2, task: true });
+assert.equal($("askTitle").textContent, "Send this on a website?");
+assert.equal($("askWhat").textContent, wq);
+assert.equal($("askTask").style.display, "none");
+assert.equal(focused, "askNo");
+for (let i = 0; i < 2; i++) timers[timers.length - 1]();
+assert.deepEqual(posted.filter(m => m.t === "answer").pop(), { t: "answer", id: 9, text: "n" });
+
 // ---- 2. workbench steps and done words in the timeline
 const chat = $("chat");
 const before = chat.children.length;
@@ -96,6 +106,9 @@ assert.match(text(cards[2]), /Fetched https:\/\/example\.com\/.*fetch refused.*f
 send({ t: "work_step", verb: "web_open", target: "https://example.com/", ok: true, summary: "Example Domain · 1 elements" });
 const web = chat.children.filter(c => c.className.includes("work")).pop();
 assert.match(text(web), /Opened https:\/\/example\.com\/.*Example Domain.*done/);
+send({ t: "work_step", verb: "web_click", target: '"Buy now"', ok: false, summary: "not allowed (Deny, or no answer in time)" });
+const click = chat.children.filter(c => c.className.includes("work")).pop();
+assert.match(text(click), /Clicked "Buy now".*not allowed.*failed/);
 
 send({ t: "step", card: { cmd_id: "c9", verb: "done", text: "تم حفظ 49.75 في result.txt", quiet: true, raw: "done ..." } });
 const done = chat.children.filter(c => c.dataset && c.dataset.cmd === "c9").pop();

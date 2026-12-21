@@ -28,9 +28,11 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from .. import engine_log
+from dataclasses import dataclass
+
+from .. import engine_log, redact
 from ..workbench import Result
-from . import edge, guard, page, sensitive
+from . import edge, guard, page, safety, sensitive
 from .cdp import CDP, CDPError
 
 LAUNCH_TIMEOUT_S = 20.0
@@ -38,6 +40,100 @@ LOAD_TIMEOUT_S = 20.0
 SETTLE_S = 0.4
 FEEDBACK_CHARS = 7000
 NOT_ON_THIS_PC = "Qudra's own browser needs Microsoft Edge on Windows; it was not found on this computer."
+NAV_START_S = 0.8  # after a click or Enter: a page load that starts this soon is waited for
+APPROVAL_S = 15.0  # a yes covers one form submission that starts this soon after the action
+WORLD = "qudra"  # the isolated script world Qudra reads elements in (the page's scripts cannot reach it)
+
+# Read in Qudra's isolated world, so the page's own scripts cannot change what
+# these functions see (prototype overrides). Scrolls the element into view.
+FACTS_JS = r"""function () {
+  const e = this.nodeType === 1 ? this : this.parentElement;
+  if (!e || !e.isConnected) return {gone: true};
+  const clip = (s, n) => String(s || "").replace(/\s+/g, " ").trim().slice(0, n);
+  const tag = e.tagName.toLowerCase(), type = (e.getAttribute("type") || "").toLowerCase();
+  const form = e.form || e.closest("form");
+  const noText = ["button", "submit", "reset", "checkbox", "radio", "file", "image", "hidden", "range", "color"];
+  let editable = e.isContentEditable || tag === "textarea" || (tag === "input" && !noText.includes(type || "text"));
+  if (e.readOnly) editable = false;
+  const disabled = !!(e.disabled || e.closest("[inert]") || e.getAttribute("aria-disabled") === "true");
+  let submits = false;
+  if (form && ((tag === "button" && (type === "" || type === "submit")) || (tag === "input" && (type === "submit" || type === "image")))) submits = true;
+  const shown = e.checkVisibility ? e.checkVisibility({checkVisibilityCSS: true}) : true;
+  let r = e.getBoundingClientRect();
+  if (shown && (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth)) {
+    e.scrollIntoView({block: "center", inline: "center", behavior: "instant"});
+    r = e.getBoundingClientRect();
+  }
+  const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  let covered = "";
+  if (shown && r.width && r.height) {
+    const hit = e.getRootNode().elementFromPoint ? e.getRootNode().elementFromPoint(x, y) : document.elementFromPoint(x, y);
+    const mine = hit && (hit === e || e.contains(hit) || hit.contains(e) && hit.tagName === "LABEL" || (hit.closest && hit.closest("label") && hit.closest("label").control === e));
+    if (hit && !mine) covered = clip(hit.tagName.toLowerCase() + ' "' + (hit.getAttribute("aria-label") || hit.innerText || "") + '"', 70);
+  }
+  const dlg = e.closest("dialog,[role=dialog],[role=alertdialog]");
+  let around = dlg ? clip(dlg.getAttribute("aria-label") || (dlg.querySelector("h1,h2,h3,[role=heading]") || {}).innerText || "", 80) : "";
+  if (form) {
+    const btns = [...form.querySelectorAll("button,input[type=submit]")].map(b => b.innerText || b.value || "").join(" ");
+    around = clip(around + " " + btns, 200);
+  }
+  const secretField = x => x.type === "password" || /password|cc-|one-time-code/i.test(x.autocomplete || "") || /pass|card|cvv|cvc|ccnum|otp/i.test((x.name || "") + " " + (x.id || ""));
+  const fields = !form ? [] : [...form.elements].filter(x => !["hidden", "submit", "button", "image", "reset", "fieldset"].includes(x.type) && x.tagName !== "BUTTON" && x.tagName !== "FIELDSET").slice(0, 10).map(x => {
+    const label = clip((x.labels && x.labels[0] && x.labels[0].innerText) || x.getAttribute("aria-label") || x.placeholder || x.name, 40);
+    const secret = secretField(x);
+    let value = (x.type === "checkbox" || x.type === "radio") ? (x.checked ? "checked" : "") : (secret ? (x.value ? "set" : "") : clip(x.value, 80));
+    return {label, type: x.type || "", name: x.name || "", value, secret};
+  });
+  return {
+    tag, type, role: e.getAttribute("role") || "",
+    text: clip(e.getAttribute("aria-label") || (editable ? "" : e.innerText) || (tag === "input" && !editable ? e.value : "") || e.getAttribute("title") || e.getAttribute("alt") || e.getAttribute("placeholder") || "", 120),
+    around, editable, hidden: !shown || !r.width || !r.height, disabled, covered_by: covered,
+    in_form: !!form, submits, form_method: form ? (form.getAttribute("method") || "get").toLowerCase() : "",
+    form_action: form ? String(form.action).slice(0, 200) : "", href: tag === "a" ? String(e.href || "").slice(0, 500) : "",
+    link_target: tag === "a" ? (e.getAttribute("target") || "") : "",
+    autocomplete: e.getAttribute("autocomplete") || "", name_attr: e.getAttribute("name") || "", id_attr: e.id || "",
+    fields, x, y,
+  };
+}"""
+
+SELECT_ALL_JS = r"""function () {
+  if (typeof this.select === "function") { this.select(); return; }
+  const r = document.createRange(); r.selectNodeContents(this);
+  const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+}"""
+
+CHOOSE_JS = r"""function (want) {
+  const n = s => String(s).replace(/\s+/g, " ").trim().toLowerCase();
+  const opts = [...this.options].filter(o => !o.disabled);
+  const o = opts.find(o => n(o.label) === n(want) || n(o.value) === n(want)) || opts.find(o => n(o.label).startsWith(n(want)));
+  if (!o) return {ok: false, options: opts.slice(0, 30).map(o => o.label)};
+  this.value = o.value;
+  this.dispatchEvent(new Event("input", {bubbles: true}));
+  this.dispatchEvent(new Event("change", {bubbles: true}));
+  return {ok: true, label: o.label};
+}"""
+
+
+@dataclass
+class Prepared:
+    """A web action checked and ready: run it, ask first, or refuse it."""
+
+    verb: str
+    decision: safety.Decision
+    n: int | None = None
+    el: page.Element | None = None
+    facts: safety.Facts | None = None
+    text: str = ""
+    enter: bool = False
+    option: str = ""
+    direction: str = ""
+    question: str = ""
+    url: str = ""
+
+    def what(self) -> str:
+        if self.el is None:
+            return self.verb
+        return f'{self.verb} [{self.n}] {self.el.role} "{_clip_text(self.el.name, 60)}"'
 
 
 class WebBrowser:
@@ -55,7 +151,9 @@ class WebBrowser:
         self.snapshot: page.Snapshot | None = None
         self.notices: list[str] = []  # for the planner, after the next line
         self.blocked: list[str] = []  # guard reasons since the last line
-        self.post_allowed = False  # G2.2: one form submission the user allowed
+        self.submit_until = 0.0  # one form submission the user allowed, until then (monotonic)
+        self._form_navs: list[tuple[str, bool, float]] = []  # form submissions requested: (url, allowed, until)
+        self._started = asyncio.Event()
         self._loaded = asyncio.Event()
         self._lock: asyncio.Lock | None = None
         self._lock_loop = None
@@ -172,16 +270,30 @@ class WebBrowser:
         c = self.cdp
         if c is None:
             return
-        if method == "Fetch.requestPaused":
+        if method == "Page.frameRequestedNavigation":
+            # A form submission (GET or POST): allowed only by the user's yes
+            # for this action (one submission per yes); otherwise its request
+            # is failed below, before it leaves the browser.
+            if str(params.get("reason", "")).startswith("formSubmission"):
+                allowed = time.monotonic() < self.submit_until
+                if allowed:
+                    self.submit_until = 0.0
+                self._form_navs.append((params.get("url", ""), allowed, time.monotonic() + 5.0))
+        elif method == "Fetch.requestPaused":
+            await asyncio.sleep(0)  # a form submission's own event is handled first
             req = params.get("request") or {}
             url, verb = req.get("url", ""), req.get("method", "GET")
-            why = await guard.problem(url, verb, allow_local=self.allow_local, post_allowed=self.post_allowed)
-            if verb.upper() != "GET" and why is None:
-                self.post_allowed = False  # one submission per yes
+            form = self._form_nav(url)
+            approved = form is True
+            why = await guard.problem(url, verb, allow_local=self.allow_local, post_allowed=approved)
+            if why is None and form is False:
+                why = "a form submission was blocked: the user was not asked to allow it"
             if why:
                 self.blocked.append(why)
                 engine_log.write("web", "blocked", why=why)
-                await c.call("Fetch.failRequest", session, requestId=params["requestId"], errorReason="BlockedByClient")
+                # Aborted, not BlockedByClient: the tab keeps the page it had
+                # (no error page), and the planner gets the reason.
+                await c.call("Fetch.failRequest", session, requestId=params["requestId"], errorReason="Aborted")
             else:
                 await c.call("Fetch.continueRequest", session, requestId=params["requestId"])
         elif method == "Target.attachedToTarget":
@@ -215,6 +327,8 @@ class WebBrowser:
             with contextlib.suppress(CDPError):
                 await c.call("Page.handleJavaScriptDialog", session, accept=False)
             self.notices.append(f'The page showed a "{kind}" box ("{msg}"); Qudra answered no (Cancel).')
+        elif method == "Page.frameStartedLoading" and session == self.session and params.get("frameId") == self.target:
+            self._started.set()
         elif method in ("Page.loadEventFired", "Page.frameStoppedLoading") and session == self.session:
             if method == "Page.loadEventFired" or params.get("frameId") == self.target:
                 self._loaded.set()
@@ -222,6 +336,19 @@ class WebBrowser:
             self.session = None  # the user closed our tab: start again next time
         elif method == "Target.detachedFromTarget" and params.get("sessionId") == self.session:
             self.session = None
+
+    def _form_nav(self, url: str) -> bool | None:
+        """For a paused page load: True (a form submission the user allowed),
+        False (one they did not), None (not a form submission)."""
+        now = time.monotonic()
+        self._form_navs = [f for f in self._form_navs if f[2] > now]
+        for i, (u, allowed, _) in enumerate(self._form_navs):
+            if u == url:
+                del self._form_navs[i]
+                return allowed
+        if self._form_navs:  # the URL was normalised on the way: the oldest pending one
+            return self._form_navs.pop(0)[1]
+        return None
 
     # ------------------------------------------------------------ actions
     async def open(self, url: str, should_stop: Callable[[], bool] = lambda: False) -> Result:
@@ -251,9 +378,21 @@ class WebBrowser:
         self.blocked.clear()
         self._loaded.clear()
         self.acting_until = time.monotonic() + LOAD_TIMEOUT_S
+        # Page.navigate itself waits for the site's first answer: watch for a
+        # stop meanwhile (Esc twice ends a slow load at once).
+        call = asyncio.create_task(c.call("Page.navigate", s, url=url, timeout_s=LOAD_TIMEOUT_S))
         try:
-            nav = await c.call("Page.navigate", s, url=url)
+            while not call.done():
+                if should_stop():
+                    call.cancel()
+                    with contextlib.suppress(CDPError):
+                        await c.call("Page.stopLoading", s)
+                    return Result(False, "stopped by the user", shown="stopped")
+                await asyncio.wait({call}, timeout=0.1)
+            nav = call.result()
         finally:
+            if not call.done():
+                call.cancel()
             self.acting_until = time.monotonic() + 3.0
         err = nav.get("errorText")
         if err:
@@ -299,6 +438,241 @@ class WebBrowser:
             text += "\n" + "\n".join(f"NOTE {n}" for n in notes)
         summary = f"{_clip_text(snap.title or snap.url, 90)} · {len(snap.elements)} elements"
         return Result(True, text, shown=summary)
+
+    # ---------------------------------------------- click, type, select (G2.1)
+    async def prepare(
+        self, verb: str, n: int | None = None, *, text: str = "", enter: bool = False, option: str = "",
+        direction: str = "", language: str = "",
+    ) -> Prepared:  # fmt: skip
+        """Check a web action before anything happens: run it, ask the user
+        first, or refuse it (web/safety.py). Nothing on the page changes here
+        except scrolling the element into view."""
+        async with self._the_lock():
+            try:
+                if self.cdp is None or not self.cdp.alive or not self.session or self.snapshot is None:
+                    return Prepared(verb, safety.Decision("refuse", "no page is open: use web_open first"))
+                await self._ensure()
+                url = self.snapshot.url
+                if verb in ("web_back", "web_scroll"):
+                    return Prepared(verb, safety.Decision("run"), direction=direction, url=url)
+                el, facts, stale = await self._element(n)
+                p = Prepared(verb, safety.Decision("run"), n, el, facts, text, enter, option, direction, url=url)
+                if stale:
+                    p.decision = safety.Decision("refuse", stale)
+                    return p
+                assert el is not None and facts is not None
+                p.decision = self._decide(p)
+                if p.decision.action == "ask":
+                    typed = text if verb == "web_type" else None
+                    p.question = safety.ask_text(verb, el.name, facts, url, language, typed)
+                return p
+            except (CDPError, RuntimeError, OSError, edge.ProfileRefused) as exc:
+                return Prepared(verb, safety.Decision("refuse", f"the browser did not answer: {exc}"))
+
+    def _decide(self, p: Prepared) -> safety.Decision:
+        el, f = p.el, p.facts
+        assert el is not None and f is not None
+        if el.secret and p.verb == "web_type":
+            return safety.Decision("refuse", f"it is a {el.secret} field: the user types there themselves, never Qudra")
+        if p.verb == "web_type":
+            return safety.decide_type(f, el.name, p.text, p.enter, redact.configured_secrets())
+        if p.verb == "web_select":
+            bad = safety.decide_click(f, el.name)
+            if bad.action == "refuse":
+                return bad
+            if f.tag != "select":
+                return safety.Decision("refuse", "it is not a drop-down list: click it, then click the option")
+            return safety.Decision("run")
+        return safety.decide_click(f, el.name)
+
+    async def _element(self, n: int | None) -> tuple[page.Element | None, safety.Facts | None, str]:
+        """The element [n] as it is now, its facts, and why it is stale ("" if not)."""
+        assert self.snapshot is not None and self.cdp is not None
+        el = self.snapshot.elements.get(n or 0)
+        if el is None:
+            return None, None, f"there is no [{n}] in the last reading of the page: web_read, then use its numbers"
+        c, s = self.cdp, self.session
+        try:
+            ax = (await c.call("Accessibility.getPartialAXTree", s, backendNodeId=el.backend, fetchRelatives=False))[
+                "nodes"
+            ]
+        except (CDPError, KeyError):
+            return el, None, f"[{n}] is gone from the page (it changed): web_read again"
+        now = next((a for a in ax if a.get("backendDOMNodeId") == el.backend), ax[0] if ax else {})
+        role = str(page._val(now.get("role")) or "")
+        name = page._norm(page._val(now.get("name")))
+        if role != el.role or sensitive.hide_cards(name) != el.name:
+            return (
+                el,
+                None,
+                f'[{n}] changed since the page was read (now {role} "{_clip_text(name, 40)}"): web_read again',
+            )
+        facts = await self._facts(el.backend)
+        if facts is None:
+            return el, None, f"[{n}] is gone from the page (it changed): web_read again"
+        return el, facts, ""
+
+    async def _world(self) -> int:
+        c, s = self.cdp, self.session
+        assert c is not None
+        w = await c.call("Page.createIsolatedWorld", s, frameId=self.target, worldName=WORLD)
+        return int(w["executionContextId"])
+
+    async def _call(self, backend: int, fn: str, *args) -> dict | None:
+        """`fn` on the element, in Qudra's isolated world; its value, or None if gone."""
+        c, s = self.cdp, self.session
+        assert c is not None
+        try:
+            ctx = await self._world()
+            obj = (await c.call("DOM.resolveNode", s, backendNodeId=backend, executionContextId=ctx))["object"]
+            r = await c.call(
+                "Runtime.callFunctionOn", s, functionDeclaration=fn, objectId=obj["objectId"],
+                arguments=[{"value": a} for a in args], returnByValue=True,
+            )  # fmt: skip
+        except (CDPError, KeyError):
+            return None
+        if r.get("exceptionDetails"):
+            return None
+        v = (r.get("result") or {}).get("value")
+        return v if isinstance(v, dict) else {}
+
+    async def _facts(self, backend: int) -> safety.Facts | None:
+        v = await self._call(backend, FACTS_JS)
+        if v is None or v.get("gone"):
+            return None
+        return safety.Facts.of(v)
+
+    async def perform(
+        self, p: Prepared, *, approved: bool = False, should_stop: Callable[[], bool] = lambda: False
+    ) -> Result:
+        """Do a prepared action. A refused one never runs; one that asks runs
+        only with approved=True. The element is checked again first (the page
+        may have changed while the user decided)."""
+        if p.decision.action == "refuse":
+            return Result(False, f"{p.what()} refused: {p.decision.reason}", shown=_clip_text(p.decision.reason, 160))
+        if p.decision.action == "ask" and not approved:
+            return Result(
+                False,
+                f"{p.what()}: the user did not allow it (Deny, or no answer in time). It did not happen. Do not try "
+                "it again another way; tell the user with say, or do something else.",
+                shown="not allowed (Deny, or no answer in time)",
+            )
+        async with self._the_lock():
+            try:
+                if self.cdp is None or not self.cdp.alive or not self.session:
+                    return Result(False, "the browser window was closed: web_open again", shown="window closed")
+                if should_stop():
+                    return Result(False, "stopped by the user", shown="stopped")
+                if p.verb == "web_back":
+                    return await self._back(should_stop)
+                if p.verb == "web_scroll":
+                    return await self._scroll(p.direction)
+                el, facts, stale = await self._element(p.n)
+                if stale:
+                    return Result(False, f"{p.what()} refused: {stale}", shown=_clip_text(stale, 160))
+                assert el is not None and facts is not None
+                again = Prepared(p.verb, p.decision, p.n, el, facts, p.text, p.enter, p.option)
+                now = self._decide(again)
+                if now.action == "refuse" or (now.action == "ask" and p.decision.action != "ask"):
+                    why = now.reason if now.action == "refuse" else "the page changed while waiting"
+                    return Result(False, f"{p.what()} refused: {why}: web_read again", shown=_clip_text(why, 160))
+                return await self._act(again, approved and p.decision.action == "ask", should_stop)
+            except (CDPError, RuntimeError, OSError) as exc:
+                return Result(False, f"{p.what()} failed: {exc}", shown=_clip_text(str(exc), 160))
+
+    async def _act(self, p: Prepared, approved: bool, should_stop: Callable[[], bool]) -> Result:
+        c, s = self.cdp, self.session
+        assert c is not None and s is not None and p.el is not None and p.facts is not None
+        f = p.facts
+        self.blocked.clear()
+        self._loaded.clear()
+        self._started.clear()
+        self.submit_until = time.monotonic() + APPROVAL_S if approved else 0.0
+        self.acting_until = time.monotonic() + 3.0
+        try:
+            done = ""
+            if p.verb == "web_click":
+                href = f.href
+                if f.tag == "a" and f.link_target == "_blank" and href.lower().startswith("http"):
+                    r = await self._navigate(href, should_stop)  # a new-tab link opens here instead
+                    return Result(r.ok, f"{p.what()}: opened its link here.\n{r.text}", shown=r.shown)
+                x, y = float(f.x), float(f.y)
+                for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+                    extra = {} if kind == "mouseMoved" else {"button": "left", "clickCount": 1}
+                    await c.call("Input.dispatchMouseEvent", s, type=kind, x=x, y=y, **extra)
+                done = "clicked"
+            elif p.verb == "web_type":
+                await c.call("DOM.focus", s, backendNodeId=p.el.backend)
+                await self._call(p.el.backend, SELECT_ALL_JS)
+                if p.text:
+                    await c.call("Input.insertText", s, text=p.text)
+                else:
+                    await c.call("Input.dispatchKeyEvent", s, type="keyDown", key="Delete", code="Delete",
+                                 windowsVirtualKeyCode=46)  # fmt: skip
+                    await c.call("Input.dispatchKeyEvent", s, type="keyUp", key="Delete", code="Delete",
+                                 windowsVirtualKeyCode=46)  # fmt: skip
+                if p.enter:
+                    key = {"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}
+                    await c.call("Input.dispatchKeyEvent", s, type="keyDown", text="\r", **key)
+                    await c.call("Input.dispatchKeyEvent", s, type="keyUp", **key)
+                done = f"typed {len(p.text)} characters" + (" and pressed Enter" if p.enter else "")
+            elif p.verb == "web_select":
+                v = await self._call(p.el.backend, CHOOSE_JS, p.option)
+                if not v or not v.get("ok"):
+                    opts = ", ".join((v or {}).get("options") or [])
+                    return Result(False, f'{p.what()}: no option "{p.option}". Options: {opts}', shown="no such option")
+                done = f'chose "{v.get("label")}"'
+            await self._after_action(should_stop)
+            blocked = list(dict.fromkeys(self.blocked))
+            r = await self._read()
+            if blocked:
+                # The action ran, but what it tried to send never left: it failed.
+                why = "; ".join(blocked)
+                return Result(
+                    False,
+                    f"{p.what()}: {done}, but {why}. Nothing was sent.\n{r.text}",
+                    shown=_clip_text(f"{done}, but blocked: {why}", 160),
+                )
+            return Result(True, f"{p.what()}: {done}.\n{r.text}", shown=f"{done} · {r.shown}")
+        finally:
+            self.submit_until = 0.0
+
+    async def _after_action(self, should_stop: Callable[[], bool]) -> None:
+        """A load the action started: wait for it (stop stops it too)."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(NAV_START_S):
+                await self._started.wait()
+        if self._started.is_set():
+            await self._wait_loaded(should_stop)
+        await asyncio.sleep(SETTLE_S)
+        if self.blocked:
+            self.notices.append("Blocked: " + "; ".join(dict.fromkeys(self.blocked)))
+
+    async def _back(self, should_stop: Callable[[], bool]) -> Result:
+        c, s = self.cdp, self.session
+        assert c is not None
+        h = await c.call("Page.getNavigationHistory", s)
+        i = int(h.get("currentIndex", 0))
+        entries = h.get("entries") or []
+        if i <= 0 or i >= len(entries):
+            return Result(False, "web_back: there is no page before this one", shown="no page before")
+        self.blocked.clear()
+        self._loaded.clear()
+        self._started.clear()
+        await c.call("Page.navigateToHistoryEntry", s, entryId=entries[i - 1]["id"])
+        await self._after_action(should_stop)
+        r = await self._read()
+        return Result(True, f"web_back: went back.\n{r.text}", shown=f"went back · {r.shown}")
+
+    async def _scroll(self, direction: str) -> Result:
+        c, s = self.cdp, self.session
+        assert c is not None
+        sign = -1 if direction == "up" else 1
+        ctx = await self._world()
+        await c.call("Runtime.evaluate", s, expression=f"scrollBy(0, {sign} * innerHeight * 0.8)", contextId=ctx)
+        await asyncio.sleep(SETTLE_S)
+        r = await self._read()
+        return Result(True, f"web_scroll {direction or 'down'}: scrolled.\n{r.text}", shown=f"scrolled · {r.shown}")
 
     async def _secret_fields(self) -> dict[int, str]:
         c, s = self.cdp, self.session

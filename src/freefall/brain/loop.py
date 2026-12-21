@@ -618,6 +618,7 @@ class Brain:
         # yet), and whether a workbench step succeeded in this run.
         self._workbench_allowed: bool | None = None
         self._worked_in_run = False
+        self._web_target = ""  # what the last web line acted on, for the app's step card
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
@@ -1831,11 +1832,14 @@ class Brain:
             assessment.cancel()
         timing.extra["verdict"] = "allow"
         b = self._web_browser()
+        self._web_target = cmd.args.get("url") or ""
         try:
             if cmd.verb == "web_open":
                 result = await b.open(cmd.args["url"], should_stop=self._stopping)
-            else:
+            elif cmd.verb == "web_read":
                 result = await b.read(should_stop=self._stopping)
+            else:
+                result = await self._web_act(b, cmd, timing)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1863,7 +1867,7 @@ class Brain:
             await self._workbench_step(
                 {
                     "verb": cmd.verb,
-                    "target": workbench._cut(cmd.args["url"], 200) if cmd.args.get("url") else None,
+                    "target": workbench._cut(self._web_target, 200) if self._web_target else None,
                     "ok": bool(result.ok),
                     "summary": workbench._cut(result.shown or (result.text.splitlines()[0] if result.text else "")),
                 }
@@ -1874,6 +1878,55 @@ class Brain:
             pass
         self._log("web", verb=cmd.verb, ok=result.ok)
         self._finish_timing(timing)
+
+    async def _web_act(self, b, cmd: Command, timing: ActionTiming) -> workbench.Result:
+        """Click, type, select, back or scroll: checked in code first
+        (web/safety.py); a refused one never runs, one that asks runs only on
+        the user's clear yes (Deny by default, every time)."""
+        prepared = await b.prepare(
+            cmd.verb, cmd.args.get("n"), text=cmd.args.get("text", ""), enter=bool(cmd.args.get("enter")),
+            option=cmd.args.get("option", ""), direction=cmd.args.get("direction", ""), language=self.cfg.language,
+        )  # fmt: skip
+        action = prepared.decision.action
+        if prepared.el is not None:
+            self._web_target = f'"{prepared.el.name}"' if prepared.el.name else f"[{prepared.n}]"
+        engine_log.write("web", "checked", verb=cmd.verb, decision=action, why=prepared.decision.reason)
+        approved = False
+        if action == "refuse":
+            timing.extra["verdict"] = "deny"
+        elif action == "ask":
+            timing.extra["verdict"] = "confirm"
+            if self._stopping():
+                return workbench.Result(False, "stopped by the user", shown="stopped")
+            approved = await self._ask_web(cmd, prepared.question)
+            engine_log.write("web", "answer", allowed="yes" if approved else "no")
+            self._log("web_asked", verb=cmd.verb, allowed=approved)
+            if not approved:
+                timing.extra["verdict"] = "deny"
+        if self._stopping():
+            return workbench.Result(False, "stopped by the user", shown="stopped")
+        return await b.perform(prepared, approved=approved, should_stop=self._stopping)
+
+    async def _ask_web(self, cmd: Command, question: str) -> bool:
+        """Ask before a web action that submits, sends, pays or deletes:
+        every time, through the gate's confirmation. Deny by default: no way
+        to ask, no answer, a timeout or an error is a no; the "confirmations
+        off" setting does not skip it."""
+        confirm = self.gate.confirm
+        if confirm is None or not question:
+            return False
+        verdict = Verdict("confirm", question)
+        try:
+            if self.cfg.app_client:
+                ok = await confirm(cmd, verdict)
+            else:
+                ok = await self._ask_terminal(confirm, cmd, verdict)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # a broken prompt is a no, never a yes
+            self._log("web_ask_failed", error=type(exc).__name__)
+            return False
+        return ok is True
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
         # A release counts too: a declined `release mouse` lets go where the

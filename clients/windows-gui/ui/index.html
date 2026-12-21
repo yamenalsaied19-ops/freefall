@@ -625,9 +625,11 @@ const T = {
     drive_yes: "Allow for this task", cancel: "Cancel",
     confirm_title: "Qudra wants to do this", confirm_body: "This step can send, delete, pay or change something. Check it before you allow it.",
     wb_title: "Allow Python and files for this task?", wb_body: "Qudra asks once per task. Deny is the default: if you do nothing, the answer is no.",
+    web_title: "Send this on a website?", web_body: "Qudra asks before every form, payment, message or delete in its browser window. Deny is the default: if you do nothing, the answer is no.",
     v_done: "Done", v_say: "Said", v_task: "Task", v_inspect: "Looked closer", v_point: "Pointer",
     w_run_python: "Ran Python", w_read_file: p => `Read ${p}`, w_write_file: p => `Wrote ${p}`, w_list_dir: p => `Listed ${p}`, w_fetch: u => `Fetched ${u}`,
-    w_web_open: u => `Opened ${u}`, w_web_read: "Read the page",
+    w_web_open: u => `Opened ${u}`, w_web_read: "Read the page", w_web_click: t => `Clicked ${t}`, w_web_type: t => `Typed into ${t}`,
+    w_web_select: t => `Chose in ${t}`, w_web_back: "Went back", w_web_scroll: "Scrolled",
     allow: "Allow", deny: "Deny",
     consent_title: "Share your screen with the model?", consent_yes: "Share", consent_no: "Don't share",
     seconds: s => `Denied automatically in ${s} s.`,
@@ -739,9 +741,11 @@ const T = {
     drive_yes: "السماح لهذه المهمة", cancel: "إلغاء",
     confirm_title: "تريد قُدرة تنفيذ هذا", confirm_body: "قد ترسل هذه الخطوة أو تحذف أو تدفع أو تغيّر شيئاً. تحقّق منها قبل السماح.",
     wb_title: "السماح بتشغيل بايثون والملفات لهذه المهمة؟", wb_body: "تسأل قُدرة مرة واحدة لكل مهمة. الرفض هو الافتراضي: إن لم تفعل شيئاً فالجواب لا.",
+    web_title: "إرسال هذا على موقع؟", web_body: "تسأل قُدرة قبل كل نموذج أو دفع أو رسالة أو حذف في نافذة متصفحها. الرفض هو الافتراضي: إن لم تفعل شيئاً فالجواب لا.",
     v_done: "تم", v_say: "قال", v_task: "مهمة", v_inspect: "نظرة أقرب", v_point: "مؤشر",
     w_run_python: "شغّل بايثون", w_read_file: p => `قرأ ${p}`, w_write_file: p => `كتب ${p}`, w_list_dir: p => `عرض ${p}`, w_fetch: u => `جلب ${u}`,
-    w_web_open: u => `فتح ${u}`, w_web_read: "قرأ الصفحة",
+    w_web_open: u => `فتح ${u}`, w_web_read: "قرأ الصفحة", w_web_click: t => `ضغط ${t}`, w_web_type: t => `كتب في ${t}`,
+    w_web_select: t => `اختار في ${t}`, w_web_back: "رجع للخلف", w_web_scroll: "مرّر الصفحة",
     allow: "السماح", deny: "رفض",
     consent_title: "مشاركة شاشتك مع النموذج؟", consent_yes: "مشاركة", consent_no: "عدم المشاركة",
     seconds: s => `سيُرفض تلقائياً بعد ${s} ثانية.`,
@@ -901,7 +905,7 @@ function setBusy(b) {
 // ---- Timeline: one card per step, badges as verdicts and results arrive
 const ICONS = { click: "🖱", double_click: "🖱", right_click: "🖱", move: "➜", drag: "✥", scroll: "↕", type: "⌨",
   press: "⌨", hold: "✋", release: "✋", wait: "⏱", open: "↗", focus: "◎", note: "•", other: "•",
-  done: "✓", say: "💬", run_python: "🐍", read_file: "📄", write_file: "💾", list_dir: "📁", fetch: "🌐", web_open: "🧭", web_read: "👁" };
+  done: "✓", say: "💬", run_python: "🐍", read_file: "📄", write_file: "💾", list_dir: "📁", fetch: "🌐", web_open: "🧭", web_read: "👁", web_click: "👆", web_type: "⌨", web_select: "☰", web_back: "↩", web_scroll: "↕" };
 const ROLES = { ar: { button: "زر", edit: "حقل", "text field": "حقل نص", field: "حقل", link: "رابط", tab: "تبويب",
   checkbox: "مربع اختيار", "check box": "مربع اختيار", "menu item": "عنصر قائمة", menuitem: "عنصر قائمة",
   "list item": "عنصر قائمة", combobox: "قائمة منسدلة", "combo box": "قائمة منسدلة", document: "مستند" } };
@@ -950,7 +954,8 @@ function addCard(c) {
 // A workbench step ran in the brain (nothing was clicked): what it did, ok or
 // failed, and one short line of its result. All of it is text, never markup.
 function addWorkStep(m) {
-  const verb = ["run_python", "read_file", "write_file", "list_dir", "fetch", "web_open", "web_read"].includes(m.verb) ? m.verb : "";
+  const verb = ["run_python", "read_file", "write_file", "list_dir", "fetch", "web_open", "web_read",
+    "web_click", "web_type", "web_select", "web_back", "web_scroll"].includes(m.verb) ? m.verb : "";
   if (!verb) return;
   const label = t("w_" + verb);
   const what = typeof label === "function" ? label(m.target || "") : label;
@@ -1099,13 +1104,15 @@ let ask = null, askTimer = null;
 function openAsk(m) {
   closeAsk();
   ask = { id: m.id, kind: m.kind, left: m.seconds };
-  // The workbench's question is a confirmation too: Allow or Deny, no by default.
-  const wb = m.kind === "workbench";
+  // The workbench's question and a web submission are confirmations too:
+  // Allow or Deny, no by default, never "for this task".
+  const web = m.kind === "web";
+  const wb = m.kind === "workbench" || web;
   const confirm = m.kind === "confirm" || wb;
   $("askDlg").classList.toggle("danger", confirm && !wb);
   $("askDlg").classList.toggle("workbench", wb);
-  $("askTitle").textContent = t(wb ? "wb_title" : confirm ? "confirm_title" : "consent_title");
-  $("askBody").textContent = wb ? t("wb_body") : confirm ? t("confirm_body") : "";
+  $("askTitle").textContent = t(web ? "web_title" : wb ? "wb_title" : confirm ? "confirm_title" : "consent_title");
+  $("askBody").textContent = web ? t("web_body") : wb ? t("wb_body") : confirm ? t("confirm_body") : "";
   $("askWhat").textContent = m.text;
   const why = !confirm ? "" : /the focused element is unknown/.test(m.text) ? t("why_unknown") : /where Return may send/.test(m.text) ? t("why_return") : "";
   $("askWhy").textContent = why;

@@ -140,6 +140,9 @@ pub const PROGRESS_CAPABILITY: &str = "progress";
 pub const WORKBENCH_CAPABILITY: &str = "workbench";
 /// The confirm.request category of the workbench's once-per-task question.
 pub const WORKBENCH_CATEGORY: &str = "workbench";
+/// The confirm.request category of a web action in Qudra's own Edge window
+/// that submits, sends, pays or deletes (asked every time).
+pub const WEB_SUBMIT_CATEGORY: &str = "web_submit";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
