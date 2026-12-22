@@ -341,13 +341,30 @@ fn about(engine: &Mutex<String>) -> ToUi {
     }
 }
 
+/// Why a task never starts on a text-only service, outside Plan only.
+const BLIND: &str = "OpenCode is text only: it gets no screenshots, so it cannot act on this PC. Pick another model.";
+
+/// How the run ended, as shown: Plan only never did anything, so it is never
+/// "Done" nor "Not confirmed: check it".
+fn shown_result(mode: Mode, ok: bool, result: Option<String>) -> Option<String> {
+    let ended = ok || matches!(result.as_deref(), Some("not_confirmed"));
+    if mode == Mode::DryRun && ended {
+        Some("plan_only".into())
+    } else {
+        result
+    }
+}
+
 fn finish(b: &Bridge, run: Result<(), String>, result: Option<String>) {
     match &run {
         Ok(()) => freefall_windows::diag::line("task", "end ok"),
         Err(e) => freefall_windows::diag::line("task", &format!("end error: {}", e.lines().next().unwrap_or(""))),
     }
     // Not confirmed is an ending of its own: neither a success nor an error.
-    let unsure = matches!(result.as_deref(), Some("not_confirmed" | "sent_unconfirmed"));
+    let unsure = matches!(
+        result.as_deref(),
+        Some("not_confirmed" | "sent_unconfirmed" | "plan_only")
+    );
     if unsure && run.is_err() {
         b.send(ToUi::Done {
             ok: false,
@@ -1150,6 +1167,17 @@ impl Controller {
         if !p.key_env.is_empty() && self.keys.get(p.key_env).is_none() && std::env::var_os(p.key_env).is_none() {
             return self.fail(format!("Add your {} API key in Settings first.", p.label));
         }
+        // Acting needs eyes: this service never gets the screenshot.
+        if p.id == settings::TEXT_ONLY_ID && a.mode != Mode::DryRun {
+            let keyed: Vec<&str> = settings::PROVIDERS
+                .iter()
+                .filter(|p| self.keys.get(p.key_env).is_some())
+                .map(|p| p.id)
+                .collect();
+            let now = (s.provider.clone(), s.model().to_string());
+            self.bridge.send(model_problem("blind", BLIND, &now, &keyed));
+            return self.fail(BLIND.into());
+        }
         let drive_ok = drive_ok || self.drive_session.load(Ordering::SeqCst);
         if a.mode == Mode::Drive && !drive_ok {
             return self.fail("Drive mode runs only after you allow it in the Drive dialog.".into());
@@ -1231,6 +1259,7 @@ impl Controller {
                 timeline::default_max_turns(a.mode)
             };
             let mut tl = Timeline::new(max);
+            let plan_only = a.mode == Mode::DryRun;
             if spoken {
                 tl.await_words();
             }
@@ -1330,7 +1359,10 @@ impl Controller {
                         }
                         _ => {}
                     }
-                    for m in tl.on(act) {
+                    for mut m in tl.on(act) {
+                        if let ToUi::WorkStep { planned, .. } = &mut m {
+                            *planned = plan_only;
+                        }
                         tb.send(m);
                     }
                 })),
@@ -1390,7 +1422,8 @@ impl Controller {
                 h.push(receipt.clone());
                 let _ = h.save(p);
             }
-            finish(&b, result, seen.result.clone());
+            let shown = shown_result(a.mode, result.is_ok(), seen.result.clone());
+            finish(&b, result, shown);
             b.send(ToUi::Receipt(receipt));
             if let Ok(mut s) = stop_slot.lock() {
                 *s = None;
@@ -1716,6 +1749,33 @@ mod tests {
         h.c.handle(r#"{"t":"drive_revoke"}"#);
         assert!(h.sent.lock().unwrap().contains(&ToUi::DriveSession { on: false }));
         assert!(!go(plain));
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn a_text_only_service_never_acts_and_a_model_that_sees_is_offered() {
+        let h = harness("blind", never_runs());
+        h.keys.set("GEMINI_API_KEY", "FAKE_KEY_GEMINI").unwrap();
+        h.c.handle(r#"{"t":"run","text":"hi","mode":"drive","drive_ok":true,"model":"opencode:opencode"}"#);
+        assert!(matches!(wait_done(&h), ToUi::Done { ok: false, error: Some(e), .. } if e.contains("text only")));
+        let sent = h.sent.lock().unwrap();
+        assert!(sent.iter().any(
+            |m| matches!(m, ToUi::ModelProblem { kind, switch_to: Some(to), .. } if kind == "blind" && to.starts_with("gemini:"))
+        ));
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn plan_only_says_nothing_was_done() {
+        let run: RunFn = Arc::new(|_: &Args, _: Ui, _: &mut dyn FnMut(String)| Ok(()));
+        let h = harness("plan-only", run);
+        h.keys.set("OPENROUTER_API_KEY", "FAKE_KEY_OPENROUTER").unwrap();
+        h.c.handle(r#"{"t":"run","text":"hi","mode":"plan"}"#);
+        assert!(matches!(wait_done(&h), ToUi::Done { result: Some(r), .. } if r == "plan_only"));
+        let stuck = Some("couldnt_finish".to_string());
+        assert_eq!(shown_result(Mode::DryRun, false, stuck.clone()), stuck);
+        let checked = Some("done_verified".to_string());
+        assert_eq!(shown_result(Mode::Drive, true, checked.clone()), checked);
         let _ = std::fs::remove_dir_all(&h.dir);
     }
 

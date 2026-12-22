@@ -48,7 +48,7 @@ pub const PROVIDERS: [Provider; 6] = [
     },
     Provider {
         id: "opencode",
-        label: "OpenCode",
+        label: "OpenCode (text only, no screenshots)",
         key_env: "",
         default_model: "opencode",
     },
@@ -61,6 +61,9 @@ pub const PROVIDERS: [Provider; 6] = [
         default_model: "auto",
     },
 ];
+
+/// A service that never gets the screenshot (its CLI takes text only).
+pub const TEXT_ONLY_ID: &str = "opencode";
 
 /// The free pool's service id, and the keys its members use.
 pub const POOL_ID: &str = "pool";

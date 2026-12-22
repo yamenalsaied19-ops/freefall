@@ -224,6 +224,7 @@ struct Words {
     verified: &'static str,
     sent: &'static str,
     unconfirmed: &'static str,
+    plan_only: &'static str,
 }
 
 const EN: Words = Words {
@@ -254,6 +255,7 @@ const EN: Words = Words {
     verified: "Done ✓ checked",
     sent: "Sent, not confirmed",
     unconfirmed: "Not confirmed: check it",
+    plan_only: "Plan only: nothing was done",
 };
 
 const AR: Words = Words {
@@ -284,6 +286,7 @@ const AR: Words = Words {
     verified: "تم ✓ وتحققت",
     sent: "أُرسل، دون تأكيد",
     unconfirmed: "غير مؤكَّد: تحقق منه",
+    plan_only: "تخطيط فقط: لم يُنفَّذ شيء",
 };
 
 fn verb(v: &str, arabic: bool) -> &'static str {
@@ -472,6 +475,7 @@ impl Model {
                 let unsure = match result.as_deref() {
                     Some("not_confirmed") => Some(w.unconfirmed),
                     Some("sent_unconfirmed") => Some(w.sent),
+                    Some("plan_only") => Some(w.plan_only),
                     _ => None,
                 };
                 self.done = Some(Done {

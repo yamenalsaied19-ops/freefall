@@ -33,32 +33,26 @@ pub struct Score {
 /// has a Complex preset for complex or coding work; other services use Custom.
 pub const PRESETS: [(&str, &str, &str); 10] = [
     ("openrouter", "fast", "anthropic/claude-haiku-5.5"),
-    ("openrouter", "strong", "anthropic/claude-sonnet-5.5"),
+    ("openrouter", "strong", "anthropic/claude-sonnet-5.6"),
     ("gemini", "fast", "gemini-3.5-flash-lite"),
     ("gemini", "strong", "gemini-4-hydrogen"),
     ("gemini", "complex", "gemini-4-neon"),
     ("anthropic", "fast", "claude-haiku-5-5"),
-    ("anthropic", "strong", "claude-sonnet-5-5"),
+    ("anthropic", "strong", "claude-sonnet-5-6"),
     ("opencode", "fast", "opencode"),
     ("groq", "fast", "openai/gpt-oss-120b"),
     ("pool", "fast", "auto"),
 ];
 
 /// The same model under another service's name, where the benchmark ran it.
-const SAME_MODEL: [(&str, &str, &str, &str); 2] = [
-    (
-        "anthropic",
-        "claude-haiku-5-5",
-        "openrouter",
-        "anthropic/claude-haiku-5.5",
-    ),
-    (
-        "gemini",
-        "gemini-3.1-flash-lite",
-        "openrouter",
-        "google/gemini-3.1-flash-lite",
-    ),
-];
+/// Not Claude on its own service: it runs there with thinking on, which the
+/// benchmark (through OpenRouter, thinking off) did not measure.
+const SAME_MODEL: [(&str, &str, &str, &str); 1] = [(
+    "gemini",
+    "gemini-3.1-flash-lite",
+    "openrouter",
+    "google/gemini-3.1-flash-lite",
+)];
 
 #[derive(Deserialize)]
 struct Picks {
@@ -146,6 +140,8 @@ pub fn switch_target(
     match kind {
         "credits" => other(),
         "busy" | "down" => other().or_else(other_tier),
+        // It cannot see the screen: another service that can.
+        "blind" => other(),
         "slow" => match tier_of(model) {
             Some("fast") => other(),
             _ => fast_of(provider).filter(|&(_, m)| m != model).or_else(other),
@@ -221,7 +217,12 @@ mod tests {
         );
         assert_eq!(score("gemini", "gemini-4-hydrogen"), None);
         assert_eq!(score("gemini", "gemini-4-neon"), None);
-        assert_eq!(score("anthropic", "claude-sonnet-5-5"), None, "not measured: no score");
+        assert_eq!(score("anthropic", "claude-sonnet-5-6"), None, "not measured: no score");
+        assert_eq!(
+            score("anthropic", "claude-haiku-5-5"),
+            None,
+            "measured only with thinking off"
+        );
         assert_eq!(score("openrouter", "made/up"), None);
     }
 
@@ -229,11 +230,11 @@ mod tests {
     fn a_stuck_fast_model_may_hand_over_to_the_strong_one_of_the_same_service() {
         assert_eq!(
             stronger("openrouter", "anthropic/claude-haiku-5.5"),
-            Some("anthropic/claude-sonnet-5.5")
+            Some("anthropic/claude-sonnet-5.6")
         );
-        assert_eq!(stronger("anthropic", "claude-haiku-5-5"), Some("claude-sonnet-5-5"));
+        assert_eq!(stronger("anthropic", "claude-haiku-5-5"), Some("claude-sonnet-5-6"));
         assert_eq!(
-            stronger("openrouter", "anthropic/claude-sonnet-5.5"),
+            stronger("openrouter", "anthropic/claude-sonnet-5.6"),
             None,
             "already strong"
         );
@@ -247,7 +248,7 @@ mod tests {
         );
         assert_eq!(
             stronger("openrouter", "google/gemini-3.1-flash-lite"),
-            Some("anthropic/claude-sonnet-5.5"),
+            Some("anthropic/claude-sonnet-5.6"),
             "a custom fast model escalates too (Gate E: flash-lite ran QuickBooks)"
         );
     }
@@ -269,13 +270,18 @@ mod tests {
         );
         assert_eq!(
             switch_target("busy", "openrouter", haiku, &only_openrouter),
-            Some(("openrouter", "anthropic/claude-sonnet-5.5")),
+            Some(("openrouter", "anthropic/claude-sonnet-5.6")),
             "busy: the other tier of the same service"
         );
         assert_eq!(
-            switch_target("slow", "openrouter", "anthropic/claude-sonnet-5.5", &only_openrouter),
+            switch_target("slow", "openrouter", "anthropic/claude-sonnet-5.6", &only_openrouter),
             Some(("openrouter", haiku)),
             "slow: the fast tier"
+        );
+        assert_eq!(
+            switch_target("blind", "opencode", "opencode", &gemini_too),
+            Some(("gemini", "gemini-3.5-flash-lite")),
+            "text only: a model that sees"
         );
         assert_eq!(
             switch_target("key", "openrouter", haiku, &gemini_too),

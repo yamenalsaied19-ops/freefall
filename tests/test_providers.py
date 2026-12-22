@@ -69,6 +69,38 @@ def test_anthropic_stream(mock, monkeypatch):
     assert p.timing.input_tokens == 12 and p.timing.first_token_at is not None
 
 
+@pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-sonnet-5-6"])
+def test_claude_5_has_room_to_think_and_still_answer(mock, monkeypatch, model):
+    seen = mock(
+        lambda r: sse(
+            [
+                {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "hmm"}},
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "wait 1\n"}},
+                {"type": "message_stop"},
+            ]
+        )
+    )
+    p = get_provider(f"anthropic:{model}", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
+    assert "".join(collect(p)) == "wait 1\n", "thinking is never a command"
+    body = json.loads(seen[0].content)
+    assert body["max_tokens"] > 4096 and body["output_config"] == {"effort": "low"}
+    assert "thinking" not in body and "temperature" not in body
+
+
+def test_older_claude_requests_are_unchanged():
+    from freefall.providers.anthropic import build_payload
+
+    body = build_payload("claude-haiku-4-5", [], (), 600)
+    assert body["max_tokens"] == 600 and "output_config" not in body
+
+
+def test_a_claude_refusal_is_an_error_not_an_empty_turn(mock, monkeypatch):
+    mock(lambda r: sse([{"type": "message_delta", "delta": {"stop_reason": "refusal"}}, {"type": "message_stop"}]))
+    p = get_provider("anthropic:claude-sonnet-5-6", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
+    with pytest.raises(ProviderError, match="declined"):
+        collect(p)
+
+
 def test_gemini_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(

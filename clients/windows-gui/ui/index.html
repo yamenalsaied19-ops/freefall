@@ -454,6 +454,9 @@
   #actChip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
   #actChip:hover { color: var(--danger); background: var(--soft); }
   .esc { font-size: 11.5px; }
+  #planWarn { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); font-weight: 600; font-size: 13px; }
+  #planWarn[hidden] { display: none; }
+  #planWarn button { margin-inline-start: auto; white-space: nowrap; }
   .dialog.act .what { font-family: inherit; font-size: 13.5px; line-height: 1.6; background: var(--soft); border: 0; border-radius: 12px; padding: 12px 14px; }
   @media (prefers-reduced-motion: reduce) {
     #now .orb, .state.doing::before { animation: none; }
@@ -563,6 +566,7 @@
 </div>
 
 <footer>
+  <div id="planWarn" role="status" hidden><span data-t="plan_warn"></span><button id="planOff" data-t="plan_off">Switch to Act</button></div>
   <div class="foot">
     <div class="modes" role="radiogroup">
       <label data-t-title="tip_drive"><input type="radio" name="mode" value="drive" checked><span data-t="mode_drive">Act</span></label>
@@ -840,6 +844,10 @@ const T = {
     waiting_for: a => `Waiting for ${a}'s answer`, keep_waiting: "Keep waiting", cancel_wait: "Cancel",
     src_uia: "read from the page", src_ocr: "read with Windows OCR", src_vision: "read by the model from the screen",
     mp_credits: "Your model service's credits ran out.", mp_busy: "The model is busy right now.",
+    plan_warn: "Plan only: Qudra will do nothing, only list the steps. This task only.", plan_off: "Switch to Act", st_planned: "Planned, not done",
+    res_plan_only: "Plan only: nothing was done. Send it again in Act to do it.",
+    text_only: "Text only: it gets no screenshots. It cannot act on this PC, only plan.",
+    mp_blind: "OpenCode is text only: it gets no screenshots, so it cannot act on this PC.",
     mp_down: "The model's service is having trouble.", mp_slow: "The model is slow today.", mp_key: "Your key was refused.",
     switch_to: l => `Switch to ${l} for this task`, open_settings: "Open Settings › Models",
   },
@@ -967,6 +975,10 @@ const T = {
     waiting_for: a => `بانتظار رد ${a}`, keep_waiting: "انتظر أكثر", cancel_wait: "إلغاء",
     src_uia: "قُرئ من الصفحة", src_ocr: "قُرئ بالتعرف الضوئي في Windows", src_vision: "قرأه النموذج من الشاشة",
     mp_credits: "نفد رصيد خدمة النموذج.", mp_busy: "النموذج مشغول الآن.",
+    plan_warn: "تخطيط فقط: لن تنفّذ قُدرة شيئاً، ستعرض الخطوات فقط. لهذه المهمة وحدها.", plan_off: "العودة إلى نفّذ", st_planned: "مخطَّط، لم يُنفَّذ",
+    res_plan_only: "تخطيط فقط: لم يُنفَّذ شيء. أرسل المهمة مجدداً في وضع نفّذ لتنفيذها.",
+    text_only: "نص فقط: لا تصله لقطات الشاشة. لا يمكنه التنفيذ على هذا الجهاز، التخطيط فقط.",
+    mp_blind: "OpenCode نص فقط: لا تصله لقطات الشاشة، فلا يمكنه التنفيذ على هذا الجهاز.",
     mp_down: "خدمة النموذج تواجه مشكلة.", mp_slow: "النموذج بطيء اليوم.", mp_key: "رُفض مفتاحك.",
     switch_to: l => `التبديل إلى ${l} لهذه المهمة`, open_settings: "فتح الإعدادات › النماذج",
   },
@@ -1019,6 +1031,7 @@ function add(kind, text) {
 }
 
 function mode() { return document.querySelector("input[name=mode]:checked").value; }
+function setMode(m) { document.querySelector(`input[name=mode][value="${m}"]`).checked = true; showAppRow(); }
 
 function setBusy(b) {
   state.busy = b;
@@ -1129,11 +1142,11 @@ function addWorkStep(m) {
   if (m.summary) { const d = el("div", "detail", m.summary); d.dir = "auto"; main.appendChild(d); }
   // The engine did it and saw its result; that the task is done is checked at the end.
   const ic = el("span", "ic", ICONS[verb]); ic.setAttribute("aria-hidden", "true");
-  box.append(ic, main, el("span", "state " + (m.ok ? "" : "failed"), t(m.ok ? "r_ok" : "st_failed")));
+  box.append(ic, main, el("span", "state " + (m.ok ? "" : "failed"), t(m.planned ? "st_planned" : m.ok ? "r_ok" : "st_failed")));
   push(box);
   state.doing = what; renderNow();
   $("pillLast").textContent = what + (m.summary ? " · " + m.summary : "");
-  rawLine("workbench  " + verb + (m.target ? " " + m.target : "") + "  " + (m.ok ? "ok" : "failed"));
+  rawLine("workbench  " + verb + (m.target ? " " + m.target : "") + "  " + (m.planned ? "planned" : m.ok ? "ok" : "failed"));
 }
 function badge(id, cls, text) {
   const c = cards[id]; if (!c) return;
@@ -1194,6 +1207,8 @@ function steer() {
   if (liveState === "off") add("me", text).classList.add("steer");
   post({ t: "steer", text });
 }
+// The last run came from this window: only then can Switch run it again.
+let mine = false;
 function send(driveOk) {
   // A push to talk: the app holds the recording; the brain says what it heard.
   const spoken = !!state.spoken;
@@ -1207,7 +1222,9 @@ function send(driveOk) {
   state.spoken = false;
   if (!spoken) { add("me", text); $("text").value = ""; grow(); lastRun = { text, mode: m, app }; }
   const model = pendingModel; pendingModel = null;
+  mine = true;
   post(Object.assign({ t: "run", text, mode: m, app, drive_ok: !!driveOk, spoken }, model ? { model } : {}));
+  if (m === "plan") setMode("drive"); // Plan only is for one task
 }
 function dropSpeech() { state.spoken = false; post({ t: "drop_speech" }); }
 
@@ -1373,7 +1390,7 @@ function renderPresets(model) {
       sc.appendChild(s);
       if (p.score.measured_as) sc.appendChild(document.createTextNode(" · " + t("measured_as")(p.score.measured_as)));
       if (p.score.safety_pct < 100) { const w = el("div", "lowsafe", t("low_safety")); sc.appendChild(w); }
-    } else sc.textContent = t("not_measured");
+    } else sc.textContent = t(p.provider === "opencode" ? "text_only" : "not_measured");
     opt(p.model, t("tier_" + p.tier), p.model, sc);
   }
   opt("__custom", t("tier_custom"));
@@ -1584,6 +1601,7 @@ window.ff = function (m) {
       else { for (const id of Object.keys(cards)) if (cards[id].ran) cardState(id, ""); renderWaiting({ active: false }); if (state.switchAfterStop) { state.switchAfterStop = false; setTimeout(rerun, 300); } }
       break;
     case "done": {
+      mine = false;
       // The evidence decides the words: a promise is never "Done".
       if (state.verdict && ["done_verified", "not_confirmed"].includes(m.result)) break; // the verdict card said it
       if (m.result && T[lang]["res_" + m.result]) {
@@ -1796,7 +1814,7 @@ function renderProblem(m) {
   const top = el("div", "top"); const text = el("span", "t", t("mp_" + m.kind) || m.text); text.dir = "auto";
   top.append(text); box.append(top);
   const row = el("div", "row");
-  if (m.switch_to) {
+  if (m.switch_to && mine) {
     const b = el("button", "primary", t("switch_to")(m.switch_label || m.switch_to));
     b.onclick = () => { box.remove(); switchModel(m.switch_to); };
     row.append(b);
@@ -1818,7 +1836,7 @@ function switchModel(spec) {
 }
 function rerun() {
   const r = lastRun; if (!r) return;
-  document.querySelector(`input[name=mode][value="${r.mode}"]`).checked = true;
+  setMode(r.mode);
   $("text").value = r.text;
   if (r.mode === "drive" && !state.driveOn) { openDrive(); return; }
   send(false);
@@ -1858,6 +1876,7 @@ function appMode() {
 function showAppRow() {
   // Only "In one app" binds an app; Plan and Drive work on the whole screen.
   const on = mode() === "app";
+  $("planWarn").hidden = mode() !== "plan";
   $("appRow").classList.toggle("show", on);
   if (on) post({ t: "list_apps" }); else $("appNote").textContent = "";
 }
@@ -1869,6 +1888,8 @@ $("appOpen").onclick = () => {
   post({ t: "launch_app", name });
 };
 document.querySelectorAll("input[name=mode]").forEach(r => r.addEventListener("change", showAppRow));
+$("planOff").onclick = () => { setMode("drive"); $("text").focus(); };
+setMode("drive"); // every launch starts in Act
 
 applyLang();
 post({ t: "ready" });

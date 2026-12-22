@@ -343,6 +343,9 @@ pub enum ToUi {
         target: Option<String>,
         ok: bool,
         summary: String,
+        /// Plan only: a step that was written down and never run.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        planned: bool,
     },
     /// A model problem in one sentence, and the one action: switch to
     /// `switch_to` ("provider:model", `switch_label`) for this task, or

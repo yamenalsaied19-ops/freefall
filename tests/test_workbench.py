@@ -17,11 +17,16 @@ import pytest
 
 from brain_host import as_brain_host
 from test_background_recovery import planner
-from test_brain import make
+from test_brain import make as brain_make
 from test_server import ack, client, send, until
 
 from freefall import workbench
 from freefall.commands import Command, Rejected, parse_all
+
+
+def make(script, **cfg):
+    """These tools run for real only outside Plan only (dry-run)."""
+    return brain_make(script, **{"dry_run": False, **cfg})
 
 
 @pytest.fixture

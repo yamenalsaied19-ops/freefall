@@ -113,6 +113,10 @@ def open_steps_feedback(steps: list[str]) -> str:
     )
 
 
+PLAN_ONLY_NOTE = (
+    "Plan only: no page was opened, no file was touched and no code ran, so there is no page text or result to read. "
+    "Never say it was done and never invent what a page says. List the remaining steps, then write done with the plan."
+)
 CHECK_SAID_NO = (
     "You wrote done, but a check of the screen did not find the result. Look at the screenshot: finish what is "
     "missing another way, or say what went wrong. This is the last try."
@@ -1598,6 +1602,9 @@ class Brain:
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
+        if self.cfg.dry_run and (cmd.verb in WORKBENCH_VERBS or cmd.verb in WEB_VERBS):
+            await self._plan_only(cmd, timing, assessment)
+            return
         if cmd.verb in WORKBENCH_VERBS:
             await self._workbench(cmd, timing, assessment)
             return
@@ -1914,8 +1921,38 @@ class Brain:
         self._log("workbench", verb=cmd.verb, ok=result.ok)
         self._finish_timing(timing)
 
+    async def _plan_only(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
+        """Plan only (dry-run): a web, file or code line is noted as a step
+        and nothing else. These run in the brain, not in the client, so the
+        client's own dry-run never saw them: they opened a real Edge window."""
+        if assessment is not None:
+            assessment.cancel()
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "allow"
+        timing.extra["planned"] = True
+        what = cmd.raw if cmd.verb != "run_python" else f"run_python ({len(cmd.args.get('body') or '')} chars)"
+        self.confirmed.append(f"{what} (planned, not run)")
+        if not any(f == PLAN_ONLY_NOTE for f in self.feedback):
+            self.feedback.append(PLAN_ONLY_NOTE)
+        self.print(f"  PLAN {what}")
+        self._log("planned", verb=cmd.verb)
+        try:
+            target = (
+                cmd.args.get("url") or cmd.args.get("path") or (f"[{cmd.args['n']}]" if cmd.args.get("n") else None)
+            )
+            await self._workbench_step(
+                {"verb": cmd.verb, "target": target and workbench._cut(str(target), 200), "ok": True, "summary": ""}
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # the drawer's feedback never fails the step
+            pass
+        self._finish_timing(timing)
+
     def _web_browser(self):
         """Qudra's own Edge window (web/browser.py); tests replace it."""
+        if self.cfg.dry_run:
+            raise RuntimeError("Plan only never opens the browser")
         from ..web import browser
 
         return browser.get()

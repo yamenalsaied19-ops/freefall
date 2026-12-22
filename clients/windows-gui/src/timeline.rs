@@ -350,6 +350,7 @@ impl Timeline {
                 target: target.clone(),
                 ok: *ok,
                 summary: summary.clone(),
+                planned: false, // the controller knows the mode
             }],
             Activity::Checked { cmd_id, ok, evidence } => {
                 let mut evidence = evidence.clone();
@@ -469,6 +470,7 @@ mod tests {
                 target: Some("result.txt".into()),
                 ok: true,
                 summary: "wrote result.txt (5 bytes)".into(),
+                planned: false,
             }]
         );
     }

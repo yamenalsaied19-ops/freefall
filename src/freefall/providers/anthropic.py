@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import re
 from typing import AsyncIterator, Sequence
 
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 API_VERSION = "2023-06-01"
+
+# Claude 5 models think before they answer, and thinking counts against
+# `max_tokens`: a 600-token turn could end before its first command. They get
+# this much more on top of the turn's own limit (billed only when used), at
+# low effort, because the user waits for every turn.
+THINKING_HEADROOM = 4096
+THINKS = re.compile(r"^claude-(haiku|sonnet|opus|fable|mythos)-5(-|$)")
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -26,6 +34,9 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         # Images before the text of the last user turn, as Anthropic recommends.
         convo[-1]["content"] = blocks + convo[-1]["content"]
     payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
+    if THINKS.match(model):
+        payload["max_tokens"] = max_tokens + THINKING_HEADROOM
+        payload["output_config"] = {"effort": "low"}
     if system:
         payload["system"] = system
     return payload
@@ -81,8 +92,11 @@ class AnthropicProvider:
                 self.timing.input_tokens = usage.get("input_tokens")
             elif kind == "message_delta":
                 self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
-                if (ev.get("delta") or {}).get("stop_reason") == "max_tokens":
+                stop = (ev.get("delta") or {}).get("stop_reason")
+                if stop == "max_tokens":
                     self.timing.truncated = True
+                elif stop == "refusal":
+                    raise ProviderError("Claude declined this request. Say it another way, or use another model.")
             elif kind == "error":
                 raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
             elif kind == "message_stop":

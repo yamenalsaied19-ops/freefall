@@ -113,6 +113,7 @@
   .modes button[aria-pressed=true] { background: var(--fill-hi); color: var(--ink); }
   .modes button[data-mode=drive][aria-pressed=true] { background: color-mix(in srgb, var(--warn) 22%, transparent); }
   .bar-foot { display: flex; gap: 14px; padding: 0 16px 10px; color: var(--dim); font-size: 12px; }
+  .bar-foot .warn { color: var(--warn); font-weight: 600; }
   .drive-ask { display: none; border-top: 1px solid var(--edge); padding: 10px 16px 12px; }
   .drive-ask.show { display: block; }
   #driveNotice { color: var(--ink); margin-bottom: 10px; white-space: normal; }
@@ -173,10 +174,11 @@ const T = {
   en: {
     idle: k => `Qudra · ${k}`, stop: "Stop", deny: "Deny", allow: "Allow", allow_task: "Allow for this task",
     ask_title: "Qudra needs your OK", left: s => `Denied in ${s}s`, plan: "Plan", show: "Show me", drive: "Act",
-    placeholder: "What should Qudra do?", steer_ph: "Add a correction — Qudra keeps going", bar_hint: "Enter to run · Esc to close · Tab switches the mode",
+    placeholder: "What should Qudra do?", steer_ph: "Add a correction — Qudra keeps going", bar_hint: "Enter to run · Esc to close · Tab switches Act and Show me",
+    plan_warn: "Plan only: Qudra will do nothing, only list the steps. This task only, then back to Act.",
     cancel: "Cancel", drive_yes: "Allow until I close Qudra", drawer: "Open the chat window",
     working: "Working", thinking: "Thinking", step: (n, m) => `Step ${n} of ${m}`, listening: "Listening… let go to send",
-    heard: s => `“${s}”`, done: "Done", failed: "Couldn't finish", r_answered: "Answered", r_needs_you: "Needs you", r_done_verified: "Confirmed ✓", r_sent_unconfirmed: "Sent, not confirmed", r_not_confirmed: "Not confirmed: check it", esc: "Esc twice stops",
+    heard: s => `“${s}”`, done: "Done", failed: "Couldn't finish", r_answered: "Answered", r_needs_you: "Needs you", r_done_verified: "Confirmed ✓", r_sent_unconfirmed: "Sent, not confirmed", r_not_confirmed: "Not confirmed: check it", r_plan_only: "Plan only: nothing was done", esc: "Esc twice stops",
     v: { click: "Clicking", double: "Double-clicking", right: "Right-clicking", type: "Typing", key: "Pressing", scroll: "Scrolling",
          drag: "Dragging", open: "Opening", wait: "Waiting", focus: "Focusing", move: "Moving", other: "Working" },
     l: { "Waiting for the model": "Waiting for the model", Thinking: "Thinking", Working: "Working", "Waiting for you": "Waiting for you", Paused: "Paused" },
@@ -184,10 +186,11 @@ const T = {
   ar: {
     idle: k => `قُدرة · ${k}`, stop: "إيقاف", deny: "رفض", allow: "سماح", allow_task: "سماح لهذه المهمة",
     ask_title: "تحتاج قُدرة إلى موافقتك", left: s => `يُرفض بعد ${s} ث`, plan: "خطة", show: "أرني", drive: "نفّذ",
-    placeholder: "ماذا تريد أن تفعل قُدرة؟", steer_ph: "أضف تصحيحًا — تواصل قُدرة العمل", bar_hint: "Enter للتنفيذ · Esc للإغلاق · Tab لتبديل الوضع",
+    placeholder: "ماذا تريد أن تفعل قُدرة؟", steer_ph: "أضف تصحيحًا — تواصل قُدرة العمل", bar_hint: "Enter للتنفيذ · Esc للإغلاق · Tab للتبديل بين نفّذ وأرني",
+    plan_warn: "تخطيط فقط: لن تنفّذ قُدرة شيئاً، ستعرض الخطوات فقط. لهذه المهمة وحدها ثم تعود إلى نفّذ.",
     cancel: "إلغاء", drive_yes: "السماح حتى أغلق قُدرة", drawer: "فتح نافذة المحادثة",
     working: "يعمل", thinking: "يفكر", step: (n, m) => `الخطوة ${n} من ${m}`, listening: "أستمع… اترك المفتاح للإرسال",
-    heard: s => `«${s}»`, done: "تم", failed: "لم تكتمل", r_answered: "تمت الإجابة", r_needs_you: "بانتظارك", r_done_verified: "مؤكَّد ✓", r_sent_unconfirmed: "أُرسل، دون تأكيد", r_not_confirmed: "غير مؤكَّد: تحقق منه", esc: "Esc مرتين للإيقاف",
+    heard: s => `«${s}»`, done: "تم", failed: "لم تكتمل", r_answered: "تمت الإجابة", r_needs_you: "بانتظارك", r_done_verified: "مؤكَّد ✓", r_sent_unconfirmed: "أُرسل، دون تأكيد", r_not_confirmed: "غير مؤكَّد: تحقق منه", r_plan_only: "تخطيط فقط: لم يُنفَّذ شيء", esc: "Esc مرتين للإيقاف",
     v: { click: "ينقر", double: "ينقر مرتين", right: "ينقر بالزر الأيمن", type: "يكتب", key: "يضغط", scroll: "يمرر",
          drag: "يسحب", open: "يفتح", wait: "ينتظر", focus: "يركز", move: "يحرك", other: "يعمل" },
     l: { "Waiting for the model": "بانتظار النموذج", Thinking: "يفكر", Working: "يعمل", "Waiting for you": "بانتظارك", Paused: "متوقف مؤقتاً" },
@@ -201,7 +204,8 @@ const t = k => T[lang][k];
 
 const st = { s: "idle", busy: false, hotkey: "Ctrl+Alt+Space", driveNotice: "", step: 0, max: 0, label: "", what: "",
   ask: null, askTimer: null, doneTimer: null, driveOn: false, mode: "drive", listening: false };
-try { const m = localStorage.getItem("ff_bar_mode"); if (m === "plan" || m === "show" || m === "drive") st.mode = m; } catch (_) {}
+// Every launch starts in Act: an old saved mode is never brought back.
+try { localStorage.removeItem("ff_bar_mode"); } catch (_) {}
 
 function applyLang() {
   document.documentElement.lang = lang;
@@ -209,7 +213,6 @@ function applyLang() {
   document.querySelectorAll("[data-t]").forEach(e => e.textContent = t(e.dataset.t));
   document.querySelectorAll("[data-t-title]").forEach(e => e.title = t(e.dataset.tTitle));
   $("q").placeholder = t("placeholder");
-  $("barHint").textContent = t("bar_hint");
   $("listenText").textContent = t("listening");
   $("askTitle").textContent = t("ask_title");
   $("idleHint").textContent = t("idle")(st.hotkey);
@@ -255,8 +258,11 @@ function renderWork() {
 // ---- The command bar
 function renderModes() {
   document.querySelectorAll(".modes button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === st.mode)));
+  const plan = st.mode === "plan";
+  $("barHint").textContent = t(plan ? "plan_warn" : "bar_hint");
+  $("barHint").className = plan ? "warn" : "";
 }
-function setMode(m) { st.mode = m; try { localStorage.setItem("ff_bar_mode", m); } catch (_) {} renderModes(); $("driveAsk").classList.remove("show"); }
+function setMode(m) { st.mode = m; renderModes(); $("driveAsk").classList.remove("show"); }
 document.querySelectorAll(".modes button").forEach(b => b.onclick = () => { setMode(b.dataset.mode); $("q").focus(); });
 function openBar() {
   if (st.ask) return;
@@ -289,11 +295,13 @@ function runBar(driveOk) {
   st.s = ""; st.what = ""; st.step = 0; st.max = 0;
   st.busy = true; renderWork(); show("work");
   post({ t: "bar_run", text, mode: st.mode, drive_ok: !!driveOk });
+  if (st.mode === "plan") setMode("drive"); // Plan only is for one task
 }
 $("q").addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); runBar(false); }
   else if (e.key === "Escape") { e.preventDefault(); closeBar(); }
-  else if (e.key === "Tab") { e.preventDefault(); setMode({ drive: "show", show: "plan", plan: "drive" }[st.mode] || "drive"); }
+  // Plan only is never one stray Tab away: click it, or Shift+Tab to it.
+  else if (e.key === "Tab") { e.preventDefault(); if (e.shiftKey) document.querySelector(".modes button[data-mode=plan]").focus(); else setMode(st.mode === "drive" ? "show" : "drive"); }
 });
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && st.s === "bar") { e.preventDefault(); closeBar(); }

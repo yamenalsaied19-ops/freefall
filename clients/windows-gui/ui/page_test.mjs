@@ -203,6 +203,43 @@ assert.equal(runs().length, 2, "asked again");
 assert.ok($("actChip").hidden);
 document.querySelector = wasMode;
 
+const drawn = re => assert.ok(chat.children.some(c => re.test(text(c))), String(re));
+// ---- 6b. Plan only: a loud warning, for one task, then back to Act
+const picks = [];
+let on = "plan";
+document.querySelector = q => {
+  const m = /value="(\w+)"/.exec(q);
+  if (!m) return Object.assign(makeEl(), { value: on });
+  return { set checked(_) { on = m[1]; picks.push(on); } };
+};
+$("planOff").onclick();
+assert.equal(on, "drive");
+on = "plan";
+vm.runInContext("showAppRow()", ctx);
+assert.equal($("planWarn").hidden, false, "Plan only is never silent");
+go("plan this");
+assert.equal(runs().at(-1).mode, "plan");
+assert.equal(on, "drive", "the next task acts again");
+assert.ok($("planWarn").hidden);
+send({ t: "work_step", verb: "web_open", target: "https://example.com", ok: true, summary: "", planned: true });
+drawn(/Planned, not done$/);
+send({ t: "done", ok: true, result: "plan_only" });
+drawn(/Plan only: nothing was done/);
+// A task from the quick bar failed: Switch must not run this window's older task again.
+send({ t: "model_problem", kind: "blind", text: "x", switch_to: "gemini:gemini-3.5-flash-lite" });
+drawn(/no screenshots[\s\S]*Open Settings/);
+document.querySelector = wasMode;
+assert.match(script, /setMode\("drive"\); \/\/ every launch starts in Act/);
+
+// ---- 6c. the quick bar: Act at launch, no saved mode, Tab never reaches Plan only
+const bar = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "island.html"), "utf8");
+new vm.Script([...bar.matchAll(/<script>([\s\S]*?)<\/script>/g)].pop()[1]);
+assert.match(bar, /mode: "drive", listening/);
+assert.match(bar, /localStorage\.removeItem\("ff_bar_mode"\)/);
+assert.doesNotMatch(bar, /[gs]etItem\("ff_bar_mode"/);
+assert.match(bar, /if \(st\.mode === "plan"\) setMode\("drive"\)/);
+assert.match(bar, /setMode\(st\.mode === "drive" \? "show" : "drive"\)/);
+
 // ---- 7. both languages say the same things; Act is the default; no emoji icons
 const T = vm.runInContext("T", ctx);
 const missing = (a, b) => Object.keys(a).filter(k => !(k in b));

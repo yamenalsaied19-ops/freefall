@@ -16,12 +16,17 @@ import threading
 
 import pytest
 
-from test_brain import make
+from test_brain import make as brain_make
 
 from freefall import workbench
 from freefall.commands import Command, Rejected, parse_line
 from freefall.web import browser as web_browser
 from freefall.web import edge, guard, page, safety, sensitive
+
+
+def make(script, **cfg):
+    """These tools run for real only outside Plan only (dry-run)."""
+    return brain_make(script, **{"dry_run": False, **cfg})
 
 
 # ------------------------------------------------------------------ parser
@@ -307,6 +312,35 @@ def test_a_done_after_a_failed_web_open_does_not_end_the_task():
     result = asyncio.run(brain.run("read"))
     assert len(provider.calls) == 2 and result.summary == "could not open it"
     assert "did not run, done included" in told(provider)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'web_open "https://example.com"', "web_read", "web_click #1", 'web_type #1 "shoes" enter', 'web_select #1 "a"',
+        "web_back", "web_scroll down", 'fetch "https://example.com"', 'read_file "a.txt"', 'list_dir "."',
+    ],
+)  # fmt: skip
+def test_plan_only_never_touches_a_page_or_a_file(line, monkeypatch):
+    """15:37 on 2026-12-22: Plan only opened a real Edge window and clicked."""
+    brain, provider, backend, _ = brain_make([line + "\n", 'done "the plan"\n'], dry_run=True)
+
+    async def boom(*a, **k):
+        raise AssertionError("must not run")
+
+    for name in ("_web", "_workbench", "_ask_web", "_ask_workbench"):
+        monkeypatch.setattr(brain, name, boom)
+    steps = []
+
+    async def step(s):
+        steps.append(s)
+
+    brain._workbench_step = step
+    asyncio.run(brain.run("plan it"))
+    assert not backend.posted and [s["verb"] for s in steps] == [line.split()[0]]
+    assert "(planned, not run)" in told(provider) and "Plan only: no page was opened" in told(provider)
+    with pytest.raises(RuntimeError, match="Plan only"):
+        brain._web_browser()
 
 
 def test_guide_mode_refuses_web_lines():
