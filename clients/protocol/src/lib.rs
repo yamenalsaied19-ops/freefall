@@ -64,6 +64,8 @@ pub mod ev {
     pub const MODEL_SLOW: &str = "model.slow";
     /// The task pauses until its model is back (only with `MODEL_WAITING_CAPABILITY`).
     pub const MODEL_WAITING: &str = "model.waiting";
+    /// The task waits for the user's next words (only with `STANDBY_CAPABILITY`).
+    pub const TASK_STANDBY: &str = "task.standby";
     pub const TASK_WAITING: &str = "task.waiting";
     pub const TASK_ANSWER: &str = "task.answer";
     pub const OCR_REQUEST: &str = "ocr.request";
@@ -99,7 +101,7 @@ pub const CLIENT_TO_BRAIN: [&str; 22] = [
     ev::OCR_RESULT,
     ev::INPUT_STEER,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 26] = [
+pub const BRAIN_TO_CLIENT: [&str; 27] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -121,6 +123,7 @@ pub const BRAIN_TO_CLIENT: [&str; 26] = [
     ev::MODEL_ACTIVE,
     ev::MODEL_SLOW,
     ev::MODEL_WAITING,
+    ev::TASK_STANDBY,
     ev::TASK_WAITING,
     ev::TASK_ANSWER,
     ev::OCR_REQUEST,
@@ -141,6 +144,8 @@ pub const PROGRESS_CAPABILITY: &str = "progress";
 /// The client shows that a task waits for its model (`model.waiting`) and
 /// gives the task that time back.
 pub const MODEL_WAITING_CAPABILITY: &str = "model.waiting";
+/// The client can hold a task open until the user speaks (`task.standby`).
+pub const STANDBY_CAPABILITY: &str = "task.standby";
 /// Drive on the whole screen: the client sends element tables of the window
 /// in front (its control names and values, never a password field, nothing
 /// off screen) and the names of the open apps.
@@ -404,6 +409,9 @@ pub struct AxElements {
     /// The apps with an open window, topmost first (`ax.front` only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_apps: Option<Vec<OpenApp>>,
+    /// Why the table is empty (`ax.front` only): a code and counts, no names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// The window in front: its app and its title, both visible on the screen.
@@ -582,6 +590,17 @@ pub struct ModelWaiting {
     pub lost_s: f64,
 }
 
+/// `task.standby`: the user ends this task, not the model. Its work is over
+/// and it waits for their words (active), or they gave more work.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TaskStandby {
+    pub active: bool,
+    #[serde(default)]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+}
+
 /// `task.waiting`: "Waiting for <app>'s answer" (active), or the wait is over.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct TaskWaiting {
@@ -668,7 +687,7 @@ pub struct TaskUpdated {
     /// Only on a finished task that called a model: what it spent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TaskUsage>,
-    /// Only on a finished task: answered | done_verified | sent_unconfirmed |
+    /// Only on a finished task: answered | done_verified | sent_unconfirmed | not_confirmed |
     /// couldnt_finish (the brain's evidence.py).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
@@ -704,6 +723,7 @@ pub enum BrainEvent {
     ModelActive(ModelActive),
     ModelSlow(ModelSlow),
     ModelWaiting(ModelWaiting),
+    TaskStandby(TaskStandby),
     LiveState(brain::LiveState),
     LiveTranscript(brain::LiveTranscript),
     LiveActivity(brain::LiveActivity),
@@ -764,6 +784,9 @@ impl BrainEvent {
             ev::MODEL_SLOW => data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::ModelSlow),
             ev::MODEL_WAITING => {
                 data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::ModelWaiting)
+            }
+            ev::TASK_STANDBY => {
+                data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::TaskStandby)
             }
             ev::LIVE_STATE => data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::LiveState),
             ev::LIVE_TRANSCRIPT => {

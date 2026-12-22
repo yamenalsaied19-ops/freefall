@@ -491,8 +491,14 @@ fn wait_for_task<T: Transport>(
     let mut last_frame = Duration::ZERO;
     // While the model is out the brain pauses the task and its own time
     // limit; the same time is given back here (the brain bounds it).
+    let limit = budget;
     let mut budget = budget;
+    // The task waits for the user (task.standby): no time limit, no frames.
+    let mut standby = false;
     loop {
+        if standby {
+            budget = elapsed().saturating_add(limit);
+        }
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
             break;
@@ -517,6 +523,10 @@ fn wait_for_task<T: Transport>(
                 let more = (w.wait_s + w.lost_s).clamp(0.0, 900.0) + 5.0;
                 budget = budget.saturating_add(Duration::from_secs_f64(more));
             }
+            Some(BrainEvent::TaskStandby(s)) => {
+                standby = s.active;
+                last_frame = Duration::ZERO; // more work starts with a new frame
+            }
             // The brain refused the request before any task existed: no task
             // will ever end, so stop now with its words instead of waiting
             // out --seconds and saying "timed out".
@@ -528,6 +538,9 @@ fn wait_for_task<T: Transport>(
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
+        if standby {
+            continue;
+        }
         if now >= budget {
             break;
         }
@@ -875,6 +888,41 @@ mod tests {
             let outcome = wait_for_task(&mut c, budget, false, || clock.next().unwrap_or(budget));
             assert_eq!(outcome, Err(message.to_string()), "{client} {code}");
         }
+    }
+
+    #[test]
+    fn a_task_that_waits_for_the_user_has_no_time_limit() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let run = |standby: bool| {
+            let (transport, mut brain) = mem_pair();
+            let mut c = Client::new(ClientConfig::new("t"), transport, fakes::backends(None).0);
+            let mut n = 0;
+            let mut send = |kind: &str, data: serde_json::Value| {
+                n += 1;
+                brain.send_text(encode(kind, Some("s_1"), 0.0, n, &data)).unwrap();
+            };
+            send(ev::SESSION_CREATED, json!({"session": "s_1", "brain": "test"}));
+            c.start(Duration::from_secs(1)).unwrap();
+            let label = json!({"label": "Waiting for you"});
+            send(ev::TASK_STANDBY, json!({"active": standby, "result": "not_confirmed"}));
+            send(ev::LABEL_UPDATED, label.clone());
+            send(ev::LABEL_UPDATED, label);
+            send(
+                ev::TASK_UPDATED,
+                json!({"task_id": 1, "state": "done", "title": "t", "notes": []}),
+            );
+            // Each look at the clock is 20 s later; the limit is 60 s.
+            let mut t = 0;
+            wait_for_task(&mut c, Duration::from_secs(60), false, || {
+                t += 20;
+                Duration::from_secs(t)
+            })
+        };
+        assert_eq!(run(true), Ok(()));
+        assert_eq!(run(false), Err(TASK_TIMEOUT.into()));
     }
 
     #[test]

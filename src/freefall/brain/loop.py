@@ -90,12 +90,10 @@ SLOW_MODEL_S = 20.0
 # How long one task may wait in total for a model that is out (busy, down, no
 # connection). The waits do not count against the task's own time limit.
 MODEL_PAUSE_MAX_S = 600.0
-# A done refused as a mere promise (evidence.py): this many times, then the
-# run ends as "couldn't finish" instead of spending every turn on it.
-MAX_PROMISES = 2
-# done while the checklist still has open steps: refused this many times,
-# then reported as not finished (never as done).
-MAX_OPEN_DONE = 2
+# A refused `done` (unfinished steps, no visible effect, a check that did not
+# agree, only a promise) gets this many more tries in one task, whatever the
+# reasons: then the task ends as Not confirmed instead of claiming it again.
+MAX_DONE_REPAIRS = 1
 # Turns run out with open checklist steps: add EXTRA_TURNS (and time), at most
 # MAX_EXTENSIONS times, only while the task's spend is under the app's budget.
 EXTRA_TURNS = 8
@@ -110,11 +108,16 @@ def open_steps_feedback(steps: list[str]) -> str:
     listed = "; ".join(steps[:6])
     return (
         f"You wrote done, but your checklist still has unfinished steps: {listed}. "
-        "Do them now. If a step is already finished, send the checklist again with it marked [x] together with "
-        "done; if a step turned out to be unneeded, send the checklist without it."
+        "Do them now and look at the result. Ticking a step does not do it: the screen is checked at the end. "
+        "If a step turned out to be unneeded, send the checklist without it."
     )
 
 
+CHECK_SAID_NO = (
+    "You wrote done, but a check of the screen did not find the result. Look at the screenshot: finish what is "
+    "missing another way, or say what went wrong. This is the last try."
+)
+NOT_CHECKED = "the model says it is done, but nothing could check it: look at the screen yourself"
 PROMISE_FEEDBACK = (
     "You wrote done, but you only said you would do it: nothing was written and nothing on screen changed. "
     "A promise is not done. If the user asked you to write something (an ad, a reply, a summary) and named no "
@@ -237,11 +240,12 @@ class BrainConfig:
     budget_usd: float | None = None
     dry_run: bool = True
     verify_done: bool = True
-    done_threshold: float = 0.5  # step_done below this: keep going, or report unverified
+    done_threshold: float = 0.8  # step_done at or above this: confirmed. Below: never a success
+    doubt_threshold: float = 0.5  # below this the check says no: one more try. Between the two it is unsure
     # After a turn that acted but did not say done, ask step_done about the
     # whole task while the next planner turn starts; at or above this the task
     # ends verified and that turn's commands never run. None disables it.
-    early_done_threshold: float | None = 0.8
+    early_done_threshold: float | None = 0.9
     replan_check: bool | None = None  # default: on in live mode only
     replan_min_area: float = 0.02  # changes smaller than this share of the frame never trigger needs_replan
     answer_wait_s: float = 90.0  # wait_answer: one period; Keep waiting adds one more, twice at most
@@ -558,7 +562,6 @@ class Brain:
         # this run; how many times a done was refused as a mere promise.
         self._acted_in_run = False
         self._sent_in_run = False
-        self._promises_refused = 0
         # The no-effect guard: the screen's perceptual hash and window count
         # when the turn began (stability.py), so a caret blink is not progress.
         self._turn_start: tuple[int | None, object] = (None, None)
@@ -582,7 +585,16 @@ class Brain:
         self.check_open_targets = False
         self._answer_before: Frame | None = None
         self.ocr_problem: str | None = None  # "language_missing": Windows has no OCR for the reply's language
-        self._open_done_refused = 0
+        self._done_repairs = 0  # refused dones that got another try (MAX_DONE_REPAIRS)
+        self._held_says: list[str] = []  # success claims kept back until the check at the end
+        self._pending_ticks: list[dict] | None = (
+            None  # a checklist sent with an action: shown once a newer screen was seen
+        )
+        self._skip_why = "interrupted"  # why the rest of this turn's lines are skipped
+        self._user_took_over = False
+        self.hold_deadline: Callable[[bool], None] | None = (
+            None  # the session's time limit, off while the task waits for the user
+        )
         self._extensions = 0
         # What this task has spent so far in USD (None: not known); the session sets it.
         self.spent: Callable[[], float | None] = lambda: None
@@ -679,6 +691,13 @@ class Brain:
                 self._target_pending = False
                 self._refocus_target = None
                 self._log("refocus", line="", result="pending_cleared", reason=reason)
+        if reason == "command rejected":
+            self._skip_why = "an earlier line did not run"
+        elif reason == "needs_replan":
+            self._skip_why = "the screen changed"
+        else:
+            self._skip_why = "interrupted"
+            self._user_took_over = True
         self.interrupted.set()
         self._log("interrupt", reason=reason)
 
@@ -1495,7 +1514,7 @@ class Brain:
         for `assessment`; a fast line checked again gets the same keywords."""
         if self._stopping():
             self._not_run(cmd)
-            self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
+            self.confirmed.append(f"{cmd.as_written} (skipped: {self._skip_why})")
             if assessment is not None:
                 assessment.cancel()
             return
@@ -1505,12 +1524,28 @@ class Brain:
             if assessment is not None:
                 assessment.cancel()
             items = checklist.parse(cmd.args.get("text", ""))
-            if items and items != self._checklist_items:
+            if self.stands_by:  # waiting for the user is what the task does at its end, not a step to tick
+                items = [i for i in items if not evidence.waits_for_user(i["text"])]
+            if items and self._turn_mutated and any(i["state"] == "done" for i in items):
+                # Ticked in the same reply as the action: the model has not
+                # seen its result. It counts once a newer screen was there.
+                self._pending_ticks = items
+            elif items and items != self._checklist_items:
+                self._pending_ticks = None
                 self._checklist_items = items
                 await self._checklist(items)
             timing.dispatched_t = self.clock.now()
             self._finish_timing(timing)
             return
+        if cmd.verb == "say" and (kept := self._keep_back(cmd)) is not cmd:
+            if kept is None:
+                if assessment is not None:
+                    assessment.cancel()
+                self.confirmed.append("say (kept back: success is told once, after the check)")
+                timing.dispatched_t = self.clock.now()
+                self._finish_timing(timing)
+                return
+            cmd = kept
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
@@ -2189,6 +2224,7 @@ class Brain:
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
             window=table.window if table is not None else None,
             open_apps=table.open_apps if table is not None else None,
+            no_elements=table.why if table is not None else "",
         )
         if table and (filled := table.filled_fields()):
             parts["hints"] = list(parts["hints"]) + [
@@ -2234,6 +2270,8 @@ class Brain:
             request_t=request_t,
             context=logged,
             elements=len(table) if table else 0,
+            **({"elements_why": table.why} if table is not None and not len(table) and table.why else {}),
+            **self._keep_frame(f"t{turn:02d}", frame),
         )
 
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
@@ -2788,6 +2826,13 @@ class Brain:
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
         return answers[0].probability
 
+    def _keep_frame(self, name: str, frame: Frame | None) -> dict:
+        """The screenshot the model got, kept for debugging when the user
+        turned that on (telemetry.frames): {"screenshot": file name}."""
+        keep = getattr(self.telemetry, "frame", None)
+        kept = keep(name, frame.jpeg) if keep is not None and frame is not None else None
+        return {"screenshot": kept} if kept else {}
+
     async def _slow_watch(self) -> None:
         await asyncio.sleep(SLOW_MODEL_S)
         name = str(getattr(self.provider, "name", "") or getattr(self.provider, "spec", "") or "the model")
@@ -3011,6 +3056,64 @@ class Brain:
         )
         self._log("steer", chars=len(text))
 
+    def _keep_back(self, cmd: Command) -> Command | None:
+        """A `say` that claims success while the task acts on the screen is
+        kept back (None): the user is told once, after the check. A question
+        behind such a claim is still asked, without the claim."""
+        text = cmd.args["text"]
+        acted = self._acted_in_run or self._turn_mutated
+        if not acted or self.cfg.guide or self.cfg.dry_run or not evidence.is_success(text):
+            return cmd
+        self._held_says.append(text)
+        self._log("say_kept_back", chars=len(text))
+        rest = evidence.without_success(text) if ("?" in text or "؟" in text) else ""
+        if "?" not in rest and "؟" not in rest:
+            return None
+        return replace(cmd, args={**cmd.args, "text": rest}, raw=f"say {quote(rest)}")
+
+    def _try_again(self, turn: int, *feedback: str) -> bool:
+        """A refused `done` gets another turn, MAX_DONE_REPAIRS times per task."""
+        if self._done_repairs >= MAX_DONE_REPAIRS or not (turn < self.cfg.max_turns or self._extend(turn)):
+            return False
+        self._done_repairs += 1
+        self.feedback.extend(feedback)
+        self._done_summary = None
+        return True
+
+    async def _standing_by(self, active: bool, result: RunResult | None = None) -> None:
+        """The task waits for the user's next words (the session tells the app: task.standby)."""
+
+    async def _stand_by(self, result: RunResult) -> bool:
+        """The work is over but the user said the task ends when they say so:
+        wait for their words (no model calls, no time limit, nothing held
+        down). True when they gave more work, False when they ended it."""
+        self._log("stand_by", status=result.status, outcome=result.outcome)
+        if self.hold_deadline is not None:
+            self.hold_deadline(True)
+        await self._standing_by(True, result)
+        heard = len(self.steered)
+        while len(self.steered) == heard and not self.killswitch.stopped:
+            await asyncio.sleep(0.2)
+        if self.hold_deadline is not None:
+            self.hold_deadline(False)
+        if self.killswitch.stopped or evidence.ends_it(self.steered[-1]):
+            self._log("stand_by_end", by="user")
+            return False
+        await self._standing_by(False)
+        words = "\n".join(self.steered[heard:])
+        self._log("stand_by_end", by="more work", chars=len(words))
+        # A new leg of the same task: its own tries, plan and claims.
+        self.task = f"{self._first_task}\nThe part above is over. The user now says: {words}"
+        self.feedback = ["The user gave you the next part of the task. Do only that now."]
+        self._done_summary = self._answer = self._wait_end = self._pending_ticks = None
+        self._done_repairs = 0
+        self._checklist_items, self._held_says = [], []
+        self._acted_in_run = self._worked_in_run = self._sent_in_run = False
+        self.said, self._said_seen = [], 0
+        now = self.clock.now()
+        await self.ring.wait_for(lambda f: f.t > now, 5.0)
+        return True
+
     def _only_promised(self, summary: str) -> bool:
         """Nothing acted in this run, and all Freefall wrote is a promise
         ("I'll write it now"): the deliverable is missing."""
@@ -3018,6 +3121,14 @@ class Brain:
             return False
         words = [*self.said, summary]
         return any(evidence.is_promise(w) for w in words) and not evidence.delivered(self.said)
+
+    async def _show_ticks(self) -> None:
+        """The checklist sent with the last turn's actions, now that a newer
+        screen was seen. Dropped when a line of that turn did not run."""
+        items, self._pending_ticks = self._pending_ticks, None
+        if items and not self._refused_turn and items != self._checklist_items:
+            self._checklist_items = items
+            await self._checklist(items)
 
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
@@ -3043,6 +3154,7 @@ class Brain:
             return None
         p = answers[0].probability
         self.print(f"step_done p={p:.2f} ({answers[0].backend}, {answers[0].latency_ms:.0f} ms)")
+        self._log("done_check", ok=p >= self.cfg.done_threshold, p=round(p, 3), backend=answers[0].backend)
         return p
 
     # -------------------------------------------------------------------- run
@@ -3050,6 +3162,22 @@ class Brain:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error.
         A run that acts holds the acting lock (safety/acting.py) throughout."""
+        self._first_task = task
+        self.stands_by = not self.cfg.guide and not self.cfg.dry_run and evidence.stands_by(task)
+        if self.stands_by:
+            self.hints.append(
+                "The user said this task ends only when they say so. Do the rest, then write done: Freefall then "
+                "waits for their next words by itself. Waiting is not a checklist step."
+            )
+        result = await self._leg(task)
+        while self.stands_by and result.status in ("done", "unverified", "asked") and await self._stand_by(result):
+            before = result
+            result = await self._leg(self.task)
+            result.turns += before.turns
+            result.commands += before.commands
+        return result
+
+    async def _leg(self, task: str) -> RunResult:
         with self.acting():
             try:
                 return await self._run(task)
@@ -3107,13 +3235,20 @@ class Brain:
                 while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
                     await asyncio.sleep(0.1)
                 self.interrupted.clear()
-                self.feedback.append("The user interrupted; re-check the screen before acting.")
+                if self._user_took_over:
+                    self.feedback.append("The user interrupted; re-check the screen before acting.")
+                elif self._skip_why == "an earlier line did not run":
+                    self.feedback.append(
+                        "The lines after it in that reply were skipped. Look at the new screenshot before you act."
+                    )
+                self._user_took_over = False
             if (why := await self._wait_frames()) is not None:
                 result.status, result.error = "error", f"the app stopped sending the screen: {why}"
                 self.print(f"stopped: {result.error}")
                 break
             turn += 1
             await self._turn_started(turn, self.cfg.max_turns)
+            await self._show_ticks()
             early = None
             if (
                 self._turn_mutated
@@ -3281,28 +3416,24 @@ class Brain:
                 result.summary = self._wait_end
                 result.error = self._wait_end
                 break
+            if self._done_summary is not None:
+                await self._show_ticks()  # the check below looks at a screen from after the actions
             if self._done_summary is not None and self._only_promised(self._done_summary):
                 # Gate B: "سأكتب الإعلان الآن" then done, at step 1, with nothing
                 # written and nothing done. A promise is never done.
-                self._promises_refused += 1
                 self.print("done refused: the model only promised to do it")
                 self._escalate("the model only promised to do it")
                 self._log("done_check", ok=False, reason="promise without a deliverable")
-                if self._promises_refused <= MAX_PROMISES and turn < self.cfg.max_turns:
-                    self.feedback.append(PROMISE_FEEDBACK)
-                    self._done_summary = None
+                if self._try_again(turn, PROMISE_FEEDBACK):
                     continue
                 result.status, result.summary = "unverified", self._done_summary
                 result.error = "the model only said it would do it, and produced nothing"
                 break
             if self._done_summary is not None and (open_steps := self.open_steps()):
                 # The plan still has unfinished steps: that is not done.
-                self._open_done_refused += 1
                 self.print(f"done refused: {len(open_steps)} checklist steps still open")
                 self._log("done_check", ok=False, reason="open checklist steps", open=len(open_steps))
-                if self._open_done_refused <= MAX_OPEN_DONE and (turn < self.cfg.max_turns or self._extend(turn)):
-                    self.feedback.append(open_steps_feedback(open_steps))
-                    self._done_summary = None
+                if self._try_again(turn, open_steps_feedback(open_steps)):
                     continue
                 result.status, result.summary = "unverified", self._done_summary
                 result.error = "the plan still had unfinished steps: " + "; ".join(open_steps[:4])
@@ -3321,21 +3452,26 @@ class Brain:
                     # (public #624): that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")
                     self._log("done_check", ok=False, reason="no visible change after the last action")
-                    self.feedback.append(
-                        "You wrote done, but your last action changed nothing on screen, so it did not take "
-                        "effect. If the task was already complete before it, reply with done alone; "
-                        "otherwise try another way."
-                    )
                     if self._after_repeat(changes0, result):
                         break
-                    if turn < self.cfg.max_turns:
-                        self._done_summary = None
+                    if self._try_again(
+                        turn,
+                        "You wrote done, but your last action changed nothing on screen, so it did not take "
+                        "effect. If the task was already complete before it, reply with done alone; "
+                        "otherwise try another way.",
+                    ):
                         continue
                     result.status, result.summary = "unverified", summary
-                    result.error = "model said done but its last action changed nothing on screen (no turns left)"
+                    result.error = "model said done but its last action changed nothing on screen"
                     break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
+                claims = evidence.is_success(summary) or any(map(evidence.is_success, self._held_says))
+                if p is None and self._verify_held is None and not self._acted_in_run and not claims:
+                    # Nothing was done on screen and nothing is claimed: the
+                    # words are the answer, and there is no effect to check.
+                    result.status, result.summary = "done", summary
+                    break
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
                     result.status, result.summary = "unverified", summary
@@ -3343,7 +3479,7 @@ class Brain:
                         f"model said done but the app held the screen until the deadline ({self._verify_held}), "
                         "so it was not checked"
                         if self._verify_held
-                        else "model said done but step_done returned no verdict"
+                        else NOT_CHECKED
                     )
                     break
                 if p is not None and p < self.cfg.done_threshold:
@@ -3351,19 +3487,26 @@ class Brain:
                     # attempt before a retry, including a skipped last turn.
                     if not self.cfg.dry_run and self._after_repeat(changes0, result):
                         break
-                    if not self.cfg.dry_run and turn < self.cfg.max_turns:
-                        self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
-                        self.feedback.append(
-                            f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
+                    doubted = p < self.cfg.doubt_threshold  # unsure is no reason to do it again
+                    if (
+                        not self.cfg.dry_run
+                        and doubted
+                        and self._try_again(
+                            turn,
+                            *([] if self._app_check() else [CHECK_SAID_NO]),
                         )
-                        self._done_summary = None
+                    ):
+                        self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         continue
-                    why = "dry-run: the screen never changes" if self.cfg.dry_run else "no turns left"
+                    why = "dry-run: the screen never changes" if self.cfg.dry_run else "it was tried again already"
+                    why = why if doubted or self.cfg.dry_run else "the check was not sure"
                     result.status = "unverified"
                     result.summary = summary
                     result.error = (
                         f"model said done but step_done p={p:.2f} < {self.cfg.done_threshold} "
                         f"(the latest screenshot does not show the claimed effect; {why})"
+                        if doubted or self.cfg.dry_run
+                        else "the model says it is done, but the check of the screen was not sure"
                     )
                     break
                 result.status, result.summary = "done", summary
@@ -3378,7 +3521,8 @@ class Brain:
             acted=(self._acted_in_run or self._wait_end is not None) and not self.cfg.dry_run and not self.cfg.guide,
             verified=result.verified_p is not None and result.verified_p >= self.cfg.done_threshold,
             sent=self._sent_in_run,
-            said=self.said + ([result.summary] if result.status == "done" and result.summary else []),
+            worked=self._worked_in_run,
+            said=self.said + ([result.summary] if result.status in ("done", "unverified") and result.summary else []),
         )
         if self._answer is not None and result.status == "done":
             result.outcome = evidence.ANSWERED
@@ -3394,8 +3538,12 @@ class Brain:
         result.timings = self.timings
         for t in self.timings:
             self._log("timing", **t.to_dict())
+        if result.status in ("done", "unverified") and result.summary in (None, "", "done") and self._held_says:
+            result.summary = self._held_says[-1]  # a done without words: what it had said
         self._log(
             "run_done",
+            outcome=result.outcome,
+            **self._keep_frame("end", self.ring.newest()),
             status=result.status,
             summary=result.summary,
             turns=turn,

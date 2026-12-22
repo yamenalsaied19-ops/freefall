@@ -175,10 +175,10 @@ const T = {
     placeholder: "What should Qudra do?", steer_ph: "Add a correction — Qudra keeps going", bar_hint: "Enter to run · Esc to close · Tab switches Plan / Drive",
     cancel: "Cancel", drive_yes: "Allow Drive for this task", drawer: "Open the chat window",
     working: "Working", thinking: "Thinking", step: (n, m) => `Step ${n} of ${m}`, listening: "Listening… let go to send",
-    heard: s => `“${s}”`, done: "Done", failed: "Couldn't finish", r_answered: "Answered", r_needs_you: "Needs you", r_done_verified: "Done ✓ checked", r_sent_unconfirmed: "Sent, not confirmed", esc: "Esc twice stops",
+    heard: s => `“${s}”`, done: "Done", failed: "Couldn't finish", r_answered: "Answered", r_needs_you: "Needs you", r_done_verified: "Done ✓ checked", r_sent_unconfirmed: "Sent, not confirmed", r_not_confirmed: "Not confirmed: check it", esc: "Esc twice stops",
     v: { click: "Clicking", double: "Double-clicking", right: "Right-clicking", type: "Typing", key: "Pressing", scroll: "Scrolling",
          drag: "Dragging", open: "Opening", wait: "Waiting", focus: "Focusing", move: "Moving", other: "Working" },
-    l: { "Waiting for the model": "Waiting for the model", Thinking: "Thinking", Working: "Working", Paused: "Paused" },
+    l: { "Waiting for the model": "Waiting for the model", Thinking: "Thinking", Working: "Working", "Waiting for you": "Waiting for you", Paused: "Paused" },
   },
   ar: {
     idle: k => `قُدرة · ${k}`, stop: "إيقاف", deny: "رفض", allow: "سماح", allow_task: "سماح لهذه المهمة",
@@ -186,10 +186,10 @@ const T = {
     placeholder: "ماذا تريد أن تفعل قُدرة؟", steer_ph: "أضف تصحيحًا — تواصل قُدرة العمل", bar_hint: "Enter للتنفيذ · Esc للإغلاق · Tab للتبديل بين الخطة والقيادة",
     cancel: "إلغاء", drive_yes: "السماح بالقيادة لهذه المهمة", drawer: "فتح نافذة المحادثة",
     working: "يعمل", thinking: "يفكر", step: (n, m) => `الخطوة ${n} من ${m}`, listening: "أستمع… اترك المفتاح للإرسال",
-    heard: s => `«${s}»`, done: "تم", failed: "لم تكتمل", r_answered: "تمت الإجابة", r_needs_you: "بانتظارك", r_done_verified: "تم ✓ وتحققت", r_sent_unconfirmed: "أُرسل، دون تأكيد", esc: "Esc مرتين للإيقاف",
+    heard: s => `«${s}»`, done: "تم", failed: "لم تكتمل", r_answered: "تمت الإجابة", r_needs_you: "بانتظارك", r_done_verified: "تم ✓ وتحققت", r_sent_unconfirmed: "أُرسل، دون تأكيد", r_not_confirmed: "غير مؤكَّد: تحقق منه", esc: "Esc مرتين للإيقاف",
     v: { click: "ينقر", double: "ينقر مرتين", right: "ينقر بالزر الأيمن", type: "يكتب", key: "يضغط", scroll: "يمرر",
          drag: "يسحب", open: "يفتح", wait: "ينتظر", focus: "يركز", move: "يحرك", other: "يعمل" },
-    l: { "Waiting for the model": "بانتظار النموذج", Thinking: "يفكر", Working: "يعمل", Paused: "متوقف مؤقتاً" },
+    l: { "Waiting for the model": "بانتظار النموذج", Thinking: "يفكر", Working: "يعمل", "Waiting for you": "بانتظارك", Paused: "متوقف مؤقتاً" },
   },
 };
 const $ = id => document.getElementById(id);
@@ -373,7 +373,8 @@ window.ff = function (m) {
       // The evidence decides the words: a promise is never "Done".
       st.busy = false;
       const ok = !!m.ok && m.result !== "couldnt_finish";
-      done(ok, ok ? (t("r_" + m.result) || t("done")) : (m.error || t("failed")));
+      const unsure = m.result === "not_confirmed" || m.result === "sent_unconfirmed";
+      done(ok && !unsure, ok || unsure ? (t("r_" + m.result) || t("done")) : (m.error || t("failed")));
       break;
     }
   }

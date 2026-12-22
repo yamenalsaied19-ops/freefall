@@ -209,6 +209,7 @@ fn client_payloads_fit_the_spec() {
                 title: "notes.txt - Notepad".into(),
             }),
             open_apps: Some(vec![OpenApp::default()]),
+            why: Some("no_window".into()),
         },
     );
     keys_fit(

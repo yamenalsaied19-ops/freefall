@@ -99,6 +99,7 @@ class ElementTable:
     truncated: bool = False
     t: float = field(default_factory=time.monotonic)
     window: tuple[str, str] | None = None  # (app, title) of the window in front (ax.front)
+    why: str = ""  # why the table of the window in front is empty (ax.front): a code, then counts
     open_apps: list[str] = field(default_factory=list)  # `WhatsApp (minimized)`, topmost first (ax.front)
 
     def get(self, n: int) -> dict | None:
@@ -219,6 +220,7 @@ def parse_table(data: dict) -> ElementTable:
         truncated=data.get("truncated") is True or capped,
         window=_window(data.get("window")),
         open_apps=_open_apps(data.get("open_apps")),
+        why=(_clean_text(data.get("why")) or "")[:200] if not out else "",
     )
 
 

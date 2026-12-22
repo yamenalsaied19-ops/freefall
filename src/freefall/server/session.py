@@ -221,7 +221,9 @@ def followup_target(rows, task: str) -> bool:
 def last_question(assistant: str) -> str | None:
     """The last sentence of Qudra's turn that asks something, or None."""
     last = re.sub(
-        r"^(?:Answered|Done \(verified\)|Done|Sent, not confirmed|Couldn't finish|Needs you):\s*", "", assistant
+        r"^(?:Answered|Done \(verified\)|Done|Not confirmed|Sent, not confirmed|Couldn't finish|Needs you):\s*",
+        "",
+        assistant,
     )
     if "?" not in last and "؟" not in last:
         return None
@@ -237,7 +239,9 @@ def pending_yes(rows, task: str) -> str | None:
     if CLARIFY_EN in rows[-1][1] or CLARIFY_AR in rows[-1][1]:
         return None  # our own "what exactly?" is not an offer to say yes to
     last = re.sub(
-        r"^(?:Answered|Done \(verified\)|Done|Sent, not confirmed|Couldn't finish|Needs you):\s*", "", rows[-1][1]
+        r"^(?:Answered|Done \(verified\)|Done|Not confirmed|Sent, not confirmed|Couldn't finish|Needs you):\s*",
+        "",
+        rows[-1][1],
     )
     if "?" not in last and "؟" not in last:
         return None
@@ -404,8 +408,8 @@ def service_name(model: str) -> str:
 def failure_message(result) -> str:
     """What the user sees when a planned task ends without `done`: the
     status in plain words, plus the error when there is one (keys scrubbed,
-    one line). "without verification" is kept for a model that said done
-    without the screen showing it."""
+    one line). "Not confirmed" is kept for a model that said done
+    without a check that agreed."""
     reason = " ".join(redact(result.error or "").split())
     if result.status == "error":
         model = getattr(result, "failed_model", "")
@@ -428,7 +432,7 @@ def failure_message(result) -> str:
     elif result.status == "stopped":
         text = "Task stopped" + (f": {result.summary}" if result.summary and result.summary != "stopped" else "")
     else:
-        text = "Task ended without verification" + (f": {reason}" if reason else "")
+        text = "Not confirmed" + (f": {reason}" if reason else "")
     return text[:300]
 
 
@@ -444,7 +448,7 @@ def failure_note(result, message: str) -> str:
     model's claim, marked as unverified so it never reads as a success."""
     if result.status == "unverified" and result.summary:
         claim = " ".join(redact(result.summary).split())
-        return f"Not verified: {claim}"[:300]
+        return f"Not confirmed: {claim}"[:300]
     return message
 
 
@@ -468,14 +472,13 @@ def model_names(**specs) -> dict[str, str]:
 def verified(result) -> dict | None:
     """task.verified for a planner task that said done: whether a separate
     check of the screen agreed. None for other endings (failed, stopped, asked)."""
-    p = result.verified_p
-    p = None if p is None else round(min(max(float(p), 0.0), 1.0), 3)
     summary = redact(result.summary or "")[:500]
     extra = {"summary": summary} if summary else {}
     if result.status == "unverified":
-        return {"status": "unverified", "p": p, **extra}
+        return {"status": "unverified", **extra}
     if result.status == "done":
-        return {"status": "verified" if p is not None else "unchecked", "p": p, **extra}
+        # Only a check that ran and agreed counts; an answer needs none.
+        return {"status": "verified" if result.outcome == evidence.DONE_VERIFIED else "unchecked", **extra}
     return None
 
 
@@ -627,7 +630,11 @@ class Session:
             from ..telemetry import Telemetry
 
             self.telemetry = Telemetry(
-                cfg.runs_dir, self.clock, session_id=time.strftime("%Y%m%d-%H%M%S-") + self.id, private=True
+                cfg.runs_dir,
+                self.clock,
+                session_id=time.strftime("%Y%m%d-%H%M%S-") + self.id,
+                private=True,
+                frames=getattr(cfg, "debug_frames", False),
             )
 
     async def emit(self, kind, **data):
@@ -1674,7 +1681,13 @@ class Session:
                     if (at := limit.when()) is not None:
                         limit.reschedule(at + seconds)
 
+                def hold(on):
+                    # Waiting for the user: no time limit; a new one once they speak.
+                    now = asyncio.get_running_loop().time()
+                    limit.reschedule(None if on else now + self.cfg.max_seconds)
+
                 b.extend_deadline = extend
+                b.hold_deadline = hold
                 await self.fresh(allow_held=True)
                 self.planning = b
                 try:
@@ -1693,6 +1706,7 @@ class Session:
                             hint = routines.handoff(b, routine)
                             b = self.planning = self.brain(planning=True)
                             b.extend_deadline = extend
+                            b.hold_deadline = hold
                             b.hints.append(hint)
                             b.private_hints.append(hint)
                             result = await b.run(routine.request)

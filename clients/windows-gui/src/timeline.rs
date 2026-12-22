@@ -232,6 +232,9 @@ pub struct Timeline {
     secret_focus: bool,
     /// A push to talk: the first task title is what the brain heard.
     awaiting_words: bool,
+    /// A done is the model's claim: its card waits here for the verdict
+    /// (task.verified shows the words with it, once).
+    held_done: Option<Card>,
 }
 
 impl Timeline {
@@ -242,6 +245,7 @@ impl Timeline {
             max: max_turns,
             secret_focus: false,
             awaiting_words: false,
+            held_done: None,
         }
     }
 
@@ -270,7 +274,12 @@ impl Timeline {
                         // A new field may have focus now.
                         self.secret_focus = card.name.as_deref().is_some_and(is_secret_name);
                     }
-                    out.push(ToUi::Step { card });
+                    if card.verb == "done" {
+                        self.held_done = Some(card);
+                    } else {
+                        self.held_done = None; // it went on: that done was refused
+                        out.push(ToUi::Step { card });
+                    }
                 }
                 out
             }
@@ -308,6 +317,8 @@ impl Timeline {
                 }
                 .into(),
             }],
+            // The verdict says it, not an error line.
+            Activity::BrainError { code, .. } if code == "unverified" => Vec::new(),
             Activity::BrainError { message, .. } => vec![ToUi::Line {
                 kind: "error".into(),
                 text: crate::brand::rename(message),
@@ -334,10 +345,29 @@ impl Timeline {
                 ok: *ok,
                 summary: summary.clone(),
             }],
-            Activity::Verified { status, p } => vec![ToUi::Verified {
-                status: status.clone(),
-                p: *p,
-            }],
+            Activity::Verified { status, summary } => {
+                let held = self.held_done.take().and_then(|c| c.text);
+                vec![ToUi::Verified {
+                    status: status.clone(),
+                    summary: summary.clone().filter(|s| !s.trim().is_empty() && s != "done").or(held),
+                }]
+            }
+            Activity::Standby {
+                active,
+                result,
+                summary,
+            } => {
+                self.held_done = None;
+                vec![ToUi::Standby {
+                    active: *active,
+                    result: result.clone(),
+                    summary: summary.clone(),
+                }]
+            }
+            // No verdict came (Guide, or an older brain): the words as they were.
+            Activity::Outcome { result } if result != "couldnt_finish" => {
+                self.held_done.take().map(|card| ToUi::Step { card }).into_iter().collect()
+            }
             Activity::Model { role, model } => vec![ToUi::Model {
                 role: role.clone(),
                 model: model.clone(),
@@ -575,6 +605,42 @@ mod tests {
     }
 
     #[test]
+    fn a_done_waits_for_its_verdict_and_is_told_once() {
+        let done = |text: &str| Activity::Batch {
+            steps: vec![Step {
+                cmd_id: "c1".into(),
+                line: format!("done \"{text}\""),
+                element: None,
+            }],
+        };
+        let shown = |v: &[ToUi]| v.iter().filter(|m| matches!(m, ToUi::Step { .. })).count();
+        let mut t = Timeline::new(6);
+        assert_eq!(shown(&t.on(&done("I opened the chat"))), 0, "a claim is not news");
+        assert_eq!(
+            t.on(&Activity::Verified {
+                status: "unverified".into(),
+                summary: None
+            }),
+            [ToUi::Verified {
+                status: "unverified".into(),
+                summary: Some("I opened the chat".into())
+            }]
+        );
+        let end = |r: &str| Activity::Outcome { result: r.into() };
+        assert_eq!(shown(&t.on(&end("not_confirmed"))), 0, "once");
+        // No verdict (Guide): the words as they were. A failure never shows them.
+        t.on(&done("It is blue"));
+        assert_eq!(shown(&t.on(&end("answered"))), 1);
+        t.on(&done("I opened it"));
+        assert_eq!(shown(&t.on(&end("couldnt_finish"))), 0);
+        let unverified = Activity::BrainError {
+            code: "unverified".into(),
+            message: "Not confirmed".into(),
+        };
+        assert!(t.on(&unverified).is_empty(), "no red error for it");
+    }
+
+    #[test]
     fn checklist_verification_and_model_reach_the_page() {
         use freefall_client_core::activity::ChecklistEntry;
         let mut t = Timeline::new(6);
@@ -589,11 +655,11 @@ mod tests {
         assert_eq!(
             t.on(&Activity::Verified {
                 status: "verified".into(),
-                p: Some(0.9)
+                summary: Some("Opened Chrome".into())
             }),
             [ToUi::Verified {
                 status: "verified".into(),
-                p: Some(0.9)
+                summary: Some("Opened Chrome".into())
             }]
         );
         assert_eq!(

@@ -240,7 +240,9 @@ class LocalDecider:
                 elif q.name == "needs_replan":
                     a.probability = 0.1
                 else:
-                    a.probability = 0.5
+                    # It never sees the screen, so it cannot judge this
+                    # (step_done above all): no verdict, never a 50% guess.
+                    a.probability = None
             elif q.kind == "choice":
                 opts = q.options or []
                 words = set(re.findall(r"\w+", text.lower()))

@@ -285,6 +285,16 @@ def ws_logger() -> logging.Logger:
     return log
 
 
+async def _prune_frames(cfg):
+    """Debug screenshots go after 24 h: checked at start (also when the switch
+    is off again) and every 10 minutes while the brain runs."""
+    from ..telemetry import prune_frames
+
+    while getattr(cfg, "log_sessions", False):
+        await asyncio.to_thread(prune_frames, cfg.runs_dir)
+        await asyncio.sleep(600)
+
+
 async def serve(host, port, cfg):
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
@@ -294,8 +304,10 @@ async def serve(host, port, cfg):
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
+            tidy = asyncio.create_task(_prune_frames(cfg))
             try:
                 await asyncio.Future()
             finally:
+                tidy.cancel()
                 # Before the control server closes: it would wait for them.
                 await hub.cancel_control()

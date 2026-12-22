@@ -596,6 +596,7 @@
     <label class="field check"><input type="checkbox" id="devOn"><span data-t="dev_on">Show developer details (coordinates, raw log)</span></label>
     <h3 data-t="sec_about">About &amp; diagnostics</h3>
     <dl class="about" id="about" dir="ltr"><dt>Version</dt><dd id="abVersion">–</dd><dt>Build</dt><dd id="abBuild">–</dd><dt>Engine</dt><dd id="abEngine">–</dd><dt>Log</dt><dd id="abLog">–</dd></dl>
+    <label class="field check"><input type="checkbox" id="framesOn"><span data-t="frames_on">Debugging: keep the screenshots the model got (this PC only, deleted after 24 hours)</span></label>
     <div class="inline"><button id="openLogs" type="button" data-t="open_logs">Open log folder</button></div>
     <div class="note" id="setNote"></div>
     <div class="row">
@@ -688,8 +689,8 @@ const T = {
     send_sites: "More sites Smart Auto may send to", send_sites_help: "Already included:",
     allow_task: "Allow for this task",
     auto: (s, a) => "✓ " + ({ routine: "Routine step (low risk)", smart: "Allowed by Smart Auto", app: `Allowed: ${a.name} is trusted`, task: "Allowed for this task", site: `Allowed: sending to ${a.name}` }[a.why] || "Allowed") + " · " + s,
-    plan: "Plan", verified: p => p == null ? "Checked: done ✓" : `Checked: done ✓ (${Math.round(p * 100)}%)`,
-    unverified: "Qudra could not confirm it is done: check the screen.",
+    plan: "Plan", verified: "Confirmed ✓",
+    unverified: "Not confirmed: check the screen", reports: s => `Qudra reports: ${s}`, standby: "Waiting for you: write the next step, or \"stop\" to end.",
     model_title: (role, m) => ({ planner: "Plans with", pointer: "Points with", checker: "Checks safety with" }[role] || role) + " " + m,
     e_app_missing: n => `${n} is not open, and Qudra could not find its window. Open it and try again (details in the raw log).`,
     e_app_not_started: n => `Qudra tried to open ${n}, but no window appeared. Check the app's name, or open it yourself and try again.`,
@@ -699,13 +700,15 @@ const T = {
     tab_now: "Now", tab_receipts: "Receipts", tab_skills: "Skills", tab_history: "History", tab_budget: "Budget",
     spend_title: "Today's spend: open Budget", no_receipts: "No tasks yet today. Each finished task leaves a receipt here.",
     no_history: "Nothing here yet.", search_ph: "Search tasks", clear: "Clear", clear_sure: "Clear all? Click again",
-    o_done: "Done ✓", o_stopped: "Stopped", o_failed: "Couldn't finish", o_answered: "Answered", o_asked: "Needs you", o_sent: "Sent, not confirmed",
+    o_done: "Done ✓", o_stopped: "Stopped", o_failed: "Couldn't finish", o_answered: "Answered", o_asked: "Needs you", o_sent: "Sent, not confirmed", o_unconfirmed: "Not confirmed",
     res_answered: "Answered.", res_needs_you: "Needs you: answer the question above.", res_done_verified: "Done ✓ — checked on screen.", res_sent_unconfirmed: "Sent, but Qudra could not confirm it arrived. Check it.",
+    res_not_confirmed: "Not confirmed: Qudra acted, but could not check the result. Look at the screen.",
     res_couldnt_finish: "Couldn't finish: nothing was produced. Try again, or say it another way.",
     m_plan: "Plan only", m_app: "In one app", m_drive: "Drive", m_background: "In one app", m_live: "Live",
     turns_n: n => `${n} ${n === 1 ? "turn" : "turns"}`, secs: n => n < 60 ? `${n} s` : `${Math.floor(n / 60)} min ${n % 60} s`,
     no_price: "price unknown", est: "estimated", tokens: n => `${n.toLocaleString("en")} tokens`,
     by_model: "By model, today", last7: "Last 7 days", limits: "Limits", cap: "Daily cap (USD)",
+    frames_on: "Debugging: keep the screenshots the model got (this PC only, deleted after 24 hours)",
     show_aed: "Show ~AED beside dollars (1 USD = 3.6725 AED)",
     cap_help: "Qudra warns you as today's spend nears the cap. 0 turns the warning off.",
     cap_of: (c) => `of $${c.toFixed(2)} today`, no_cap: "No daily cap", tasks_today: n => `${n} ${n === 1 ? "task" : "tasks"} today`,
@@ -811,8 +814,8 @@ const T = {
     send_sites: "مواقع أخرى يُسمح للوضع التلقائي الذكي بالإرسال إليها", send_sites_help: "مضمّنة مسبقاً:",
     allow_task: "اسمح طوال هذه المهمة",
     auto: (s, a) => "✓ " + ({ routine: "خطوة عادية (خطر منخفض)", smart: "سُمح به تلقائياً (تلقائي ذكي)", app: `سُمح به: ${a.name} موثوق`, task: "سُمح به لهذه المهمة", site: `سُمح به: الإرسال إلى ${a.name}` }[a.why] || "سُمح به") + " · " + s,
-    plan: "الخطة", verified: p => p == null ? "تم التحقق: اكتملت ✓" : `تم التحقق: اكتملت ✓ (${Math.round(p * 100)}٪)`,
-    unverified: "لم تتمكن قُدرة من التأكد من اكتمال المهمة: تحقق من الشاشة.",
+    plan: "الخطة", verified: "مؤكَّد ✓",
+    unverified: "غير مؤكَّد: تحقق من الشاشة", reports: s => `تقول قُدرة: ${s}`, standby: "بانتظارك: اكتب الخطوة التالية، أو «خلاص» للإنهاء.",
     model_title: (role, m) => ({ planner: "يخطط باستخدام", pointer: "يشير باستخدام", checker: "يتحقق من الأمان باستخدام" }[role] || role) + " " + m,
     e_app_missing: n => `التطبيق ${n} غير مفتوح، ولم تجد قُدرة نافذته. افتحه وحاول مجدداً (التفاصيل في السجل الخام).`,
     e_app_not_started: n => `حاولت قُدرة فتح ${n} لكن لم تظهر نافذته. تحقق من اسم التطبيق، أو افتحه بنفسك وحاول مجدداً.`,
@@ -822,13 +825,15 @@ const T = {
     tab_now: "الآن", tab_receipts: "الإيصالات", tab_skills: "المهارات", tab_history: "السجل", tab_budget: "الميزانية",
     spend_title: "إنفاق اليوم: افتح الميزانية", no_receipts: "لا مهام اليوم بعد. كل مهمة تنتهي تترك إيصالاً هنا.",
     no_history: "لا شيء هنا بعد.", search_ph: "ابحث في المهام", clear: "مسح", clear_sure: "مسح الكل؟ انقر مرة أخرى",
-    o_done: "تمت ✓", o_stopped: "أوقفت", o_failed: "لم تكتمل", o_answered: "تمت الإجابة", o_asked: "بانتظارك", o_sent: "أُرسلت، دون تأكيد",
+    o_done: "تمت ✓", o_stopped: "أوقفت", o_failed: "لم تكتمل", o_answered: "تمت الإجابة", o_asked: "بانتظارك", o_sent: "أُرسلت، دون تأكيد", o_unconfirmed: "غير مؤكَّدة",
     res_answered: "تمت الإجابة.", res_needs_you: "بانتظارك: أجب عن السؤال أعلاه.", res_done_verified: "تم ✓ — وتحققت قُدرة من الشاشة.", res_sent_unconfirmed: "أُرسلت، لكن قُدرة لم تتأكد من وصولها. تحقق منها.",
+    res_not_confirmed: "غير مؤكَّدة: نفّذت قُدرة خطوات لكنها لم تتمكن من التحقق من النتيجة. راجع الشاشة.",
     res_couldnt_finish: "لم تكتمل: لم يُنتَج شيء. حاول مجدداً أو صِغها بطريقة أخرى.",
     m_plan: "تخطيط فقط", m_app: "داخل تطبيق واحد", m_drive: "تحكم كامل", m_background: "داخل تطبيق واحد", m_live: "مباشر",
     turns_n: n => `${n} ${n === 1 ? "خطوة" : "خطوات"}`, secs: n => n < 60 ? `${n} ث` : `${Math.floor(n / 60)} د ${n % 60} ث`,
     no_price: "السعر غير معروف", est: "تقديري", tokens: n => `${n.toLocaleString("en")} رمز`,
     by_model: "حسب النموذج، اليوم", last7: "آخر 7 أيام", limits: "الحدود", cap: "الحد اليومي (دولار)",
+    frames_on: "للتشخيص: احفظ لقطات الشاشة التي وصلت إلى النموذج (على هذا الجهاز فقط، وتُحذف بعد 24 ساعة)",
     show_aed: "إظهار ~درهم بجانب الدولار (1 دولار = 3.6725 درهم)",
     cap_help: "تنبّهك قُدرة حين يقترب إنفاق اليوم من الحد. 0 يوقف التنبيه.",
     cap_of: (c) => `من $${c.toFixed(2)} اليوم`, no_cap: "لا حد يومي", tasks_today: n => `${n} ${n === 1 ? "مهمة" : "مهام"} اليوم`,
@@ -1241,6 +1246,13 @@ $("prov").onchange = () => { renderPresets(""); renderKeyState(); };
 $("settingsBtn").onclick = () => { post({ t: "speech_model" }); fillSettings(); $("setNote").textContent = ""; $("key").value = ""; $("setOv").classList.add("show"); $("key").focus(); };
 $("setClose").onclick = () => $("setOv").classList.remove("show");
 // A save from a tab (Budget, Skills): everything else as it is saved now.
+// The end of a task: the verdict first, then the model's words. Without a
+// check that agreed they are its report, not a fact.
+function verdict(status, words) {
+  if (status === "verified") push(el("div", "verified ok", t("verified")));
+  else if (status === "unverified") push(el("div", "verified no", t("unverified")));
+  if (words) add("say", status === "unverified" ? t("reports")(words) : words);
+}
 function saveFromState(extra) {
   post(Object.assign({ t: "save_settings", provider: state.provider, model: state.model, key: "",
     max_turns: state.maxTurns || 0, hotkey: state.hotkey, always_on_top: state.onTop, trust: state.trust || "careful",
@@ -1290,7 +1302,7 @@ window.ff = function (m) {
       state.hotkey = m.hotkey || ""; state.onTop = !!m.always_on_top;
       state.talkKey = m.talk_key || ""; state.talkKeys = m.talk_keys || []; state.voiceLocal = !!m.voice_local;
       state.voice = m.voice || "local"; state.sounds = m.sounds !== false; state.cursorSpeed = m.cursor_speed || "normal"; state.islandIdle = m.island_idle || "always"; renderSpeed();
-      state.cap = typeof m.daily_cap_usd === "number" ? m.daily_cap_usd : 3; state.showAed = m.show_aed !== false; state.instant = m.instant !== false; state.autoModel = m.auto_model !== false;
+      state.cap = typeof m.daily_cap_usd === "number" ? m.daily_cap_usd : 3; state.showAed = m.show_aed !== false; $("framesOn").checked = m.debug_frames === true; state.instant = m.instant !== false; state.autoModel = m.auto_model !== false;
       $("instantOn").checked = state.instant; $("aedOn").checked = state.showAed;
       $("autoModel").checked = state.autoModel !== false;
       if (document.activeElement !== $("capIn")) $("capIn").value = state.cap;
@@ -1325,8 +1337,12 @@ window.ff = function (m) {
     case "checklist": renderChecklist(m.items || []); break;
     case "auto_allowed": add("log", t("auto")(m.summary, m.allowed || {})); break;
     case "verified":
-      if (m.status === "verified") push(el("div", "verified ok", t("verified")(m.p)));
-      else if (m.status === "unverified") push(el("div", "verified no", t("unverified")));
+      verdict(m.status, m.summary);
+      break;
+    case "standby":
+      if (!m.active) break;
+      verdict(m.result === "done_verified" ? "verified" : m.result === "not_confirmed" || m.result === "sent_unconfirmed" ? "unverified" : "unchecked", m.summary);
+      push(el("div", "notice", t("standby")));
       break;
     case "model": models[m.role] = m.model; renderModel(); break;
     case "hotkey":
@@ -1409,7 +1425,7 @@ window.ff = function (m) {
       // The evidence decides the words: a promise is never "Done".
       if (m.result && T[lang]["res_" + m.result]) {
         add(m.result === "couldnt_finish" ? "error" : "log", t("res_" + m.result));
-        if (m.ok || m.result === "couldnt_finish") break;
+        if (m.ok || ["couldnt_finish", "not_confirmed", "sent_unconfirmed"].includes(m.result)) break;
       }
       if (m.ok) { if (!m.result) add("log", t("done_ok")); break; }
       // Our own sentence for a known failure; the app name is shown as text only.
@@ -1432,6 +1448,7 @@ if (window.__ffLook) look(window.__ffLook);
 function dev(on) { document.documentElement.classList.toggle("dev", on); $("devOn").checked = on; }
 $("devOn").onchange = () => { try { localStorage.setItem("ff_dev", $("devOn").checked ? "1" : ""); } catch (_) {} dev($("devOn").checked); };
 dev((() => { try { return localStorage.getItem("ff_dev") === "1"; } catch (_) { return false; } })());
+$("framesOn").onchange = () => saveFromState({ debug_frames: $("framesOn").checked });
 $("openLogs").onclick = () => post({ t: "open_logs" });
 
 // ---- Tabs (arrow keys move between them, as tablists do)

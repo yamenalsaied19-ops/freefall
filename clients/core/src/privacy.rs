@@ -328,6 +328,47 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
     (table, truncated)
 }
 
+/// Why `element_table` found nothing: how many nodes the tree had and what
+/// dropped them. Counts only: this goes into logs and traces.
+pub fn why_empty(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> String {
+    #[derive(Default)]
+    struct Seen {
+        nodes: u32,
+        foreign: u32,
+        secure: u32,
+        offscreen: u32,
+        outside: u32,
+        other_role: u32,
+    }
+    fn walk(n: &AxNode, binding: TargetBinding, frame: [u32; 2], s: &mut Seen) {
+        s.nodes += 1;
+        // As element_table: these two drop everything below them.
+        if n.secure {
+            s.secure += 1;
+            return;
+        }
+        if n.owner != Some(binding) {
+            s.foreign += 1;
+            return;
+        }
+        let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
+        if n.offscreen {
+            s.offscreen += 1;
+        } else if cx < 0 || cy < 0 || cx >= frame[0] as i64 || cy >= frame[1] as i64 {
+            s.outside += 1;
+        } else {
+            s.other_role += 1;
+        }
+        n.children.iter().for_each(|c| walk(c, binding, frame, s));
+    }
+    let mut s = Seen::default();
+    roots.iter().for_each(|r| walk(r, binding, frame, &mut s));
+    format!(
+        "nothing_shown: nodes={} other_process={} password={} offscreen={} outside={} no_control={}",
+        s.nodes, s.foreign, s.secure, s.offscreen, s.outside, s.other_role
+    )
+}
+
 /// `client.state.frontmost_app`: the target's name when it is frontmost, else
 /// None. Another app's name never leaves the client.
 /// A focused element's name as `ax_focus.title` carries it: one line of
@@ -468,6 +509,27 @@ mod tests {
             rect,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn an_empty_table_says_why_in_counts_without_names() {
+        let mut win = node("group", "Private chat", APP, [0, 0, 400, 300]);
+        let mut password = node("field", "Secret", APP, [10, 50, 200, 20]);
+        password.secure = true;
+        let mut hidden = node("button", "Hidden", APP, [10, 10, 20, 20]);
+        hidden.offscreen = true;
+        win.children = vec![
+            node("group", "Web view", OTHER, [0, 0, 400, 300]),
+            password,
+            hidden,
+            node("button", "Far", APP, [5000, 5000, 10, 10]),
+        ];
+        assert!(element_table(std::slice::from_ref(&win), APP, [400, 300]).0.is_empty());
+        let why = why_empty(&[win], APP, [400, 300]);
+        assert_eq!(
+            why,
+            "nothing_shown: nodes=5 other_process=1 password=1 offscreen=1 outside=1 no_control=1"
+        );
     }
 
     #[test]

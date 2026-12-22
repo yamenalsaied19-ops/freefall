@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "progress", "model.waiting", "ax.front"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "progress", "model.waiting", "task.standby", "ax.front"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -79,7 +79,7 @@
           "live.state", "live.transcript", "live.activity", "ax.query",
           "task.progress", "task.checklist", "task.verified", "model.active",
           "model.slow", "model.waiting", "task.waiting", "task.answer", "ocr.request", "task.wait", "ocr.result", "live.usage", "input.steer",
-          "workbench.step"
+          "workbench.step", "task.standby"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -125,6 +125,7 @@
         {"if": {"properties": {"type": {"const": "model.active"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelActive"}}}},
         {"if": {"properties": {"type": {"const": "model.slow"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelSlow"}}}},
         {"if": {"properties": {"type": {"const": "model.waiting"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelWaiting"}}}},
+        {"if": {"properties": {"type": {"const": "task.standby"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskStandby"}}}},
         {"if": {"properties": {"type": {"const": "task.waiting"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskWaiting"}}}},
         {"if": {"properties": {"type": {"const": "task.answer"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskAnswer"}}}},
         {"if": {"properties": {"type": {"const": "workbench.step"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WorkbenchStep"}}}},
@@ -413,7 +414,8 @@
         "truncated": {"type": "boolean"},
         "unchanged": {"type": "boolean"},
         "window": {"$ref": "#/$defs/AXWindow"},
-        "open_apps": {"type": "array", "maxItems": 40, "items": {"$ref": "#/$defs/OpenApp"}}
+        "open_apps": {"type": "array", "maxItems": 40, "items": {"$ref": "#/$defs/OpenApp"}},
+        "why": {"type": "string", "maxLength": 200, "description": "ax.front only, with an empty table: why (no_window, resting, changed, read_failed, nothing_shown), then counts. Never a name or a value."}
       },
       "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}]
     },
@@ -540,7 +542,7 @@
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},
         "origin": {"enum": ["user", "model"], "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."},
         "usage": {"$ref": "#/$defs/TaskUsage", "description": "Only on a finished (done or stopped) task that called a model: what it spent."},
-        "result": {"enum": ["answered", "done_verified", "sent_unconfirmed", "couldnt_finish", "needs_you"], "description": "Only on a finished task: the one outcome the evidence supports (src/freefall/evidence.py). answered: nothing on screen changed and Freefall wrote the answer; done_verified: actions ran and the screen check confirmed them; sent_unconfirmed: a send ran but could not be confirmed; needs_you: it asked the user a question and waits for the answer; couldnt_finish: anything else, including a promise or a claim of powers it does not have."}
+        "result": {"enum": ["answered", "done_verified", "sent_unconfirmed", "not_confirmed", "couldnt_finish", "needs_you"], "description": "Only on a finished task: the one outcome the evidence supports (src/freefall/evidence.py). answered: nothing on screen changed and Freefall wrote the answer; done_verified: actions ran and the screen check confirmed them; sent_unconfirmed: a send ran but could not be confirmed; not_confirmed: actions ran and the model says it is done, but no check confirmed it; needs_you: it asked the user a question and waits for the answer; couldnt_finish: anything else, including a promise or a claim of powers it does not have."}
       },
       "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": [], "origin": "user"}]
     },
@@ -583,14 +585,25 @@
     },
     "TaskVerified": {
       "x-events": ["task.verified"], "x-direction": "brain-to-client",
-      "description": "How the end of a planner task was checked, sent before its last task.updated. verified: a separate check of the screen agreed it is done (p: its confidence). unverified: that check did not agree, or could not judge. unchecked: no check ran (turned off, or nothing to judge). Optional for clients.",
+      "description": "How the end of a planner task was checked, sent before its last task.updated. verified: a separate check of the screen agreed it is done (p: its confidence). unverified: that check did not agree, was not sure, or could not judge: never a success. p is no longer sent. unchecked: no check ran (turned off, or nothing to judge). Optional for clients.",
       "type": "object", "required": ["status"], "additionalProperties": false,
       "properties": {
         "status": {"enum": ["verified", "unverified", "unchecked"]},
         "p": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
         "summary": {"type": "string", "maxLength": 500}
       },
-      "examples": [{"status": "verified", "p": 0.92, "summary": "Sent the message to Gemini"}]
+      "examples": [{"status": "verified", "summary": "Sent the message to Gemini"}]
+    },
+    "TaskStandby": {
+      "x-events": ["task.standby"], "x-direction": "brain-to-client",
+      "description": "The user said the task ends only when they say so (\"don't stop until I tell you\"). active true: its work is over (result and summary: how that went) and it waits for the user's next words (input.steer) or their stop; no model runs, no time limit counts and no frames are needed. active false: the user gave more work; send a new frame at once and give the task a new time limit. Sent only to clients with the capability task.standby.",
+      "type": "object", "required": ["active"], "additionalProperties": false,
+      "properties": {
+        "active": {"type": "boolean"},
+        "result": {"enum": ["answered", "done_verified", "sent_unconfirmed", "not_confirmed", "couldnt_finish", "needs_you"]},
+        "summary": {"type": "string", "maxLength": 500}
+      },
+      "examples": [{"active": true, "result": "not_confirmed", "summary": "Opened Notepad"}]
     },
     "ModelSlow": {
       "x-events": ["model.slow"], "x-direction": "brain-to-client",

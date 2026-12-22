@@ -126,4 +126,20 @@ assert.match(text(chat.children[chat.children.length - 1]), /OpenRouter refused 
 send({ t: "key_problem", service: "X", model: "x", state: "<b>" });
 assert.equal(chat.children.length, n + 1, "an unknown state draws nothing");
 
+// ---- 4. verdicts: no percentages; a claim without a check is a report
+const last = () => chat.children[chat.children.length - 1];
+const tail = k => chat.children.slice(-k).map(text).join(" | ");
+send({ t: "verified", status: "verified", summary: "Saved a.txt" });
+assert.match(tail(2), /Confirmed ✓ \| .*Saved a\.txt/);
+send({ t: "verified", status: "unverified", summary: "opened the chat" });
+assert.match(tail(2), /Not confirmed.*\| .*Qudra reports: opened the chat/);
+assert.doesNotMatch(tail(4), /%/);
+const m0 = chat.children.length;
+send({ t: "done", ok: false, result: "not_confirmed", error: null });
+assert.equal(chat.children.length, m0 + 1);
+assert.match(text(last()), /Not confirmed/);
+assert.ok(!last().className.includes("error"), "not confirmed is no error");
+send({ t: "standby", active: true, result: "not_confirmed", summary: "opened it" });
+assert.match(tail(3), /Not confirmed.*Qudra reports: opened it.*Waiting for you/);
+
 console.log("page tests: ok");

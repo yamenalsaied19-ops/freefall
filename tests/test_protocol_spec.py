@@ -291,6 +291,13 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
             frame=[128, 96],
             elements=[{"n": 1, "role": "button", "title": "Search", "x": 10, "y": 10, "w": 20, "h": 10}],
         )
+        # A task that waits for the user's words says so, then goes on.
+        s.capabilities = [*s.capabilities, "task.standby"]
+        from types import SimpleNamespace
+
+        b = s.brain()
+        await b._standing_by(True, SimpleNamespace(outcome="not_confirmed", summary="opened it"))
+        await b._standing_by(False)
         await client_says(s, "computer.input.nack", sent, scope="escape", cmd_ids=[], released=[])
         await s.close()
         return ws.text
@@ -310,6 +317,7 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
         "task.progress",
         "model.active",
         "task.verified",
+        "task.standby",
     } <= kinds
     asks = [f["data"] for f in frames if f["type"] == "confirm.request"]
     assert asks and all(a["category"] == "risk" for a in asks), "a deleting combo is never pre-approvable"

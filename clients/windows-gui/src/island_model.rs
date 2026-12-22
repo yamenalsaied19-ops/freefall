@@ -223,6 +223,7 @@ struct Words {
     needs_you: &'static str,
     verified: &'static str,
     sent: &'static str,
+    unconfirmed: &'static str,
 }
 
 const EN: Words = Words {
@@ -252,6 +253,7 @@ const EN: Words = Words {
     needs_you: "Needs you: see the question",
     verified: "Done ✓ checked",
     sent: "Sent, not confirmed",
+    unconfirmed: "Not confirmed: check it",
 };
 
 const AR: Words = Words {
@@ -281,6 +283,7 @@ const AR: Words = Words {
     needs_you: "بانتظارك: انظر السؤال",
     verified: "تم ✓ وتحققت",
     sent: "أُرسل، دون تأكيد",
+    unconfirmed: "غير مؤكَّد: تحقق منه",
 };
 
 fn verb(v: &str, arabic: bool) -> &'static str {
@@ -466,14 +469,20 @@ impl Model {
                 // The evidence decides the words: a promise never shows "Done".
                 let ok = *ok && result.as_deref() != Some("couldnt_finish");
                 let w = self.words();
+                let unsure = match result.as_deref() {
+                    Some("not_confirmed") => Some(w.unconfirmed),
+                    Some("sent_unconfirmed") => Some(w.sent),
+                    _ => None,
+                };
                 self.done = Some(Done {
                     ok,
-                    text: if ok {
+                    text: if let Some(text) = unsure {
+                        text.to_string()
+                    } else if ok {
                         match result.as_deref() {
                             Some("answered") => w.answered,
                             Some("needs_you") => w.needs_you,
                             Some("done_verified") => w.verified,
-                            Some("sent_unconfirmed") => w.sent,
                             _ => w.done,
                         }
                         .to_string()

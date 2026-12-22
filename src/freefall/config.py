@@ -116,6 +116,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "data_dir",
         "runs_dir",
         "log_sessions",
+        "debug_frames",
         # Which display is captured, and the frame guard's allowed box.
         "display",
         "pointer_guard_box",
@@ -293,6 +294,7 @@ class Config:
 
     # storage
     runs_dir: str = "runs"
+    debug_frames: bool = False  # with log_sessions: keep the screenshots the model got for 24 h, on this PC only
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
     data_dir: str = str(Path.home() / ".freefall")
     # Per-app notes (data_dir/app-notes.json, `freefall notes`): sent to the

@@ -47,7 +47,7 @@ def test_done_with_open_plan_steps_is_refused_until_they_are_finished(monkeypatc
 def test_a_model_that_keeps_saying_done_never_gets_done(monkeypatch):
     end, seen = run_task(monkeypatch, [[OPEN, "wait 300", 'done "poster made"']])
     assert end["state"] != "done", end
-    assert len(seen) == 3, "refused twice, then reported as not finished"
+    assert len(seen) == 2, "one more try, then reported as not confirmed"
 
 
 def test_turns_run_out_with_the_plan_open_more_turns_within_budget(monkeypatch):

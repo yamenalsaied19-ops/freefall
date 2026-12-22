@@ -8,6 +8,10 @@ timestamps. Typed text is stored, so treat runs/ as private.
 `private=True` (the app's traces, %LOCALAPPDATA%\\Freefall\\runs): typed text
 is stored as its length only, keys and tokens are scrubbed, and only the
 newest KEEP_TRACES files are kept.
+
+`frames=True` (off by default, a switch in the app's Settings): the exact
+screenshots the model got are kept beside the traces in `frames/`, on this PC
+only, and deleted after FRAMES_TTL_S.
 """
 
 from __future__ import annotations
@@ -26,6 +30,8 @@ from .clock import SessionClock
 
 
 KEEP_TRACES = 60
+FRAMES_DIR = "frames"
+FRAMES_TTL_S = 24 * 3600
 # The quoted text of a typing line, wherever the line is quoted (a command, a
 # reply, the "Confirmed commands" of the context, feedback).
 _TYPED = re.compile(r"""\b(type|web_type|insert)\b([^"\n]{0,80})(\\?")((?:(?!\3)(?:\\.|[^\n]))*)""", re.S)
@@ -48,6 +54,21 @@ def _private(value: Any) -> Any:
     return value
 
 
+def prune_frames(runs_dir: str | Path, now: float | None = None) -> int:
+    """Delete debug screenshots older than FRAMES_TTL_S. Only the files this
+    module names (`*.jpg` in `frames/`). Returns how many went."""
+    old = (time.time() if now is None else now) - FRAMES_TTL_S
+    gone = 0
+    for p in (Path(runs_dir) / FRAMES_DIR).glob("*.jpg"):
+        try:
+            if p.stat().st_mtime < old:
+                p.unlink()
+                gone += 1
+        except OSError:
+            pass
+    return gone
+
+
 class Telemetry:
     def __init__(
         self,
@@ -56,6 +77,7 @@ class Telemetry:
         session_id: str | None = None,
         enabled: bool = True,
         private: bool = False,
+        frames: bool = False,
     ):
         self.clock = clock
         self.session_id = session_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
@@ -63,6 +85,8 @@ class Telemetry:
         self.path: Path | None = None
         self._fh = None
         self.private = private
+        self.frames = frames
+        self.runs_dir = Path(runs_dir)
         if enabled:
             self.path = Path(runs_dir) / f"{self.session_id}.jsonl"
 
@@ -91,6 +115,21 @@ class Telemetry:
                 old.unlink()
             except OSError:
                 pass
+
+    def frame(self, name: str, jpeg: bytes) -> str | None:
+        """Keep one debug screenshot; None when they are off or cannot be written."""
+        if not (self.frames and self.enabled and jpeg):
+            return None
+        folder = self.runs_dir / FRAMES_DIR
+        path = folder / f"{self.session_id}-{name}.jpg"
+        try:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(jpeg)
+        except OSError:
+            return None
+        return path.name
 
     def event(self, type_: str, **fields: Any) -> None:
         if self._fh is None and self.enabled and self.path is not None:

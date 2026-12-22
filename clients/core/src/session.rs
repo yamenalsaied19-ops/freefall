@@ -201,6 +201,8 @@ pub struct Client<T: Transport> {
     /// Reads of a window that failed in a row, and when to read it again.
     front_failed: (i64, u32),
     front_after: Option<Instant>,
+    /// Why the window in front gave no controls last time (logged on change).
+    last_why: Option<String>,
     table_serial: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
@@ -266,6 +268,7 @@ impl<T: Transport> Client<T> {
             last_table: None,
             front_failed: (0, 0),
             front_after: None,
+            last_why: None,
             table_serial: 0,
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
@@ -477,6 +480,7 @@ impl<T: Transport> Client<T> {
             PROGRESS_CAPABILITY.to_string(),
             WORKBENCH_CAPABILITY.to_string(), // workbench.step and the workbench question
             MODEL_WAITING_CAPABILITY.to_string(),
+            STANDBY_CAPABILITY.to_string(),
         ];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
@@ -672,10 +676,10 @@ impl<T: Transport> Client<T> {
         if let Some(target) = self.binding() {
             let tree = self.b.ax.tree(target, plan.region, size)?;
             let (elements, truncated) = privacy::element_table(&tree, target, size);
-            self.send_table((elements, size, None, Vec::new()), truncated, seq)?;
+            self.send_table((elements, size, None, Vec::new()), truncated, None, seq)?;
         } else if self.front_tables() {
-            let (key, truncated) = self.read_front(plan.region, size);
-            self.send_table(key, truncated, seq)?;
+            let (key, truncated, why) = self.read_front(plan.region, size);
+            self.send_table(key, truncated, why, seq)?;
         }
         Ok(true)
     }
@@ -683,12 +687,16 @@ impl<T: Transport> Client<T> {
     /// The window in front, its elements and the open apps. A window that
     /// cannot be read gives an empty table (never the one before it), and
     /// the run goes on with the screenshot alone.
-    fn read_front(&mut self, region: [f64; 4], size: [u32; 2]) -> (TableKey, bool) {
+    fn read_front(&mut self, region: [f64; 4], size: [u32; 2]) -> (TableKey, bool, Option<String>) {
         let window = self.b.ax.front_window();
         let open = self.b.ax.open_apps();
         let resting =
             |c: &Self, w: &FrontWindow| c.front_failed.0 == w.id && c.front_after.is_some_and(|t| Instant::now() < t);
         let (mut elements, mut truncated) = (Vec::new(), false);
+        let mut why = match &window {
+            None => "no_window".to_string(),
+            Some(_) => "resting: its last reads failed".to_string(),
+        };
         if let Some(w) = window.as_ref().filter(|w| !resting(self, w)) {
             match self.b.ax.front_tree(w, region, size) {
                 // The window in front changed while it was read: its rects no
@@ -696,8 +704,11 @@ impl<T: Transport> Client<T> {
                 Ok(tree) if self.b.ax.front_window().is_some_and(|now| now.id == w.id) => {
                     (elements, truncated) = privacy::element_table(&tree, w.owner, size);
                     self.front_failed = (0, 0);
+                    if elements.is_empty() {
+                        why = privacy::why_empty(&tree, w.owner, size);
+                    }
                 }
-                Ok(_) => {}
+                Ok(_) => why = "changed: another window came to the front while it was read".into(),
                 Err(e) => {
                     let n = if self.front_failed.0 == w.id {
                         self.front_failed.1 + 1
@@ -709,13 +720,19 @@ impl<T: Transport> Client<T> {
                         self.front_after = Some(Instant::now() + FRONT_REST);
                     }
                     self.log.push(format!("no elements of the window in front: {e}"));
+                    why = format!("read_failed: {}", e.chars().take(150).collect::<String>());
                 }
             }
         }
-        ((elements, size, window, open), truncated)
+        let why = elements.is_empty().then_some(why);
+        if let Some(w) = why.as_ref().filter(|_| self.last_why != why) {
+            self.log.push(format!("window in front: no controls ({w})"));
+        }
+        self.last_why = why.clone();
+        ((elements, size, window, open), truncated, why)
     }
 
-    fn send_table(&mut self, key: TableKey, truncated: bool, seq: u32) -> Result<(), String> {
+    fn send_table(&mut self, key: TableKey, truncated: bool, why: Option<String>, seq: u32) -> Result<(), String> {
         let (elements, size, front, open) = key.clone();
         if self.last_table.as_ref() == Some(&key)
             && let Some((table, ..)) = self.tables.back()
@@ -732,6 +749,7 @@ impl<T: Transport> Client<T> {
                     unchanged: Some(true),
                     window: None,
                     open_apps: None,
+                    why: None,
                 },
             );
         }
@@ -751,6 +769,7 @@ impl<T: Transport> Client<T> {
                 elements: Some(elements),
                 truncated: truncated.then_some(true),
                 unchanged: None,
+                why,
                 open_apps: self.front_tables().then_some(open),
                 window: front.map(|w| AxWindow {
                     app: w.app,
@@ -918,6 +937,11 @@ impl<T: Transport> Client<T> {
                 wait_s: w.wait_s,
                 reason: w.reason.clone(),
             }),
+            BrainEvent::TaskStandby(s) => self.report(Activity::Standby {
+                active: s.active,
+                result: s.result.clone(),
+                summary: s.summary.clone(),
+            }),
             BrainEvent::TaskWaiting(w) => self.report(Activity::Waiting {
                 app: w.app.clone(),
                 max_wait_s: w.max_wait_s,
@@ -977,7 +1001,7 @@ impl<T: Transport> Client<T> {
             }),
             BrainEvent::TaskVerified(v) => self.report(Activity::Verified {
                 status: v.status.clone(),
-                p: v.p,
+                summary: v.summary.clone(),
             }),
             BrainEvent::ModelActive(m) => self.report(Activity::Model {
                 role: m.role.clone(),

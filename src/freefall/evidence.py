@@ -1,6 +1,6 @@
 """The goal and evidence contract (V3 spec › Goal and evidence contract).
 
-A task ends with one of four outcomes, and only evidence decides which:
+A task ends with one of these outcomes, and only evidence decides which:
 
 - ``answered``: nothing on screen was changed, and Freefall wrote the answer
   (the deliverable itself, in say lines). A promise to write it is not one.
@@ -9,8 +9,10 @@ A task ends with one of four outcomes, and only evidence decides which:
   a submit), but the screen check could not confirm it went.
 - ``needs_you``: Qudra asked the user something and waits for the answer
   (never shown as an answer: Gate E showed a question marked Answered).
-- ``couldnt_finish``: anything else: stopped, failed, unverified, the
-  model only promised, or it claimed powers it does not have.
+- ``not_confirmed``: actions ran and the model says it is done, but no check
+  could confirm it, or the check did not agree. Never shown as a success.
+- ``couldnt_finish``: anything else: stopped, failed, the model only
+  promised, or it claimed powers it does not have.
 
 "I will write the ad now" (سأكتب الإعلان الآن) followed by ``done`` is the
 Gate B bug: a promise is never Done.
@@ -25,7 +27,8 @@ DONE_VERIFIED = "done_verified"
 SENT_UNCONFIRMED = "sent_unconfirmed"
 COULDNT_FINISH = "couldnt_finish"
 NEEDS_YOU = "needs_you"
-OUTCOMES = (ANSWERED, DONE_VERIFIED, SENT_UNCONFIRMED, COULDNT_FINISH, NEEDS_YOU)
+NOT_CONFIRMED = "not_confirmed"
+OUTCOMES = (ANSWERED, DONE_VERIFIED, SENT_UNCONFIRMED, NOT_CONFIRMED, COULDNT_FINISH, NEEDS_YOU)
 
 # Claims Qudra cannot make: that it changed, upgraded or freed itself, or
 # has no limits (Gate E: "طور حالك…" got a promise of self-improvement).
@@ -81,6 +84,83 @@ _AR = re.compile(
 _SEND_CLICK = re.compile(r"\b(?:send|submit|post|reply|publish|إرسال|ارسال|أرسل|ارسل|نشر)\b", re.I)
 
 
+# "Opened the chat", "تم الفتح بنجاح": a statement that the work succeeded.
+# Only the check at the end may tell the user that (say_after_check).
+_SUCCESS_EN = re.compile(
+    r"\b(?:done|completed?|finished|success(?:ful(?:ly)?)?|all set|opened|sent|saved|created|deleted|added|"
+    r"submitted|posted|played|is (?:now )?(?:open|ready|playing|saved|sent)|"
+    r"(?:have|has|i've) (?:\w+ly )?\w+(?:ed|nt|wn|et))\b",
+    re.I,
+)
+_SUCCESS_AR = re.compile(
+    r"(?<!\w)(?:و?تم(?:ت|ام)?|بنجاح|انتهيت|انتهت|اكتمل(?:ت)?|خلصت|نجحت|فتحت(?:ها|ه)?|ارسلت(?:ها|ه)?|بعتت|بعثت|"
+    r"حفظت(?:ها|ه)?|كتبت(?:ها|ه)?|شغلت(?:ها|ه)?|سويت(?:ها|ه)?|عملت(?:ها|ه)?|جاهز(?:ه)?|مفتوح(?:ه)? الان)(?!\w)"
+)
+_SENTENCE = re.compile(r"[^.!?؟\n]+[.!?؟]*\s*")
+
+
+def is_success(text: str | None) -> bool:
+    from . import arabic
+
+    return bool(_SUCCESS_EN.search(text or "") or _SUCCESS_AR.search(arabic.fold(text or "")))
+
+
+def without_success(text: str) -> str:
+    """`text` without the sentences that claim success ("" when nothing is
+    left): a question after a claim is still asked, the claim is not made."""
+    return "".join(s for s in _SENTENCE.findall(text) if not is_success(s)).strip()
+
+
+# "Don't stop until I tell you", "ولا توقف لحتى قلك": the user ends the task,
+# not the model. First person only: "wait until it loads" is an ordinary step.
+_STAND_BY_EN = re.compile(
+    r"\b(?:don['’]?t|do not|never)\s+(?:stop|finish|end|quit|close|leave)\b.{0,60}\b(?:until|till|unless|before)\s+i\b|"
+    r"\b(?:keep|stay|wait|continue|remain)\b.{0,60}\b(?:until|till|unless)\s+i\s+(?:say|tell|ask|stop|come|give|let)\b|"
+    r"\bwait for my (?:next |further )?(?:instructions?|command|orders?|word)\b",
+    re.I | re.S,
+)
+_UNTIL_AR = r"(?:ل?حتي|لحد|لغايه|ا?لين|الي ان|الا (?:لما|اذا|عندما)|قبل (?:ما|ان)|لما)(?: ما| ان)?"
+_I_SAY_AR = r"(?:قلك|ا?قول|ا?قل|ا?حكي|ا?خبر|ا?طلب|ا?وقف|ا?بلغ|ا?عطي|ا?رجع|ا?امر|اذن)"
+_STAND_BY_AR = re.compile(
+    rf"(?:لا|ما|بدون ما)\s*(?:ت?و?قف|ت?توقف|تنهي|تنتهي|تخلص|تسكر|تطلع|تغلق)\w*.{{0,60}}?{_UNTIL_AR}\s*(?:انا\s*)?{_I_SAY_AR}|"
+    rf"(?:استن|انتظر|خليك|ابق|ضل|استمر|كمل|اترك|خلي)\w*.{{0,60}}?{_UNTIL_AR}\s*(?:انا\s*)?{_I_SAY_AR}|"
+    r"(?:انتظر|استني|بانتظار)\s+(?:تعليماتي|اوامري|كلمتي)",
+    re.S,
+)
+_WAITS_FOR_USER = re.compile(
+    r"\b(?:wait(?:ing)?|await(?:ing)?|stand(?:ing)? ?by|ready)\b.{0,30}\b(?:you|your|user|instructions?|command)\b|"
+    r"(?:انتظار|بانتظار|انتظر|استن\w*)\s.{0,30}(?:تعليمات|اوامر|امر|رد|كلم|المستخدم|طلب)",
+    re.I,
+)
+_ENDS_IT = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|thanks?|thank you|شكرا|اوك|تمام)\W+)*"
+    r"(?:stop|end|finish|quit|that'?s (?:all|it|enough)|you can (?:stop|finish)|enough|"
+    r"خلص|خلاص|توقف|وقف|بس|كفايه|يكفي|انهي|انتهي)(?:\s+(?:now|here|الان|هلا|هون))?\W*$",
+    re.I,
+)
+
+
+def stands_by(task: str | None) -> bool:
+    """The user said the task ends when they say so."""
+    from . import arabic
+
+    return bool(_STAND_BY_EN.search(task or "") or _STAND_BY_AR.search(arabic.fold(task or "")))
+
+
+def waits_for_user(step: str) -> bool:
+    """A checklist step that is only waiting for the user: a state, not work."""
+    from . import arabic
+
+    return bool(_WAITS_FOR_USER.search(arabic.fold(step)))
+
+
+def ends_it(text: str) -> bool:
+    """The user's words end a task that waits for them ("stop", "خلاص")."""
+    from . import arabic
+
+    return bool(_ENDS_IT.search(arabic.fold(text)))
+
+
 def is_promise(text: str | None) -> bool:
     """True for a short statement that something will be done, not the thing."""
     t = " ".join((text or "").split())
@@ -108,19 +188,24 @@ def is_send(verb: str, args: dict, raw: str = "") -> bool:
     return False
 
 
-def outcome(status: str, *, acted: bool, verified: bool, sent: bool, said: list[str]) -> str:
+def outcome(status: str, *, acted: bool, verified: bool, sent: bool, said: list[str], worked: bool = False) -> str:
     """The one outcome shown to the user for a run result `status`
     (done | asked | unverified | max_turns | timeout | stopped | stuck | error).
     `acted`: an action ran on the real screen (never in Plan only or Guide);
+    `worked`: files, code or web steps ran, whose results came back checked;
     `verified`: the screen check confirmed the done."""
     if status == "asked":
         return NEEDS_YOU
     if status == "done":
         if not acted:
+            if any(is_claim(s) for s in said):
+                return COULDNT_FINISH
+            if any(is_success(s) for s in said[-1:]) and not verified and not worked:
+                return NOT_CONFIRMED  # "I opened it", and nothing ran
             return ANSWERED if delivered(said) else COULDNT_FINISH
         if verified:
             return DONE_VERIFIED
-        return SENT_UNCONFIRMED if sent else COULDNT_FINISH
-    if status == "unverified" and acted and sent:
-        return SENT_UNCONFIRMED
+        return SENT_UNCONFIRMED if sent else NOT_CONFIRMED
+    if status == "unverified" and (acted or any(is_success(s) for s in said[-1:])):
+        return SENT_UNCONFIRMED if sent else NOT_CONFIRMED
     return COULDNT_FINISH

@@ -16,6 +16,7 @@ from freefall.evidence import (
     COULDNT_FINISH,
     DONE_VERIFIED,
     NEEDS_YOU,
+    NOT_CONFIRMED,
     SENT_UNCONFIRMED,
     is_claim,
     is_promise,
@@ -57,7 +58,10 @@ def test_outcomes_come_from_evidence():
     assert outcome("done", acted=True, verified=True, sent=False, said=[]) == DONE_VERIFIED
     assert outcome("done", acted=True, verified=False, sent=True, said=[]) == SENT_UNCONFIRMED
     assert outcome("unverified", acted=True, verified=False, sent=True, said=[]) == SENT_UNCONFIRMED
-    assert outcome("unverified", acted=True, verified=False, sent=False, said=[]) == COULDNT_FINISH
+    assert outcome("unverified", acted=True, verified=False, sent=False, said=[]) == NOT_CONFIRMED
+    assert outcome("done", acted=True, verified=False, sent=False, said=[]) == NOT_CONFIRMED
+    # "I opened it", and nothing ran.
+    assert outcome("done", acted=False, verified=False, sent=False, said=["تم فتح المحادثة بنجاح"]) == NOT_CONFIRMED
     assert outcome("asked", acted=False, verified=False, sent=False, said=["Which app?"]) == NEEDS_YOU
     for status in ("stopped", "error", "timeout", "max_turns", "stuck"):
         assert outcome(status, acted=True, verified=True, sent=True, said=[AD]) == COULDNT_FINISH
@@ -121,7 +125,7 @@ def test_promising_every_turn_ends_as_couldnt_finish(monkeypatch):
             result["t"] = await _run(ws, s, "write an ad about you")
 
     asyncio.run(run())
-    assert len(seen) == 3, "two refusals, then it stops instead of spending every turn"
+    assert len(seen) == 2, "one more try, then it stops instead of spending every turn"
     assert result["t"]["result"] == COULDNT_FINISH
 
 

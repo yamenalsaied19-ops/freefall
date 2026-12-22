@@ -131,6 +131,9 @@ pub struct Settings {
     /// Show an approximate dirham figure beside dollars.
     #[serde(default = "yes")]
     pub show_aed: bool,
+    /// Debugging: keep the screenshots the model got, on this PC only, for 24 h.
+    #[serde(default)]
+    pub debug_frames: bool,
     /// Run instant commands ("open Chrome", "افتح كروم") without a model.
     #[serde(default = "yes")]
     pub instant: bool,
@@ -235,6 +238,7 @@ impl Default for Settings {
             island_idle: crate::island_model::IdleMode::Always,
             daily_cap_usd: DEFAULT_CAP_USD,
             show_aed: true,
+            debug_frames: false,
             instant: true,
             live_provider: DEFAULT_LIVE.into(),
             live_speak: true,
@@ -295,6 +299,8 @@ impl Settings {
         if let Some(d) = std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty()) {
             let runs = std::path::Path::new(&d).join("Freefall").join("runs");
             env.push(("FREEFALL_LOG_SESSIONS".to_string(), "on".to_string()));
+            let frames = if self.debug_frames { "on" } else { "off" };
+            env.push(("FREEFALL_DEBUG_FRAMES".to_string(), frames.to_string()));
             env.push(("FREEFALL_RUNS_DIR".to_string(), runs.display().to_string()));
         }
         if p.id == POOL_ID {
@@ -514,7 +520,25 @@ mod tests {
             ..Default::default()
         };
         // The traces of the app's own engine stay in the local app data.
-        let traces = |env: &(String, String)| ["FREEFALL_LOG_SESSIONS", "FREEFALL_RUNS_DIR"].contains(&env.0.as_str());
+        let traces = |env: &(String, String)| {
+            ["FREEFALL_LOG_SESSIONS", "FREEFALL_RUNS_DIR", "FREEFALL_DEBUG_FRAMES"].contains(&env.0.as_str())
+        };
+        let frames = |s: &Settings| {
+            s.brain_env(&keys)
+                .into_iter()
+                .find(|(k, _)| k == "FREEFALL_DEBUG_FRAMES")
+                .map(|(_, v)| v)
+        };
+        assert_eq!(
+            frames(&s).as_deref(),
+            Some("off"),
+            "debug screenshots only when asked for"
+        );
+        let on = Settings {
+            debug_frames: true,
+            ..s.clone()
+        };
+        assert_eq!(frames(&on).as_deref(), Some("on"));
         assert!(
             s.brain_env(&keys)
                 .iter()

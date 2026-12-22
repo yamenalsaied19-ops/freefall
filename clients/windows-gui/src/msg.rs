@@ -91,6 +91,8 @@ pub enum FromUi {
         #[serde(default)]
         show_aed: Option<bool>,
         #[serde(default)]
+        debug_frames: Option<bool>,
+        #[serde(default)]
         instant: Option<bool>,
         #[serde(default)]
         auto_model: Option<bool>,
@@ -157,6 +159,7 @@ pub enum ToUi {
         island_idle: crate::island_model::IdleMode,
         daily_cap_usd: f64,
         show_aed: bool,
+        debug_frames: bool,
         instant: bool,
         auto_model: bool,
         /// What push to talk uses now: "gemini" or "local".
@@ -180,7 +183,14 @@ pub enum ToUi {
     /// How the end of the task was checked: verified, unverified, unchecked.
     Verified {
         status: String,
-        p: Option<f64>,
+        /// What the model says it did: a claim unless verified.
+        summary: Option<String>,
+    },
+    /// The task's work is over and it waits for the user's words (active).
+    Standby {
+        active: bool,
+        result: Option<String>,
+        summary: Option<String>,
     },
     /// Which model plans, points or checks this task.
     Model {
@@ -367,7 +377,7 @@ pub enum ToUi {
     Done {
         ok: bool,
         /// How it ended, from the brain's evidence: answered, done_verified,
-        /// sent_unconfirmed or couldnt_finish. None from an older brain.
+        /// sent_unconfirmed, not_confirmed or couldnt_finish. None from an older brain.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result: Option<String>,
         /// One short line (English); the page prefers its own words for `code`.

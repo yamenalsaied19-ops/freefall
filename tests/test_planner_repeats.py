@@ -15,21 +15,20 @@ from test_brain import _clicks, _live, _screen_moves_after_each_action
 def test_a_failed_done_check_does_not_reset_repeated_clicks(limit):
     brain, provider, backend, _ = _live('click 746 519\ndone "opened"\n', max_turns=limit)
     result = asyncio.run(brain.run("open the video"))
-    assert result.status == "stuck" and result.turns == 3
-    assert _clicks(backend) == 2 and len(provider.calls) == 3
-    assert "click 746 519" in result.error
-    feedback = provider.calls[2]["messages"][1].content
+    assert result.status == "unverified" and result.turns == 2, "one more try, never a third done"
+    assert _clicks(backend) == 2 and len(provider.calls) == 2
+    assert "changed nothing" in result.error
+    feedback = provider.calls[1]["messages"][1].content
     # The click changed nothing, so done was refused before the verifier (public #624).
-    assert "changed nothing on screen" in feedback and "exactly the same actions" in feedback
+    assert "changed nothing on screen" in feedback
 
 
 def test_a_failed_verifier_check_does_not_reset_repeated_actions():
     """Typing is outside the no-change check: the verifier refuses the done."""
     brain, provider, backend, _ = _live('type "video"\ndone "opened"\n', max_turns=6)
     result = asyncio.run(brain.run("open the video"))
-    assert result.status == "stuck" and result.turns == 3 and len(provider.calls) == 3
-    feedback = provider.calls[2]["messages"][1].content
-    assert "Verifier thinks" in feedback and "exactly the same actions" in feedback
+    assert result.status == "unverified" and result.turns == 2 and len(provider.calls) == 2
+    assert "did not find the result" in provider.calls[1]["messages"][1].content
 
 
 def test_shorter_third_attempt_reports_only_the_skipped_prefix():
@@ -44,7 +43,7 @@ def test_retries_with_a_changed_screen_can_make_progress():
     brain, _, backend, _ = _live('click 746 519\ndone "finished"\n', max_turns=4)
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("finish the setup wizard"))
-    assert result.status == "unverified" and _clicks(backend) == 4
+    assert result.status == "unverified" and _clicks(backend) == 2
 
 
 def test_a_failed_done_check_does_not_settle_twice():

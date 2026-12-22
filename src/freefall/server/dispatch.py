@@ -29,6 +29,7 @@ from ..commands import (
 )
 from ..elements import _clean_text
 from ..platforms import resolve_platform
+from ..redact import redact
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
@@ -598,6 +599,18 @@ class SessionBrain(Brain):
         if "progress" in s.capabilities:
             await s.emit("task.checklist", items=items)
 
+    async def _standing_by(self, active, result=None):
+        s = self.executor.s
+        await super()._standing_by(active, result)
+        if "task.standby" in s.capabilities:
+            extra = {}
+            if active and result is not None:
+                extra["result"] = result.outcome
+                if result.summary:
+                    extra["summary"] = redact(result.summary)[:500]
+            await s.emit("task.standby", active=active, **extra)
+        await s.label("Waiting for you" if active else "Thinking")
+
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
         another app is in front, or before the first report."""
@@ -740,6 +753,10 @@ class SessionBrain(Brain):
             self._note_refusal(str(error).split(":", 1)[0].strip() if error else "denied")
             self.interrupt("command rejected")
             if error == "stale_target":
+                self.feedback.append(
+                    f"{cmd.as_written} did not run: the window changed after that screenshot (still loading, or "
+                    "something moved). The old #N numbers are void; use the new screenshot and list."
+                )
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:

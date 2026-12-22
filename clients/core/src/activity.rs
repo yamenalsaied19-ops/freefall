@@ -81,7 +81,7 @@ pub enum Activity {
     /// A finished task's model use (tokens and dollars), for the Budget.
     Spent(crate::protocol::TaskUsage),
     /// How a finished task ended, from evidence: answered, done_verified,
-    /// sent_unconfirmed or couldnt_finish.
+    /// sent_unconfirmed, not_confirmed or couldnt_finish.
     Outcome { result: String },
     /// "Waiting for <app>'s answer" (active), or the wait is over.
     Waiting {
@@ -125,8 +125,16 @@ pub enum Activity {
     Turn { turn: u32, max_turns: u32 },
     /// The planner's checklist (model text: show as text only).
     Checklist { items: Vec<ChecklistEntry> },
-    /// How "done" was checked: verified, unverified or unchecked.
-    Verified { status: String, p: Option<f64> },
+    /// How "done" was checked: verified, unverified or unchecked, and what the
+    /// model says it did (a claim unless verified).
+    Verified { status: String, summary: Option<String> },
+    /// The task's work is over and it waits for the user's words (active), or
+    /// they gave more work.
+    Standby {
+        active: bool,
+        result: Option<String>,
+        summary: Option<String>,
+    },
     /// Which model plans, points or checks.
     Model { role: String, model: String },
 }

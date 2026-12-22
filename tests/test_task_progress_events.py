@@ -52,10 +52,11 @@ def test_only_unknown_focus_and_send_are_ever_pre_approvable(reason, held, categ
 
 
 def test_the_end_of_a_task_says_how_it_was_checked():
-    r = lambda status, p=None, summary="": SimpleNamespace(status=status, verified_p=p, summary=summary)  # noqa: E731
-    assert verified(r("done", 0.91234, "Sent")) == {"status": "verified", "p": 0.912, "summary": "Sent"}
-    assert verified(r("done")) == {"status": "unchecked", "p": None}
-    assert verified(r("unverified", 0.2)) == {"status": "unverified", "p": 0.2}
+    r = lambda status, outcome="", summary="": SimpleNamespace(status=status, outcome=outcome, summary=summary)  # noqa: E731
+    assert verified(r("done", "done_verified", "Sent")) == {"status": "verified", "summary": "Sent"}
+    assert verified(r("done", "answered")) == {"status": "unchecked"}
+    assert verified(r("done", "not_confirmed")) == {"status": "unchecked"}
+    assert verified(r("unverified", "not_confirmed")) == {"status": "unverified"}
     assert verified(r("stopped")) is None and verified(r("asked")) is None
 
 

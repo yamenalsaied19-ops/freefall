@@ -229,7 +229,7 @@ def test_early_step_done_ends_task_before_the_next_turn_acts():
 
 def test_early_step_done_below_threshold_lets_the_turn_act():
     scripts = ["click 10 10\n", 'click 20 20\ndone "x"\n']
-    decider = FakeDecider({"risk": 0, "step_done": 0.6}, delay_s=0.05)
+    decider = FakeDecider({"risk": 0, "step_done": 0.85}, delay_s=0.05)
     brain, provider, backend, _ = make(scripts, decider=decider, app_response_timeout_s=0.05)
     brain.cfg.dry_run = False
     _screen_moves_after_each_action(brain)  # a click that changes nothing is not done (public #624)
@@ -280,8 +280,8 @@ def test_done_with_low_step_done_keeps_going_in_live_mode():
     brain.cfg.dry_run = False
     result = asyncio.run(brain.run("t"))
     assert len(provider.calls) == 2
-    assert "not done yet" in provider.calls[1]["messages"][1].content
-    assert result.status == "unverified" and "no turns left" in result.error
+    assert "did not find the result" in provider.calls[1]["messages"][1].content
+    assert result.status == "unverified" and "tried again already" in result.error
 
 
 def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
@@ -300,7 +300,7 @@ def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
     _screen_moves_after_each_action(brain)  # the click selected the row
     result = asyncio.run(brain.run("select the row"))
     assert result.status == "unverified" and result.verified_p is None
-    assert result.summary == "selected" and "step_done" in result.error
+    assert result.summary == "selected" and "nothing could check it" in result.error
     assert len(provider.calls) == 1 and len(clicks(backend)) == 1
 
 
@@ -311,9 +311,13 @@ def test_missing_step_done_probability_is_unverified():
         async def decide(self, questions, **kwargs):
             return [Answer("step_done", "predicate")]
 
-    brain, *_ = make('done "ready"\n', decider=NoProbability(), dry_run=False)
+    brain, *_ = make('done "I opened the label"\n', decider=NoProbability(), dry_run=False)
     result = asyncio.run(brain.run("check the label"))
-    assert result.status == "unverified" and result.verified_p is None
+    assert result.status == "unverified" and result.verified_p is None and result.outcome == "not_confirmed"
+    # An answer (nothing ran, nothing is claimed) has no effect to check.
+    brain, *_ = make('done "The label is blue"\n', decider=NoProbability(), dry_run=False)
+    result = asyncio.run(brain.run("check the label"))
+    assert result.status == "done" and result.outcome == "answered"
 
 
 def test_missing_verifier_preserves_dry_run_and_explicit_opt_out():

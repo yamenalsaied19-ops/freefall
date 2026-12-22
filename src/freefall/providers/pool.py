@@ -110,6 +110,11 @@ def members_from_env(env: dict[str, str] | None = None) -> list[str]:
 class PoolProvider:
     supports_audio_in = False
     supports_images = True  # at least one member usually sees images
+    # One space for the whole pool, because the prompt is written before it is
+    # known which member answers: the 0-1000 grid. Gemini and Qwen point on it
+    # whatever they are asked, and the others follow the prompt's own note.
+    # The brain converts it to the frame's pixels.
+    coordinate_space = "norm1000"
 
     def __init__(
         self,

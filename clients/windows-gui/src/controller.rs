@@ -264,6 +264,7 @@ fn assistant_line(seen: &Seen, err: Option<&String>) -> String {
         Some("answered") => "Answered",
         Some("done_verified") => "Done (verified)",
         Some("sent_unconfirmed") => "Sent, not confirmed",
+        Some("not_confirmed") => "Not confirmed",
         Some("couldnt_finish") => "Couldn't finish",
         Some("needs_you") => "Needs you",
         _ if err.is_none() => "Done",
@@ -292,6 +293,7 @@ fn receipt_outcome(ok: bool, stopped: bool, result: Option<&str>) -> &'static st
         Some("answered") => "answered",
         Some("done_verified") => "done",
         Some("sent_unconfirmed") => "sent",
+        Some("not_confirmed") => "unconfirmed",
         Some("couldnt_finish") => "failed",
         Some("needs_you") => "asked",
         _ if ok => "done",
@@ -341,6 +343,18 @@ fn finish(b: &Bridge, run: Result<(), String>, result: Option<String>) {
     match &run {
         Ok(()) => freefall_windows::diag::line("task", "end ok"),
         Err(e) => freefall_windows::diag::line("task", &format!("end error: {}", e.lines().next().unwrap_or(""))),
+    }
+    // Not confirmed is an ending of its own: neither a success nor an error.
+    let unsure = matches!(result.as_deref(), Some("not_confirmed" | "sent_unconfirmed"));
+    if unsure && run.is_err() {
+        b.send(ToUi::Done {
+            ok: false,
+            result,
+            error: None,
+            code: None,
+            arg: None,
+        });
+        return;
     }
     let Err(e) = run else {
         b.send(ToUi::Done {
@@ -622,6 +636,7 @@ impl Controller {
                 island_idle,
                 daily_cap_usd,
                 show_aed,
+                debug_frames,
                 instant,
                 auto_model,
             } => {
@@ -659,6 +674,9 @@ impl Controller {
                     }
                     if let Some(v) = show_aed {
                         s.show_aed = v;
+                    }
+                    if let Some(v) = debug_frames {
+                        s.debug_frames = v;
                     }
                     if let Some(v) = instant {
                         s.instant = v;
@@ -756,6 +774,7 @@ impl Controller {
             island_idle: s.island_idle,
             daily_cap_usd: s.daily_cap_usd,
             show_aed: s.show_aed,
+            debug_frames: s.debug_frames,
             instant: s.instant,
             auto_model: s.auto_model,
             voice: if s.stt(self.keys.as_ref()).0 == settings::GEMINI_STT {
@@ -1444,6 +1463,7 @@ mod tests {
             "a promise is never done"
         );
         assert_eq!(receipt_outcome(true, false, Some("sent_unconfirmed")), "sent");
+        assert_eq!(receipt_outcome(false, false, Some("not_confirmed")), "unconfirmed");
         assert_eq!(receipt_outcome(false, true, Some("done_verified")), "stopped");
         assert_eq!(receipt_outcome(true, false, None), "done", "an older brain");
     }
