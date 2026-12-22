@@ -84,6 +84,18 @@ def _drop_thinking_for_retry(payload: dict, exc: ProviderError) -> bool:
     return payload["generationConfig"].pop("thinkingConfig", None) is not None
 
 
+# An error inside a stream that began with HTTP 200: the status it stands
+# for, so an outage pauses the task (or the pool moves on) as a 503 would.
+_STREAM_STATUS = {"UNAVAILABLE": 503, "RESOURCE_EXHAUSTED": 429, "INTERNAL": 500, "DEADLINE_EXCEEDED": 504}
+
+
+def _stream_status(err: dict) -> int | None:
+    code = err.get("code")
+    if type(code) is int and 400 <= code <= 599:
+        return code
+    return _STREAM_STATUS.get(str(err.get("status")))
+
+
 class GeminiProvider:
     supports_images = True
     supports_audio_in = True  # via inline audio parts; the MVP streams text only
@@ -130,7 +142,10 @@ class GeminiProvider:
                         err = ev["error"] if isinstance(ev["error"], dict) else {}
                         status = err.get("status", "unknown")
                         detail = redact_provider_text(str(err.get("message") or ""))[:200]
-                        raise ProviderError(f"Gemini error: {status}" + (f": {detail}" if detail else ""))
+                        raise ProviderError(
+                            f"Gemini error: {status}" + (f": {detail}" if detail else ""),
+                            status=_stream_status(err),
+                        )
                     for cand in ev.get("candidates", []):
                         for part in cand.get("content", {}).get("parts", []):
                             text = part.get("text")

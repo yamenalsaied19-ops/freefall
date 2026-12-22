@@ -4,6 +4,7 @@ import asyncio
 import base64
 import math
 import os
+import time
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -31,7 +32,7 @@ from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..redact import redact
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import FOCUS_UNKNOWN, MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
 
 
@@ -470,6 +471,7 @@ DRIVE_HINTS = {
     "bad_command: element has no press action": "click it by its position instead.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
+FOCUS_WAIT_S = 2.2  # a Return waits this long for a focus report from after the line before it
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
 
@@ -689,6 +691,23 @@ class SessionBrain(Brain):
         if context:
             el["dialog"] = context
         return el
+
+    async def _with_focus(self, cmd, assessed, frame):
+        """`type "x"`, `press return` in one reply: the Return was assessed
+        while the lines before it still ran, so its focus was unknown and the
+        user was asked about a plain search box. Those lines have run now:
+        wait for the client's report from after them and assess the line again
+        with it. The gate's rules are the same; no report, and it asks."""
+        if assessed.action != "confirm" or assessed.reason != FOCUS_UNKNOWN or self.executor.s.mode == "dry-run":
+            return assessed
+        until = time.monotonic() + FOCUS_WAIT_S
+        while (focus := self.client_focus()) is None:
+            if time.monotonic() >= until or self.interrupted.is_set() or self.killswitch.stopped:
+                return assessed
+            await asyncio.sleep(0.05)
+        self._log("focus_known", line=cmd.verb, role=focus["role"])
+        context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+        return await self.gate.assess(cmd, frame, context, targets=[focus], allow_fast=False)
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if cmd.verb == "point" or cmd.verb in BRAIN_ONLY_VERBS or cmd.verb in IN_BRAIN_VERBS or self.refuses(cmd):

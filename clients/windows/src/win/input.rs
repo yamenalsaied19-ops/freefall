@@ -317,7 +317,7 @@ impl Input for WinInput {
     }
 
     /// Drive's `open "Claude"` with Claude running: restore and raise its
-    /// window, then check Windows really put it in front (within 600 ms).
+    /// window, then check Windows really put it in front.
     fn focus_app(&mut self, name: &str) -> Result<bool, String> {
         use super::probe;
         let raws = probe::raw_windows();
@@ -335,7 +335,11 @@ impl Input for WinInput {
             return Ok(false);
         };
         bring_to_front(probe::hwnd(h));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+        // A window minimized for a while is paged back in first: up to 2.5 s,
+        // asking Windows once more on the way.
+        let started = std::time::Instant::now();
+        let deadline = started + std::time::Duration::from_millis(2500);
+        let mut again = true;
         loop {
             if in_front(probe::hwnd(h)) {
                 crate::diag::line("focus", &format!("{name:?} brought to the front"));
@@ -346,6 +350,10 @@ impl Input for WinInput {
                 return Err(format!(
                     "focus_failed: Windows kept {name:?} behind another window; click its taskbar button once"
                 ));
+            }
+            if again && started.elapsed() >= std::time::Duration::from_millis(800) {
+                again = false;
+                bring_to_front(probe::hwnd(h));
             }
             std::thread::sleep(std::time::Duration::from_millis(40));
         }
@@ -408,7 +416,7 @@ impl WinInput {
 /// Restore a minimized window and make it the foreground window. Windows
 /// lets a process set the foreground only while it shares input with the
 /// current foreground thread, so the calls run attached to that thread.
-/// No input is synthesized (the SendInput tag rules stay as they are).
+/// The one record it sends is empty and tagged like all of ours.
 /// How long a started app gets to show a window.
 const OPEN_WINDOW_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -461,6 +469,14 @@ fn bring_to_front(h: windows::Win32::Foundation::HWND) {
         let fg_thread = GetWindowThreadProcessId(fg, None);
         let me = GetCurrentThreadId();
         let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
+        // Windows lets only the process of the last input raise a window. An
+        // empty, tagged mouse record (no move, no button) makes that us.
+        send(&[Record::Mouse {
+            dx: 0,
+            dy: 0,
+            data: 0,
+            flags: 0,
+        }]);
         let _ = BringWindowToTop(h);
         let _ = SetForegroundWindow(h);
         let _ = SetFocus(Some(h));

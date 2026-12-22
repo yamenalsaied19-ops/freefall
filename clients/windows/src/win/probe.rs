@@ -149,7 +149,9 @@ pub fn front_window() -> Option<(isize, u32)> {
     }
     let own = |pid: u32| pid == std::process::id() || image_path(pid).is_some_and(|p| winlist::is_own_image(&p));
     let (pid, _) = owner_of(fg);
-    if !own(pid) {
+    // After "Minimize all", Windows still names the minimized window.
+    // SAFETY: a plain query.
+    if !own(pid) && !unsafe { IsIconic(fg) }.as_bool() {
         return Some((fg.0 as isize, pid));
     }
     raw_windows()

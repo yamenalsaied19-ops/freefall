@@ -37,6 +37,10 @@ FRAMES_TTL_S = 24 * 3600
 _TYPED = re.compile(r"""\b(type|web_type|insert)\b([^"\n]{0,80})(\\?")((?:(?!\3)(?:\\.|[^\n]))*)""", re.S)
 
 
+# The name of a pressed control: the app's own words, never kept.
+_PRESSED = re.compile(r"""\b((?:press|click|focus) #\d+) (\\?")(?:(?!\2)(?:\\.|[^\n]))*\2""")
+
+
 def mask_typed(text: str) -> str:
     """`type #3 "hello"` as `type #3 "<5 chars>`."""
     return _TYPED.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}<{len(m.group(4))} chars>", text)
@@ -46,7 +50,7 @@ def _private(value: Any) -> Any:
     from .redact import redact
 
     if isinstance(value, str):
-        return redact(mask_typed(value))
+        return redact(_PRESSED.sub(r"\1", mask_typed(value)))
     if isinstance(value, dict):
         return {k: _private(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):

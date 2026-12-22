@@ -250,6 +250,7 @@ class Rejected:
     raw: str
     reason: str
     index: int = 0
+    stops_turn: bool = False  # the lines after it counted on it: they are skipped
 
 
 Parsed = Union[Command, Rejected]
@@ -342,6 +343,34 @@ def _label(tail: str) -> str | None:
     return text
 
 
+def _by_name(n: int, el: dict, name: str, elements) -> tuple[int, dict] | str:
+    """The element `press #N "name"` means. A fast model miscounts a long list
+    (#15 "Square" for "Four"), so the name decides: #N when it goes by it,
+    else the one element that does, else the reason to refuse the line."""
+    from .arabic import fold
+
+    want = fold(name)
+
+    def close(e: dict) -> bool:
+        return any(len(want) > 2 and len(have) > 2 and (want in have or have in want) for have in map(fold, names(e)))
+
+    def names(e: dict) -> list[str]:
+        return [*element_names(e), element_name(e)[:80]]
+
+    if want in map(fold, names(el)) or not names(el)[0]:
+        return n, el
+    table = getattr(elements, "elements", elements)
+    same = [(k, e) for k, e in table.items() if isinstance(e, dict) and want in map(fold, names(e))]
+    if len(same) == 1:
+        return same[0]
+    if not same and close(el):
+        return n, el
+    where = (
+        f"; {quote(name)} is {', '.join(f'#{k}' for k, _ in same[:6])}" if same else f"; the list has no {quote(name)}"
+    )
+    return f"#{n} is {element_describe(el)}{where}. Read the number and the name from the same line of the list"
+
+
 def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str, index: int, elements) -> Parsed | None:
     """`press #N`, `click #N`, `type #N "text"`, `focus #N`, `point #N "label"`."""
 
@@ -356,17 +385,20 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
         return bad(f"no element #{n} in the table")
     text = None
     label = None
+    named = ""
     if verb == "point":
         label = _label(tail)
         if label is None:
             return bad('point #N takes an optional quoted label: point #N "label"')
         kind = "el_point"
     elif verb in {"press", "click"}:
-        if verb_raw in {"rightclick", "right_click"} or tail:
+        named = _label(tail)
+        if verb_raw in {"rightclick", "right_click"} or named is None:
             return bad("press #N takes no options; use coordinates for right or multiple clicks")
         kind = "el_press"
     elif verb == "focus":
-        if tail:
+        named = _label(tail)
+        if named is None:
             return bad("focus #N takes no options")
         kind = "el_focus"
     else:
@@ -385,6 +417,11 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     el = elements.get(n)
     if not isinstance(el, dict):
         return bad(f"no element #{n} in the table")
+    if named:
+        found = _by_name(n, el, named, elements)
+        if isinstance(found, str):
+            return Rejected(raw, found, index, stops_turn=True)
+        n, el = found
     if kind not in {"el_focus", "el_point"} and el.get("enabled") is False:
         return bad(f"element #{n} is disabled")
     args: dict[str, Any] = {"el": n, "element": el, "table": getattr(elements, "table", None)}

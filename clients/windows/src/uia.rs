@@ -41,6 +41,29 @@ pub fn focus_title<'a>(names: impl IntoIterator<Item = (&'a str, i32)>) -> Strin
         .unwrap_or_default()
 }
 
+/// Windows' own Start and taskbar search box, by the program it runs in
+/// (SearchHost.exe in Windows' SystemApps folder, which only Windows can
+/// write): Return there opens a result. Any other field stays a plain field,
+/// whatever its name says.
+pub fn is_start_search(control_type: i32, image: &str, windir: &str) -> bool {
+    let (image, windir) = (image.to_ascii_lowercase(), windir.to_ascii_lowercase());
+    control_type == control::EDIT
+        && !windir.is_empty()
+        && image
+            .strip_prefix(&format!("{}\\systemapps\\", windir.trim_end_matches('\\')))
+            .and_then(|rest| rest.split_once('\\'))
+            .is_some_and(|(package, exe)| package.starts_with("microsoftwindows.client.") && exe == "searchhost.exe")
+}
+
+/// A web page's own search input (`<input type=search>`, role searchbox): the
+/// same field the Mac client reports by its search subrole.
+pub fn is_web_search(control_type: i32, aria_role: &str) -> bool {
+    control_type == control::EDIT && aria_role.eq_ignore_ascii_case("searchbox")
+}
+
+/// The gate's word for a real search field (gate.py `search_or_address_field`).
+pub const SEARCH_ROLE: &str = "AXSearchField";
+
 pub fn role(control_type: i32) -> &'static str {
     use control::*;
     match control_type {
@@ -343,6 +366,19 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_windows_own_search_box_is_a_search_field() {
+        let win = r"C:\Windows";
+        let host = r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe";
+        assert!(is_start_search(control::EDIT, host, win));
+        assert!(!is_start_search(control::BUTTON, host, win));
+        assert!(!is_start_search(control::EDIT, r"C:\Users\me\SearchHost.exe", win));
+        assert!(!is_start_search(control::EDIT, r"C:\Windows\notepad.exe", win));
+        assert!(!is_start_search(control::EDIT, host, ""));
+        assert!(is_web_search(control::EDIT, "searchbox"));
+        assert!(!is_web_search(control::EDIT, "textbox") && !is_web_search(control::DOCUMENT, "searchbox"));
+    }
     use freefall_client_core::privacy::element_table;
 
     #[test]

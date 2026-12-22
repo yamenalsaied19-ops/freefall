@@ -307,3 +307,55 @@ def test_the_focus_name_stays_out_of_the_planner_prompt(monkeypatch):
     prompt = "\n".join(m.content for m in planner.calls[0]["messages"] if isinstance(m.content, str))
     assert "Client state (untrusted)" in prompt
     assert "Secret focus name" not in prompt and "Secret dialog text" not in prompt
+
+
+# ---------------------------------------- a report that comes after the line before it
+@pytest.mark.parametrize(
+    "role, title, asks",
+    [
+        ("field", "Address and search bar", 0),
+        ("field", "Search", 1),
+        ("AXSearchField", "Search", 0),
+        ("AXTextArea", "Message", 1),
+        ("AXButton", "Delete", 1),
+    ],
+)
+def test_return_waits_for_the_focus_after_the_line_before_it(monkeypatch, role, title, asks):
+    """`type`, `press return` in one reply asked about every search box: the
+    Return was judged before the client could say what has focus. The rules
+    are the same once it is known: a composer and a delete button still ask."""
+    monkeypatch.setattr("freefall.server.dispatch.FOCUS_REPORT_LAG_S", 0.1)
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
+    planner = FakeProvider(script=['type "calc"\npress return\ndone "ok"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    as_brain_host(monkeypatch, "macos")
+    asked, ran, late = [], [], []
+    state = dict(held=[], frontmost_app="FixtureApp", pointer=dict(x=1, y=1))
+
+    async def go():
+        async with client(decider="fake", platform="macos") as (ws, s):
+
+            async def report(cmd_id):
+                await asyncio.sleep(0.4)
+                await send(ws, "client.state", **state, ax_focus=dict(role=role, title=title, after_cmd=cmd_id))
+
+            await send(ws, "input.text.append", text="search")
+            async with asyncio.timeout(8):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "computer.commands":
+                        for c in data["cmds"]:
+                            ran.append(c["line"])
+                            result = dict(cmd_id=c["cmd_id"], at=1, ok=True)
+                            await send(ws, "computer.command.results", results=[result])
+                            late.append(asyncio.create_task(report(c["cmd_id"])))
+                    elif kind == "confirm.request":
+                        asked.append(data["summary"])
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                    elif kind == "task.updated" and data.get("state") in ("done", "stopped"):
+                        return
+
+    asyncio.run(go())
+    assert len(asked) == asks, asked
+    assert ("press return" in ran) is (asks == 0)

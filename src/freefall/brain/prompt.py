@@ -152,7 +152,7 @@ Paths are relative to the workspace; nothing outside it can be read or written. 
 # Qudra's own browser (web/, Brain._web): Edge with Qudra's own profile, read
 # and driven over DevTools. Windows only (Edge); Guide mode refuses it.
 WEB_PROMPT = """
-Web: Qudra has its own Edge window (a separate profile: none of the user's passwords, cards or signed-in accounts are in it). For a task on a website, prefer it to clicking the screen; use the screen only when the user asks for their own browser or the task is about what is on screen.
+Web: Qudra has its own Edge window (a separate profile: none of the user's passwords, cards or signed-in accounts are in it). For a task on a website ("open example.com", "in the browser", افتح موقع), your first line is web_open, never open "chrome": it is faster and reads the page as text. Use the screen only when the user asks for their own browser or the task is about what is on screen.
 web_open "https://..."    (open a page; you get it back next turn as text and numbered elements [N])
 web_read                  (read the page again)
 web_click #N              (click element N)
@@ -229,9 +229,11 @@ point "Click the \\"Apply\\" button"   (one short mouse step: click, double clic
 
 ELEMENT_PROMPT = """
 Element commands (this turn lists the app's accessibility elements as #N):
-press #N                  (press a button, link, checkbox, tab or menu item; on a text field it focuses it)
+press #N "name"           (press a button, link, checkbox, tab or menu item; on a text field it focuses it)
 type #N "text"            (focus field #N and type into it)
-focus #N                  (focus element #N)
+focus #N "name"           (focus element #N)
+- Copy the number and the name from the same line of the list (press #4 "Search"): a name that is not that number's is caught.
+- Type numbers and sums with the keyboard (type "47*23=" in a calculator); do not press digit buttons one by one. Say only a result you can read on the screen, not one you worked out.
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and do not miss.
 - Elements marked (in open menu), (in open popover), (in open sheet) or (in open dialog) are on top and listed first. When one matches, use it: a control with the same name behind it may be covered.
 - Use coordinates only for things the list does not have. If an element command fails with stale_target, the app changed: use the next turn's list.

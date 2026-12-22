@@ -210,3 +210,121 @@ def test_debug_screenshots_are_off_by_default_and_go_after_a_day(tmp_path):
     os.utime(other, (time.time() - 25 * 3600,) * 2)
     assert prune_frames(tmp_path) == 1
     assert not old.exists() and other.exists() and (tmp_path / FRAMES_DIR / names[1]).read_bytes() == b"jpeg"
+
+
+# ------------------------------------------------- the name decides, not the number
+CALC = {1: "Square", 2: "Four", 3: "Seven", 4: "Four", 5: "Search for location"}
+
+
+def table(*skip):
+    from freefall.elements import ElementTable
+
+    els = {k: dict(role="button", title=v, x=10 * k, y=10, w=8, h=8) for k, v in CALC.items() if k not in skip}
+    return ElementTable(table="t1", frame_seq=1, width=100, height=100, elements=els)
+
+
+@pytest.mark.parametrize(
+    "line, wire",
+    [
+        ('press #3 "Seven"', "press #3"),
+        ('press #1 "Seven"', "press #3"),  # miscounted: the only one with that name
+        ('press #5 "Search"', "press #5"),
+        ('press #4 "four"', "press #4"),
+        ("press #1", "press #1"),
+        ('focus #1 "Seven"', "focus #3"),
+    ],
+)
+def test_a_miscounted_number_is_put_right_by_the_name(line, wire):
+    from freefall.commands import parse_line
+
+    cmd = parse_line(line, elements=table())
+    assert cmd.raw == wire and cmd.args["element"]["title"] == CALC[int(wire.split("#")[1])]
+
+
+@pytest.mark.parametrize("line, said", [('press #1 "Four"', "#2, #4"), ('press #1 "Nine"', 'no "Nine"')])
+def test_a_name_that_fits_no_single_control_stops_the_reply(line, said):
+    from freefall.commands import Rejected, parse_line
+
+    r = parse_line(line, elements=table())
+    assert isinstance(r, Rejected) and r.stops_turn and said in r.reason and 'button "Square"' in r.reason
+
+
+def test_the_trace_keeps_no_control_names(tmp_path):
+    from freefall.telemetry import _private
+
+    assert _private('press #3 "Secret chat" (ok); click #4 "a \\"b\\" c"') == "press #3 (ok); click #4"
+
+
+@pytest.mark.parametrize(
+    "err, status, problem",
+    [
+        ({"status": "UNAVAILABLE", "message": "high demand"}, 503, "down"),
+        ({"code": 429, "status": "RESOURCE_EXHAUSTED"}, 429, "busy"),
+        ({"status": "INVALID_ARGUMENT"}, None, None),
+    ],
+)
+def test_an_outage_inside_the_stream_pauses_the_task(err, status, problem):
+    from freefall.providers.base import ProviderError, model_problem
+    from freefall.providers.gemini import _stream_status
+
+    assert _stream_status(err) == status
+    assert model_problem(ProviderError("Gemini error", status=_stream_status(err))) == problem
+
+
+def test_the_app_is_told_that_the_task_waits_and_steers_it_on(monkeypatch):
+    """Through the real session: the wait, more work, and the user's stop."""
+    from freefall.providers.fake import FakeProvider
+
+    from test_server import client, send
+
+    planner = FakeProvider(script=['press a\ndone "opened"\n', 'press b\ndone "second"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def go():
+        async with client(decider="fake") as (ws, s):
+            s.capabilities = [*s.capabilities, "task.standby", "progress"]
+            brain = s.brain
+
+            def live(*a, **kw):
+                b = brain(*a, **kw)
+                b.cfg.dry_run = False
+                return b
+
+            s.brain = live
+            await send(ws, "input.text.append", text="open it and don't stop until I tell you")
+            seen = []
+            async with asyncio.timeout(15):
+                while True:
+                    import json
+
+                    e = json.loads(await ws.recv())
+                    if e["type"] == "computer.commands":
+                        rs = [dict(cmd_id=c["cmd_id"], at=1, ok=True) for c in e["data"]["cmds"]]
+                        await send(ws, "computer.command.results", results=rs)
+                    if e["type"] == "error":
+                        seen.append(e["data"])
+                    if e["type"] == "task.standby":
+                        seen.append(e["data"]["active"])
+                        if e["data"]["active"]:
+                            await send(ws, "input.steer", text="now the other" if len(seen) == 1 else "stop")
+                    if e["type"] == "task.updated" and e["data"]["state"] in ("done", "stopped"):
+                        return seen
+
+    seen = asyncio.run(go())
+    assert seen[:3] == [True, False, True], seen
+
+
+def test_only_a_success_claim_is_a_done_in_other_words():
+    brain, provider, _ = live(["click 10 10\n", 'say "تم فتح الآلة الحاسبة وأنا في انتظار توجيهاتك."\n'])
+    r = asyncio.run(brain.run("t"))
+    assert r.outcome == evidence.NOT_CONFIRMED and "الآلة" in r.summary and brain.said == []
+
+
+def test_the_start_menu_is_refused_once_before_open():
+    brain, provider, backend = live(['press win\ntype "calc"\npress return\n', "press win\n", 'done "x"\n'])
+    brain.cfg.app_client, brain.cfg.platform = True, "windows"
+    asyncio.run(brain.run("open the calculator"))
+    assert 'write open "Name"' in provider.calls[1]["messages"][1].content
+    ran = [c for c in brain.confirmed if c.startswith("press win")]
+    assert ["refused" in c for c in ran] == [True, False], "and never twice"
+    assert not any(e.kind == "unicode" for e in backend.posted), "the rest of that reply was skipped"

@@ -268,7 +268,16 @@ impl Accessibility for WinAx {
                 }
             }
             Some(FocusRead {
-                role: uia::role(control_type).to_string(),
+                role: if probe::image_path(pid).is_some_and(|p| {
+                    uia::is_start_search(control_type, &p, &std::env::var("SystemRoot").unwrap_or_default())
+                }) || uia::is_web_search(
+                    control_type,
+                    &e.CurrentAriaRole().map(|s| s.to_string()).unwrap_or_default(),
+                ) {
+                    uia::SEARCH_ROLE.to_string()
+                } else {
+                    uia::role(control_type).to_string()
+                },
                 title: uia::focus_title(names.iter().map(|(n, c)| (n.as_str(), *c))),
                 owner,
             })

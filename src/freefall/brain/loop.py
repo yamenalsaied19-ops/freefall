@@ -585,6 +585,7 @@ class Brain:
         self.check_open_targets = False
         self._answer_before: Frame | None = None
         self.ocr_problem: str | None = None  # "language_missing": Windows has no OCR for the reply's language
+        self._open_tried = False  # an `open` line ran, or the Start menu was refused once
         self._done_repairs = 0  # refused dones that got another try (MAX_DONE_REPAIRS)
         self._held_says: list[str] = []  # success claims kept back until the check at the end
         self._pending_ticks: list[dict] | None = (
@@ -803,6 +804,8 @@ class Brain:
             return True  # the planner's own words typed into an app
         if not self.cfg.guide and not self._releasing and self._unknown_open(cmd):
             return True  # an app or site the user never named (the Roblox bug)
+        if not self.cfg.guide and not self._releasing and self._start_menu_first(cmd):
+            return True  # `open "Name"` first
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
 
     def _lets_go(self, cmd: Command) -> bool:
@@ -852,6 +855,20 @@ class Brain:
             sources = sources + self.proposal_sources + self._last_turn_said
         return not intent.target_known(target, sources)
 
+    def _start_menu_first(self, cmd: Command) -> bool:
+        """The Start menu before `open` was tried: slower, and for an app that
+        is not there Return searches the web in the user's browser. Refused
+        once per task; after that, or after any `open`, it is allowed."""
+        return (
+            cmd.verb == "press"
+            and cmd.args["keys"] == ["cmd"]
+            and self.cfg.app_client
+            and not self.cfg.dry_run
+            and not (self.cfg.background or self.cfg.private_drive)
+            and resolve_platform(self.cfg.platform) == "windows"
+            and not self._open_tried
+        )
+
     def _not_run(self, cmd: Command) -> None:
         """A line that did not run (refused, skipped, denied or failed) was
         planned at stream time as if it would: drop the focus it planned."""
@@ -880,6 +897,18 @@ class Brain:
                     )
                     self.print(f"  REFUSED {cmd.raw}: not named by the user")
                     self._log("open_unknown_refused")
+                    self._finish_timing(timing)
+                    return
+                if self._start_menu_first(cmd):
+                    self._open_tried = True  # refused once: the next one runs
+                    self._note_refusal("open_first")
+                    self.confirmed.append(f"{cmd.as_written} (refused: open first)")
+                    self.feedback.append(
+                        f'{cmd.as_written} did not run: write open "Name" (the app\'s own name, for example '
+                        'open "Calculator") instead of searching the Start menu; it is faster and says when there '
+                        "is no such app. Only if open fails, press win. The rest of that turn was skipped."
+                    )
+                    self._log("open_first")
                     self._finish_timing(timing)
                     return
                 if (why := self._self_prompt(cmd)) is not None:
@@ -1066,6 +1095,11 @@ class Brain:
         """The element with keyboard focus as the client last reported it
         (client.state `ax_focus`), as an element dict; None here."""
         return None
+
+    async def _with_focus(self, cmd: Command, assessed: Verdict, frame: Frame) -> Verdict:
+        """Look again at a line assessed before the focus was known; here the
+        assessment stands."""
+        return assessed
 
     def _note_focus_moved(self) -> None:
         """A line that may have moved keyboard focus just ran: older focus
@@ -1630,7 +1664,7 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self._finalize(cmd, await assessment)
+            verdict = await self._finalize(cmd, await self._with_focus(cmd, await assessment, frame))
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1731,7 +1765,11 @@ class Brain:
             status = "ok, simulated"
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
-        self.confirmed.append(f"{cmd.as_written} ({status})")
+        done = cmd.as_written
+        if cmd.verb in ("el_press", "el_focus") and (name := element_name(cmd.args["element"])):
+            done = f"{cmd.raw} {quote(name[:80])}"  # numbers change every turn: what it really was
+        self.confirmed.append(f"{done} ({status})")
+        self._open_tried = self._open_tried or cmd.verb == "open"
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])
@@ -2337,6 +2375,9 @@ class Brain:
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     rejected = True
+                    if p.stops_turn and not self.cfg.guide:
+                        self._refused_turn = True
+                        self.feedback.append("The lines after it in that reply were skipped.")
                     continue
                 n_cmds += 1
                 self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
@@ -3266,6 +3307,7 @@ class Brain:
             f0 = self.ring.newest()
             self._turn_start = (stability.safe_hash(f0), f0.meta.get("windows") if f0 is not None else None)
             self._inspected = self._showed = self._refused_turn = False
+            held0, said0 = len(self._held_says), len(self.said)
             self._turn_refused_reason = None
             self._last_turn_said = self.said[self._said_seen :]
             self._said_seen = len(self.said)
@@ -3399,6 +3441,13 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
+            if (
+                self._done_summary is None
+                and len(self._held_says) > held0
+                and len(self.said) == said0
+                and self._asked()
+            ):
+                self._done_summary = self._held_says[-1]  # only "I opened it": a done in other words
             if self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
