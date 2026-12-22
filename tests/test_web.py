@@ -31,12 +31,15 @@ def test_web_lines_parse():
     )
     assert parse_line('web_open "example.com"').args == {"url": "https://example.com"}
     assert parse_line("web_read").verb == "web_read"
+    assert parse_line("web_scroll").args == {"direction": "down"}
+    assert parse_line("web_scroll #12 up").args == parse_line("web_scroll up #12").args == {"direction": "up", "n": 12}
 
 
 @pytest.mark.parametrize(
     "line",
     ['web_open "file:///C:/Windows/win.ini"', 'web_open "javascript:alert(1)"', "web_open https://x.com",
-     'web_open "https://a b.com"', "web_read now", 'web_open "edge://settings"'],
+     'web_open "https://a b.com"', "web_read now", 'web_open "edge://settings"',
+     "web_scroll sideways", "web_scroll #0", "web_scroll up down", "web_scroll #1 #2"],
 )  # fmt: skip
 def test_bad_web_lines_are_rejected(line):
     assert isinstance(parse_line(line), Rejected)
@@ -179,7 +182,9 @@ def test_the_page_reads_in_order_with_numbers_and_no_secrets():
         ax(10, "generic", ignored=True, kids=[12]),
         ax(12, "link", "Other page", backend=35, focusable=True),
     ]
-    snap = page.build(nodes, url="https://shop.example/", title="Shop", secrets={32: "password", 33: "card"})
+    snap = page.build(
+        nodes, url="https://shop.example/", title="Shop", secrets={("", 32): "password", ("", 33): "card"}
+    )
     text = snap.text()
     assert text.splitlines() == [
         'PAGE https://shop.example/ "Shop"',
@@ -208,8 +213,11 @@ def test_long_pages_are_capped():
     kids = list(range(2, 2 + page.MAX_ELEMENTS + 10))
     nodes = [ax(1, "RootWebArea", kids=kids)] + [ax(k, "link", f"link {k}", backend=k, focusable=True) for k in kids]
     snap = page.build(nodes)
-    assert len(snap.elements) == page.MAX_ELEMENTS and snap.cut == 10
-    assert "[10 more controls not listed]" in snap.text()
+    assert "[page cut here: 10 more lines below, 10 controls: web_scroll down]" in snap.text()
+    assert snap.shown(page.MAX_ELEMENTS) and not snap.shown(page.MAX_ELEMENTS + 1), "only what is shown can be used"
+    snap.show(snap.end)
+    assert f'[{page.MAX_ELEMENTS + 10}] link "link {kids[-1]}"' in snap.text() and "page cut" not in snap.text()
+    assert "lines above this part: web_scroll up" in snap.text() and snap.part_before(snap.start) == 0
 
 
 def test_the_planner_gets_the_page_marked_as_untrusted():

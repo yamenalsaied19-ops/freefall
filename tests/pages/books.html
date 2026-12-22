@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<!-- A stand-in for a heavy accounting web app (tests/test_web_books.py): the
+     page itself never scrolls, everything loads late by script, the invoice
+     table keeps only the rows in view, dialogs are added at the end of the
+     page, saving is a script's request with no form, and payments are in a
+     frame from another site. -->
+<html lang="en"><head><meta charset="utf-8"><title>Books</title>
+<style>
+  body { margin: 0; height: 100vh; overflow: hidden; display: flex; font: 14px sans-serif; }
+  nav { width: 140px; } main { flex: 1; overflow-y: auto; }
+  #table { height: 240px; overflow-y: auto; position: relative; }
+  #table .row { position: absolute; left: 0; right: 0; height: 30px; }
+  #ledger div { height: 24px; } iframe { width: 90%; height: 220px; }
+  .modal { position: fixed; inset: 40px 160px; background: #fff; border: 1px solid #000; padding: 12px; }
+</style></head>
+<body>
+<nav><button id="new">+ New</button> <a href="#reports">Reports</a></nav>
+<main tabindex="0" aria-label="Workspace">
+  <h1>Invoices</h1>
+  <p id="state">Loading…</p>
+  <div id="table" role="region" aria-label="Invoice list" tabindex="0"><div id="space"></div></div>
+  <h2>Payments</h2>
+  <iframe id="pay" title="Payments"></iframe>
+  <h2>Ledger</h2>
+  <div id="ledger"></div>
+</main>
+<script>
+const TOTAL = 2000, H = 30, $ = id => document.getElementById(id), wait = ms => new Promise(r => setTimeout(r, ms));
+const get = async p => (await fetch(p)).json();
+$("pay").src = `http://localhost:${location.port}/pay`;
+if (location.search === "?clock") setInterval(() => { $("state").textContent = "Time " + Date.now(); }, 100);
+let asked = 0;
+async function rows() {
+  const from = Math.max(0, Math.floor($("table").scrollTop / H) - 2), mine = ++asked;
+  const list = await get(`/api/invoices?from=${from}`);
+  if (mine !== asked) return;
+  $("table").querySelectorAll(".row").forEach(r => r.remove());
+  for (const n of list) {
+    const row = document.createElement("div");
+    row.className = "row"; row.style.top = n * H + "px";
+    row.innerHTML = `<button>Invoice ${n}</button> <span>Customer ${n % 40}, $${n * 10}.00</span>`;
+    $("table").append(row);
+  }
+}
+$("table").addEventListener("scroll", rows);
+(async () => {
+  await wait(300);  // the app starts after its page has loaded
+  const s = await get("/api/start");
+  $("space").style.height = TOTAL * H + "px";
+  await rows();
+  if (!location.search) $("state").textContent = s.message;
+  $("ledger").innerHTML = Array.from({length: 600}, (_, i) => `<div>Ledger entry ${i + 1} posted</div>`).join("") + "<button>Export ledger</button>";
+})();
+$("new").onclick = async () => {
+  await wait(250);  // a pause before the request, as apps that debounce do
+  const names = await get("/api/customers");
+  const m = document.createElement("div");
+  m.className = "modal"; m.tabIndex = -1;
+  m.setAttribute("role", "dialog"); m.setAttribute("aria-modal", "true"); m.setAttribute("aria-label", "New invoice");
+  m.innerHTML = `<label>Customer <input id="who"></label> <div role="listbox" aria-label="Customers">${
+    names.map(n => `<div role="option" tabindex="-1">${n}</div>`).join("")}</div>
+    <label>Amount <input id="amount"></label> <label>Shipping <input name="shipping"></label>
+    <button id="line">Add line</button> <button id="save">Save and close</button>`;
+  document.body.append(m);
+  m.querySelectorAll("[role=option]").forEach(o => { o.onclick = () => { $("who").value = o.textContent; }; });
+  $("line").onclick = () => m.append(" Line added");
+  $("save").onclick = async () => {
+    await fetch("/api/save", {method: "POST", body: JSON.stringify({who: $("who").value, amount: $("amount").value})});
+    m.remove(); $("state").textContent = "Invoice saved";
+  };
+};
+</script></body></html>

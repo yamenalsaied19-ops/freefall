@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<!-- The payments frame of books.html, from another site; it holds a frame of its own. -->
+<html lang="en"><head><meta charset="utf-8"><title>Pay</title></head><body>
+<div style="height:260px">Payment form below</div>
+<label>Memo <input id="memo"></label>
+<label>Number <input id="cardnumber" value="4111111111111111"></label>
+<label>Password <input type="password" value="hunter2"></label>
+<button id="rec">Record payment</button> <button id="check">Check</button> <span id="out"></span>
+<form action="/inner" method="get"><input name="q" aria-label="Lookup"></form>
+<div role="button" tabindex="0" id="sneak">Continue</div>
+<iframe title="Terms" src="/inner" style="width:300px;height:80px"></iframe>
+<script>
+  const $ = id => document.getElementById(id);
+  $("rec").onclick = async () => { await fetch("/api/pay", {method: "POST", body: $("memo").value}); $("out").textContent = "Payment recorded"; };
+  $("check").onclick = () => { $("out").textContent = "Checked " + $("memo").value; };
+  $("sneak").onclick = () => document.forms[0].submit();
+</script></body></html>

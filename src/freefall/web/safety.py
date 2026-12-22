@@ -10,7 +10,9 @@ alone:
 - asks (Deny by default, every time): anything that submits a form (a submit
   button, Enter in a field), Enter anywhere (it can send a message), and any
   click whose element or its surroundings says send, post, pay, buy, order,
-  delete, remove, confirm, subscribe... (English and Arabic);
+  delete, remove, confirm, subscribe... (English and Arabic), or whose own
+  words say save, create, record or approve (business apps save this way, by
+  script and without a form);
 - everything else (opening links, ticking boxes, typing a search) runs.
 
 The network guard (guard.py) blocks any form post the user did not allow, so
@@ -35,6 +37,15 @@ RISK_WORDS = re.compile(
     r"save changes|update (?:payment|account)|invite|upload)\b"
     r"|إرسال|أرسل|ارسل|نشر|انشر|مشاركة|شارك|دفع|ادفع|شراء|اشتر|اطلب|طلب|حجز|احجز|تبرع|تحويل|حوّل|اشتراك|اشترك|"
     r"إلغاء الاشتراك|تسجيل|سجّل|حذف|احذف|إزالة|أزل|تأكيد|أكّد|اكد|موافق|أوافق|حفظ التغييرات|رفع|تحميل الملف",
+    re.I,
+)
+
+# Words on the element itself that commit work in a business app ("Save and
+# close", "Create invoice", "Record payment", "Approve"). Judged on its own
+# words only: an "Add line" button beside a Save button does not ask.
+COMMIT_WORDS = re.compile(
+    r"\b(?:save|create|record|approve)\b"
+    r"|(?<!\w)(?:و|ال)?(?:حفظ|احفظ|إحفظ|إنشاء|انشاء|أنشئ|انشئ|أنشيء|سجل|اعتماد|إعتماد|اعتمد|إعتمد|وافق)(?!\w)",
     re.I,
 )
 
@@ -114,9 +125,14 @@ def decide_click(f: Facts, name: str) -> Decision:
         return Decision("ask", "it submits a form")
     if RISK_WORDS.search(f"{name} {f.text}"):
         return Decision("ask", "it may send, pay, delete or confirm something")
+    own = f"{name} {f.text}".strip()
+    if COMMIT_WORDS.search(own):
+        return Decision("ask", "it may save, create, record or approve something")
     button = f.tag == "button" or f.role == "button" or (f.tag == "input" and f.type in ("button", "submit", "image"))
     if button and f.in_form and RISK_WORDS.search(f.around):
         return Decision("ask", "it is a button in a form that sends something")
+    if button and not own and COMMIT_WORDS.search(f.around):
+        return Decision("ask", "it is a button without words, beside one that saves")
     return Decision("run")
 
 
@@ -173,9 +189,15 @@ def _fields(f: Facts, typed: tuple[str, str] | None = None) -> list[str]:
     return out
 
 
-def ask_text(verb: str, name: str, f: Facts, page_url: str, language: str = "", typed: str | None = None) -> str:
-    """The question for the drawer: what, where, and the form's contents."""
-    host = host_of(page_url)
+def ask_text(
+    verb: str, name: str, f: Facts, page_url: str, language: str = "", typed: str | None = None, frame_url: str = ""
+) -> str:  # fmt: skip
+    """The question for the drawer: what, where, and the form's contents.
+    `frame_url`: the address of the frame the element is in, if any."""
+    host = ar_host = host_of(page_url)
+    inner = host_of(frame_url) if frame_url.lower().startswith("http") else ""
+    if inner and inner != host:
+        host, ar_host = f"{inner} (a frame inside {host})", f"{inner} (إطار داخل {host})"
     target = _clip(name or f.text or f.tag or "this element", 60)
     if verb == "web_type":
         en_what = f'press Enter in "{target}" (this can submit or send it)'
@@ -188,8 +210,8 @@ def ask_text(verb: str, name: str, f: Facts, page_url: str, language: str = "", 
         ar_what = f"الضغط على «{target}»"
     fields = _fields(f, (name, typed) if typed is not None else None)
     body = ("\n" + "\n".join(fields)) if fields else ""
-    en = f"Qudra wants to {en_what} on {host}. This may send, pay, delete or confirm something.{body}\nAllow?"
+    en = f"Qudra wants to {en_what} on {host}. This may send, save, pay, delete or confirm something.{body}\nAllow?"
     if not (language or "").lower().startswith("ar"):
         return en
-    ar = f"تريد قُدرة {ar_what} على {host}. قد يرسل هذا شيئاً أو يدفع أو يحذف أو يؤكّد.{body}\nهل تسمح؟"
+    ar = f"تريد قُدرة {ar_what} على {ar_host}. قد يرسل هذا شيئاً أو يحفظ أو يدفع أو يحذف أو يؤكّد.{body}\nهل تسمح؟"
     return f"{en}\n{ar}"

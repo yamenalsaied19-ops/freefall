@@ -9,28 +9,6 @@ from __future__ import annotations
 
 import re
 
-# Fields found with DOM.querySelectorAll (attribute selectors, case-insensitive).
-SELECTOR = ", ".join(
-    [
-        "input[type=password i]",
-        "[autocomplete*=password i]",
-        "[autocomplete*=cc- i]",
-        "[autocomplete*=one-time-code i]",
-        "input[name*=pass i]",
-        "input[id*=pass i]",
-        "input[name*=card i]",
-        "input[id*=card i]",
-        "input[name*=cvv i]",
-        "input[id*=cvv i]",
-        "input[name*=cvc i]",
-        "input[id*=cvc i]",
-        "input[name*=ccnum i]",
-        "input[name*=otp i]",
-        "input[id*=otp i]",
-        "input[name*=pin i]",
-    ]
-)
-
 # Field names (the accessible name: label, placeholder, aria-label), English and Arabic.
 _NAME_WORDS = re.compile(
     r"pass(?:word|code|phrase)?\b|\bpwd\b|\bpin\b|\bcvv|\bcvc|\bcsc\b|security code|card ?number|credit card|"
@@ -43,8 +21,27 @@ _NAME_WORDS = re.compile(
 _CARDISH = re.compile(r"(?<![\d])(?:\d[ -]?){12,18}\d(?![\d])")
 
 
+def secret_kind(tag: str, attrs: dict[str, str]) -> str:
+    """'password', 'code' or 'card' for a field Qudra never reads or types
+    into, from its tag and attributes; '' for an ordinary one."""
+    a = {k.lower(): (v or "").lower() for k, v in attrs.items()}
+    auto = a.get("autocomplete", "")
+    if any(w in auto for w in ("password", "cc-", "one-time-code")):
+        return kind_of(attrs)
+    if tag.lower() != "input":
+        return ""
+    words = f"{a.get('name', '')} {a.get('id', '')}"
+    if (
+        a.get("type") == "password"
+        or any(w in words for w in ("pass", "card", "cvv", "cvc", "ccnum", "otp"))
+        or re.search(r"(?:^|[\W_])pin(?:$|[\W_])", words)  # a PIN, not "shipping"
+    ):
+        return kind_of(attrs)
+    return ""
+
+
 def kind_of(attrs: dict[str, str]) -> str:
-    """'password', 'code' or 'card' for a field found by SELECTOR."""
+    """Which kind of secret a field known to be one holds."""
     a = {k.lower(): (v or "").lower() for k, v in attrs.items()}
     auto = a.get("autocomplete", "")
     words = " ".join((a.get("name", ""), a.get("id", "")))

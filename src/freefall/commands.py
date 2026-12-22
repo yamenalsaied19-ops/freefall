@@ -18,7 +18,7 @@ One command per line; a line is executed as soon as its newline arrives.
     web_open "https://..." | web_read   (Qudra's own Edge window, see web/:
                                          the page as a numbered element list)
     web_click #N | web_type #N "text" [enter] | web_select #N "option"
-    web_back | web_scroll [up|down]     (act on element N of the last reading;
+    web_back | web_scroll [#N] [up|down] (act on element N of the last reading;
                                          web/safety.py decides run, ask or refuse)
     copy X Y W H        (copy that part of the screenshot to the clipboard as
                          an image; the brain crops the frame, the client only
@@ -466,7 +466,7 @@ def _web_element_line(verb: str, rest: str, raw: str, index: int) -> Parsed:
 
 def _web_line(verb: str, verb_word: str, rest: str, raw: str, index: int) -> Parsed | None:
     """`web_open "https://..."`, `web_read`, `web_click #N`, `web_type #N "text" [enter]`,
-    `web_select #N "option"`, `web_back`, `web_scroll [up|down]`."""
+    `web_select #N "option"`, `web_back`, `web_scroll [#N] [up|down]`."""
     if rest.startswith(":"):
         rest = rest[1:].strip()
     quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]
@@ -481,10 +481,15 @@ def _web_line(verb: str, verb_word: str, rest: str, raw: str, index: int) -> Par
             return Rejected(raw, f"{verb} takes no arguments", index)
         return Command(verb, {}, raw, index)
     if verb == "web_scroll":
-        d = rest.lower() or "down"
-        if d not in ("up", "down"):
-            return Rejected(raw, "web_scroll takes up or down", index)
-        return Command(verb, {"direction": d}, raw, index)
+        words = rest.lower().split()
+        ways = [w for w in words if w in ("up", "down")]
+        at = [w for w in words if re.fullmatch(r"#[1-9]\d{0,3}", w)]
+        if len(ways) > 1 or len(at) > 1 or len(ways) + len(at) != len(words):
+            return Rejected(raw, "web_scroll takes up or down, and #N to scroll the panel that holds element N", index)
+        args: dict = {"direction": ways[0] if ways else "down"}
+        if at:
+            args["n"] = int(at[0][1:])
+        return Command(verb, args, raw, index)
     if not quoted:
         return Rejected(raw, 'web_open needs a quoted address: web_open "https://example.com"', index)
     url = _unquote(rest).strip()
