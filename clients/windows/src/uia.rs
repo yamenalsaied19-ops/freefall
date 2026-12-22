@@ -76,13 +76,14 @@ pub mod property {
     pub const HELP_TEXT: i32 = 30013;
     pub const IS_PASSWORD: i32 = 30019;
     pub const CLASS_NAME: i32 = 30012;
+    pub const IS_OFFSCREEN: i32 = 30022;
     /// WindowPattern.IsModal.
     pub const WINDOW_IS_MODAL: i32 = 30077;
     /// Windows 10 1809 and later; added to the cache request when the
     /// system knows it (an older one refuses the id).
     pub const IS_DIALOG: i32 = 30174;
 
-    pub const CACHED: [i32; 8] = [
+    pub const CACHED: [i32; 9] = [
         BOUNDING_RECTANGLE,
         PROCESS_ID,
         CONTROL_TYPE,
@@ -91,6 +92,7 @@ pub mod property {
         AUTOMATION_ID,
         HELP_TEXT,
         IS_PASSWORD,
+        IS_OFFSCREEN,
     ];
 
     /// Cached too, each only when the system accepts it: they tell a dialog
@@ -161,6 +163,8 @@ pub struct UiaElement {
     pub is_dialog: bool,
     /// UIA_WindowIsModalPropertyId.
     pub is_modal: bool,
+    /// Not shown by its window (`mark_offscreen`; only read for the window in front).
+    pub is_offscreen: bool,
     pub children: Vec<UiaElement>,
 }
 
@@ -187,6 +191,7 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
         }),
         rect: e.rect,
         dialog: !e.is_password && is_dialog(e),
+        offscreen: e.is_offscreen,
         children: if e.is_password {
             Vec::new()
         } else {
@@ -207,6 +212,20 @@ pub fn frame_rect(screen: [f64; 4], region: [f64; 4], frame: [u32; 2]) -> [i64; 
         (screen[2] * sx).round() as i64,
         (screen[3] * sy).round() as i64,
     ]
+}
+
+/// The tree of the window in front: every element is part of that window,
+/// whatever process draws it (a WebView2 app's page runs in another one), and
+/// what the window does not show is marked: UI Automation says so, or the
+/// element's centre lies outside `window` (its rect in frame pixels).
+pub fn mark_front(e: &mut UiaElement, pid: u32, window: [i64; 4]) {
+    e.process_id = pid;
+    let (cx, cy) = (e.rect[0] + e.rect[2] / 2, e.rect[1] + e.rect[3] / 2);
+    let shown = cx >= window[0] && cy >= window[1] && cx < window[0] + window[2] && cy < window[1] + window[3];
+    e.is_offscreen |= !shown || e.rect[2] <= 0 || e.rect[3] <= 0;
+    for c in &mut e.children {
+        mark_front(c, pid, window);
+    }
 }
 
 /// The live element the session picked from the table: walked with the same
@@ -369,6 +388,41 @@ mod tests {
         assert_eq!(names, vec![("field", "User".to_string()), ("button", "OK".to_string())]);
         assert_eq!(role(control::SPLIT_BUTTON), "button");
         assert_eq!(role(12345), "group");
+    }
+
+    #[test]
+    fn the_front_window_includes_its_web_view_and_drops_what_it_does_not_show() {
+        let el = |name: &str, pid, rect| UiaElement {
+            control_type: control::BUTTON,
+            name: name.into(),
+            is_enabled: true,
+            process_id: pid,
+            rect,
+            ..Default::default()
+        };
+        let mut root = el("window", 10, [100, 100, 400, 300]);
+        root.control_type = control::WINDOW;
+        let mut said = el("UIA says offscreen", 11, [120, 200, 50, 20]);
+        said.is_offscreen = true;
+        root.children = vec![
+            el("In the web view", 11, [120, 120, 50, 20]),
+            el("Scrolled below the window", 11, [120, 600, 50, 20]),
+            said,
+            el("Empty", 11, [120, 120, 0, 0]),
+        ];
+        mark_front(&mut root, 10, [100, 100, 400, 300]);
+        let me = TargetBinding {
+            pid: 10,
+            start_time: 99,
+        };
+        let start = |pid: u32| (pid == 10).then_some(99);
+        let (table, _) = element_table(&[to_ax(&root, &start)], me, [1000, 1000]);
+        let names: Vec<_> = table.iter().map(|e| e.title.clone().unwrap()).collect();
+        assert_eq!(names, ["In the web view"]);
+        assert!(
+            locate(&[root], &table[0], &start, me).is_some(),
+            "and it can be pressed"
+        );
     }
 
     #[test]

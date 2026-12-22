@@ -284,6 +284,20 @@ pub enum ToUi {
     History {
         receipts: Vec<crate::ledger::Receipt>,
     },
+    /// The model is out: the task pauses and asks again in `wait_s` seconds
+    /// (active), or goes on. `reason`: busy, down or network.
+    ModelWaiting {
+        active: bool,
+        wait_s: f64,
+        reason: String,
+    },
+    /// A stored key or a model that does not work (the check at start).
+    /// `state`: refused, no_model, limited or unreachable.
+    KeyProblem {
+        service: String,
+        model: String,
+        state: String,
+    },
     /// "Waiting for <app>'s answer" (active), or the wait is over.
     Waiting {
         app: String,

@@ -78,6 +78,8 @@ def test_a_local_model_read_timeout_tells_the_linux_client_what_helps(monkeypatc
 
     planner(monkeypatch, [["done"]], [])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Slow())
+    # One quick retry, then the advice: no ten-minute pause for a slow computer.
+    monkeypatch.setattr("freefall.brain.loop.pause_delay", lambda exc, failures: 0.0)
 
     async def run():
         async with client("dry-run", platform="linux") as (ws, s):

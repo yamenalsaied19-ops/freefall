@@ -6,8 +6,10 @@
 //! from anything else or after the process is gone stops capture for good, and
 //! no window means no frame (never a fallback to the full display).
 //!
-//! Accessibility reads are always limited to the bound target: element tables
-//! never hold another process's elements, and secure (password) fields and
+//! Accessibility reads are limited to the bound target: element tables never
+//! hold another process's elements. In Drive on the whole screen, which binds
+//! nothing, they hold the window in front and only that one (`reads_front`).
+//! Elements that are not on screen are never listed, and secure (password) fields and
 //! everything under them are never listed. The OS crates normalize roles
 //! (UI Automation control types, AT-SPI roles) before calling in here.
 
@@ -211,6 +213,9 @@ pub struct AxNode {
     /// `dialog` of every element under it, as on macOS: the gate reads an OK
     /// button under "Delete Report 12? This cannot be undone." as a delete.
     pub dialog: bool,
+    /// Not shown (scrolled away, clipped by its window): never listed. What
+    /// is under it is judged on its own.
+    pub offscreen: bool,
     pub children: Vec<AxNode>,
 }
 
@@ -278,7 +283,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             return; // the whole subtree
         }
         let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
-        let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
+        let inside = !n.offscreen && cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
         let group = if CONTROLS.contains(&n.role.as_str()) {
             Some(if n.enabled { 0 } else { 1 })
         } else if CONTENT.contains(&n.role.as_str()) {

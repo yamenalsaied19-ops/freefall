@@ -615,6 +615,21 @@ pub fn run() -> ! {
                 child.wait().map_err(|e| e.to_string())?;
                 Ok(())
             })),
+            key_tool: Some(Arc::new(|| {
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                let python = freefall_windows::brain::find_python(&exe)
+                    .ok_or("the engine's Python is not installed with this copy of Qudra")?;
+                let mut cmd = freefall_windows::brain::tool(&python, &["check-keys"]);
+                // The keys go in its environment, as the engine gets them.
+                cmd.envs(freefall_windows::brain::extra_env());
+                let child = cmd.spawn().map_err(|e| e.to_string())?;
+                freefall_windows::brain::contain(&child);
+                let out = child.wait_with_output().map_err(|e| e.to_string())?;
+                Ok(String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::to_string)
+                    .collect())
+            })),
             run,
             set_env,
             apps,

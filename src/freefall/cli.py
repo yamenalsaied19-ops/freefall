@@ -1569,6 +1569,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve.set_defaults(func=cmd_serve)
     bid = sub.add_parser("build-id", help="print this engine's build id (the app refuses a different one)")
     bid.set_defaults(func=cmd_build_id)
+    ck = sub.add_parser("check-keys", help="ask each service of the chosen provider whether its key works")
+    ck.set_defaults(func=cmd_check_keys)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
     speech.add_argument(
@@ -1870,6 +1872,25 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+
+
+def cmd_check_keys(args):
+    """One JSON line per model of the chosen provider: is its key accepted?
+    The Windows app runs this at start (providers/keycheck.py)."""
+    from .providers import _http, keycheck
+
+    cfg = load_config()
+
+    async def go():
+        try:
+            return await keycheck.check(cfg.provider, cfg)
+        finally:
+            await _http.aclose_all()
+
+    results = asyncio.run(go())
+    for r in results:
+        print(json.dumps(r), flush=True)
+    return 0 if all(r["state"] in ("ok", "limited") for r in results) else 1
 
 
 def cmd_build_id(args):

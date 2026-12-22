@@ -54,9 +54,9 @@ from ..providers.base import (
     Message,
     Provider,
     ProviderError,
-    blip_delay,
     model_problem,
     next_step,
+    pause_delay,
     unreadable_reply,
 )
 from ..redact import error_text
@@ -87,6 +87,9 @@ TRAILING_TYPED = re.compile(r'(?:\\[nrt]|\s)+"$')
 # No first token from the planner after this long: the app offers a faster
 # model (V3 spec › Model problems: noticed at 8 s, offered at 20 s).
 SLOW_MODEL_S = 20.0
+# How long one task may wait in total for a model that is out (busy, down, no
+# connection). The waits do not count against the task's own time limit.
+MODEL_PAUSE_MAX_S = 600.0
 # A done refused as a mere promise (evidence.py): this many times, then the
 # run ends as "couldn't finish" instead of spending every turn on it.
 MAX_PROMISES = 2
@@ -592,7 +595,9 @@ class Brain:
         self._turn_mutated = False
         self._model_failed = False  # the last turn ended because the model call failed
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
-        self._blip_sleep = asyncio.sleep  # the wait before planning a turn again after a model blip; tests replace it
+        self._blip_sleep = self._pause_sleep  # the wait while the model is out; tests replace it
+        self.local_model = False  # the model runs on this computer: a second timeout in a row means it is too slow
+        self.extend_deadline: Callable[[float], None] | None = None  # the session's own time limit, moved by a pause
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
@@ -2182,6 +2187,8 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            window=table.window if table is not None else None,
+            open_apps=table.open_apps if table is not None else None,
         )
         if table and (filled := table.filled_fields()):
             parts["hints"] = list(parts["hints"]) + [
@@ -2192,7 +2199,13 @@ class Brain:
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            **{
+                **parts,
+                "hints": [h for h in self.hints if h not in self.private_hints],
+                "app_notes": None,
+                # The app's own traces keep the number of controls, never their names and values.
+                **({"elements": None, "window": None} if getattr(self.telemetry, "private", False) else {}),
+            }
         )
         self.feedback = []
         images = list(frames) + self.extra_images
@@ -2302,6 +2315,10 @@ class Brain:
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)
+                if getattr(self.elements, "front", False) and _switches_window(p):
+                    # Another window comes to the front: this table no longer
+                    # says what a click of the same reply lands on.
+                    self.table = None
                 if p.verb in IN_BRAIN_VERBS:
                     assessment = None  # runs in the brain, never on the screen: _workbench / _web decide
                 else:
@@ -2778,6 +2795,39 @@ class Brain:
         self._log("model_slow", model=name, waited_s=SLOW_MODEL_S)
         await self._model_slow(name, SLOW_MODEL_S)
 
+    async def _pause_sleep(self, seconds: float) -> None:
+        """Sleep in short steps, so a stop ends the pause at once."""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0 and not self.killswitch.stopped:
+            await asyncio.sleep(min(0.2, left))
+
+    async def _model_waiting(self, active: bool, wait_s: float, reason: str, lost_s: float = 0.0) -> None:
+        """The task pauses until the model is back (the session tells the app: model.waiting)."""
+
+    async def _pause_for_model(self, exc: Exception, wait: float, turn: int, lost_s: float) -> float:
+        """Pause the task while its model is out, then wait for a frame from
+        after the pause. Returns the seconds the outage took from the task."""
+        reason = model_problem(exc) or "network"
+        t0 = self.clock.now()
+        if self.extend_deadline is not None:
+            self.extend_deadline(lost_s + wait + 5.0)
+        self.print(f"model call failed ({error_text(exc, limit=200)}); paused, asking again in {wait:.0f} s")
+        self._log("model_pause", turn=turn, reason=reason, wait_s=round(wait, 1), error=error_text(exc, limit=500))
+        engine_log.write("pause", "waiting for a model", reason=reason, wait_s=wait, turn=turn)
+        await self._model_waiting(True, wait, reason, lost_s)
+        await self._blip_sleep(wait)
+        await self._model_waiting(False, 0.0, reason)
+        resumed = self.clock.now()
+        if resumed - t0 >= 1.0 and not self.killswitch.stopped:
+            await self.ring.wait_for(lambda f: f.t > resumed, 3.0)
+            self.feedback.append(
+                f"The model was unavailable for {resumed - t0:.0f} s and the screen may have changed since. "
+                "Look at this screenshot before you act."
+            )
+        waited = self.clock.now() - t0
+        self._log("model_resume", turn=turn, waited_s=round(waited, 1))
+        return lost_s + waited
+
     async def _model_slow(self, model: str, waited_s: float) -> None:
         """The session tells the app (model.slow)."""
 
@@ -3038,7 +3088,8 @@ class Brain:
         result = RunResult("max_turns")
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
-        blip_retried = False  # this turn was already planned again after a model blip
+        outages = 0  # model calls that failed in a row
+        paused = 0.0  # what this task waited for its model so far
         while turn < self.cfg.max_turns or self._extend(turn):
             if self.killswitch.stopped:
                 result.status = "stopped"
@@ -3093,6 +3144,7 @@ class Brain:
             # _turn hands these to the model and clears them; a turn planned
             # again after a model blip gets them back.
             feedback_before, images_before = list(self.feedback), list(self.extra_images)
+            called_t = self.clock.now()
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -3130,21 +3182,41 @@ class Brain:
                     )
                     turn -= 1  # the same turn again
                     continue
-                wait = blip_delay(exc) if self._model_failed else None
-                if wait is not None and not blip_retried and self._turn_commands == 0 and not self.killswitch.stopped:
-                    # A model blip (busy, a 5xx, a timeout, a dropped stream)
-                    # before any line of this turn went to the dispatcher:
-                    # nothing ran, so planning the turn once more is safe.
-                    # Once per turn; a second failure ends the run below.
-                    blip_retried = True
-                    self.print(
-                        f"model call failed ({error_text(exc, limit=200)}); trying this turn once more in {wait:g} s"
-                    )
-                    self._log("turn_retry", turn=turn, error=error_text(exc, limit=500), wait_s=wait)
-                    await self._blip_sleep(wait)
+                wait = pause_delay(exc, outages) if self._model_failed else None
+                if outages and self.local_model and "Timeout" in error_text(exc):
+                    wait = None  # waiting does not make this computer faster; the user is told what helps
+                ran = self._turn_commands
+                to_base = self.escalated and getattr(self, "_base_provider", None) is not None and ran == 0
+                if (
+                    wait is not None
+                    and not (outages and to_base and model_problem(exc))  # the user's own model takes over below
+                    and paused + wait <= MODEL_PAUSE_MAX_S
+                    and not self.killswitch.stopped
+                ):
+                    # The model is out (busy, a 5xx, a timeout, a dropped
+                    # stream): the task pauses and goes on when it is back.
+                    outages += 1
+                    if ran:
+                        # Some lines of this turn may have run: the turn is
+                        # never planned again; the next one starts from the
+                        # new screen, with nothing left held down.
+                        await self._let_go_before_exit("the model's reply broke off")
+                        self.executor.release_all()
+                    lost = await self._pause_for_model(exc, wait, turn, self.clock.now() - called_t if not ran else 0.0)
+                    start += lost
+                    paused += max(lost, wait)
                     if self.killswitch.stopped:
                         result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                         break
+                    self._done_summary = None
+                    if ran:
+                        result.commands += ran
+                        self.feedback.append(
+                            "Your last reply broke off part way. Some of its lines ran and the last one may or may "
+                            "not have (see Confirmed commands). Check the screen first; never send, submit or type "
+                            "the same thing again unless the screen shows it did not happen."
+                        )
+                        continue
                     # The failed call took the previous turn's feedback and
                     # extra pictures with it: the same turn gets them again.
                     self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
@@ -3168,7 +3240,7 @@ class Brain:
                     continue
                 result.status, result.error = "error", error_text(exc)
                 if self._model_failed and (step := next_step(exc)):
-                    tried = " after one retry" if blip_retried else ""
+                    tried = f" after {outages} retr{'y' if outages == 1 else 'ies'}" if outages else ""
                     result.error = f"{step} (the model call failed{tried}: {error_text(exc, limit=200)})"
                 if unreadable and reread:
                     result.error = (
@@ -3179,7 +3251,7 @@ class Brain:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
                     result.model_problem = model_problem(exc) or ""
                 break
-            reread = blip_retried = False
+            reread, outages = False, 0
             result.commands += n
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
@@ -3331,6 +3403,15 @@ class Brain:
             error=result.error,
         )
         return result
+
+
+def _switches_window(cmd: Command) -> bool:
+    if cmd.verb == "open":
+        return True
+    keys = cmd.raw.lower()
+    return cmd.verb == "press" and any(
+        k in keys for k in ("win", "super", "meta", "cmd", "alt+tab", "alt+esc", "alt+f4")
+    )
 
 
 def timing_table(timings: list[ActionTiming]) -> str:

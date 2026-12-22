@@ -72,7 +72,7 @@ def test_a_bad_request_is_not_hidden_by_the_pool():
 
 def test_daily_quotas_rest_until_the_reset():
     assert pool.rest_for(err(429, "GenerateRequestsPerDayPerProjectPerModel"), "gemini", 0.0) > 3600
-    assert pool.rest_for(err(429, "slow down"), "groq", 0.0) == pool.REST_BUSY_S
+    assert pool.rest_for(err(429, "slow down"), "groq", 0.0) == 2.0
     assert pool.rest_for(err(400, "bad"), "groq", 0.0) is None
     assert pool.rest_for(err(404, "model not found"), "groq", 0.0) == pool.REST_MAX_S, "a retired model is skipped"
 
@@ -130,7 +130,7 @@ def test_a_member_with_no_first_reply_in_time_rests_and_the_next_answers():
     assert run(p) == ['done "fast"']
     assert time.monotonic() - t < 5, "the slow member was given up on, not waited for"
     assert slow.closed, "its request was closed"
-    assert p.resting["gemini:slow"] == 1000.0 + pool.REST_BUSY_S
+    assert p.resting["gemini:slow"] == 1000.0 + pool.REST_SLOW_S[0]
     run(p)
     assert slow.calls == 1, "a slow member rests like a busy one"
 
@@ -166,7 +166,7 @@ def test_the_engine_log_names_each_attempt_and_never_a_key(monkeypatch, tmp_path
     assert run(p) == ['done "ok"']
     (log,) = list(tmp_path.glob("engine-*.log"))
     text = log.read_text(encoding="utf-8")
-    assert "[pool] gemini:slow result=no_first_reply" in text and "rests_s=60.0" in text
+    assert "[pool] gemini:slow result=no_first_reply" in text and "rests_s=15.0" in text
     assert "[pool] openrouter:x result=key status=401" in text and "rests_s=3600.0" in text
     assert "[pool] gemini:ok result=answering" in text and "[pool] gemini:ok result=ok" in text
     assert secret not in text and "a1b2c3d4a1b2" not in text
@@ -178,3 +178,73 @@ def test_the_engine_log_goes_to_the_app_logs_folder_by_default(monkeypatch):
         monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\X\AppData\Local")
         assert str(engine_log.log_dir()) == r"C:\Users\X\AppData\Local\Freefall\logs"
     assert engine_log.log_path(0).name.startswith("engine-") and engine_log.log_path(0).suffix == ".log"
+
+
+def test_one_failure_rests_seconds_and_repeats_rest_longer():
+    clock = [1000.0]
+    a, b = Member("a", err(503, "overloaded")), Member("b")
+    p = pool.PoolProvider([("gemini:a", a), ("x:b", b)], clock=lambda: clock[0], resting={})
+    rests = []
+    for _ in range(4):
+        run(p)
+        rests.append(p.resting["gemini:a"] - clock[0])
+        clock[0] = p.resting["gemini:a"]
+    assert rests == [2, 5, 15, 30], "not 120 s after one 503"
+    a.fail = None
+    run(p)
+    a.fail = err(503)
+    run(p)
+    assert p.resting["gemini:a"] - clock[0] == 2, "an answer clears the count"
+
+
+def test_a_network_failure_moves_to_the_next_member():
+    import httpx
+
+    p = pool.PoolProvider([("gemini:a", Member("a", httpx.ConnectError("refused"))), ("x:b", Member("b"))], resting={})
+    assert run(p) == ['done "b"'] and "gemini:a" in p.resting
+
+
+def test_when_all_rest_the_error_says_when_and_a_short_wait_beats_acting_blind():
+    text = Member("groq", images=False)
+    clock = [1000.0]
+    p = pool.PoolProvider(
+        [("gemini:a", Member("a", err(429, "slow down", retry=40))), ("groq:b", text)],
+        clock=lambda: clock[0],
+        resting={"other": 0.0},
+    )
+    with pytest.raises(ProviderError) as e:
+        run(p, images=["frame"])
+    assert e.value.retry_after == 40 and "about 40 s" in str(e.value)
+    assert text.calls == 0, "no turn on a screenshot is planned by a model that cannot see it"
+
+
+def test_the_key_check_names_a_refused_backup_and_never_the_key(monkeypatch, tmp_path):
+    import json
+
+    import httpx
+
+    from freefall.config import Config
+    from freefall.providers import _http, keycheck
+
+    monkeypatch.setenv(engine_log.LOG_DIR_ENV, str(tmp_path))
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-secret-value")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-secret-value")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("FREEFALL_POOL", raising=False)
+
+    def answer(request):
+        if request.url.host == "openrouter.ai":
+            assert request.url.path == "/api/v1/key"
+            return httpx.Response(401)
+        return httpx.Response(404 if request.url.path.endswith("flash") else 200)
+
+    async def go():
+        c = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        monkeypatch.setattr(_http, "client", lambda base: c)
+        return await keycheck.check("pool:auto", Config())
+
+    found = asyncio.run(go())
+    states = [r["state"] for r in found]
+    assert states == ["ok", "no_model", "refused"]
+    logged = "".join(f.read_text(encoding="utf-8") for f in tmp_path.glob("engine-*.log"))
+    assert "secret" not in json.dumps(found) + logged and "state=refused" in logged

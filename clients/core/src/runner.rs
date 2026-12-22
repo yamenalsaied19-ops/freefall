@@ -489,6 +489,9 @@ fn wait_for_task<T: Transport>(
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+    // While the model is out the brain pauses the task and its own time
+    // limit; the same time is given back here (the brain bounds it).
+    let mut budget = budget;
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -510,6 +513,10 @@ fn wait_for_task<T: Transport>(
                 "stopped" => return Err("task stopped".into()),
                 _ => {}
             },
+            Some(BrainEvent::ModelWaiting(w)) if w.active => {
+                let more = (w.wait_s + w.lost_s).clamp(0.0, 900.0) + 5.0;
+                budget = budget.saturating_add(Duration::from_secs_f64(more));
+            }
             // The brain refused the request before any task existed: no task
             // will ever end, so stop now with its words instead of waiting
             // out --seconds and saying "timed out".

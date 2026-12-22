@@ -24,6 +24,7 @@ Adapter conventions (all providers, including the OpenAI ones):
 from __future__ import annotations
 
 import math
+import random
 import re
 import time
 from dataclasses import dataclass, field
@@ -68,19 +69,24 @@ class ProviderError(RuntimeError):
 
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
         # The HTTP status of the reply that failed, and its Retry-After in
-        # seconds, when there was one (blip_delay and next_step read them).
+        # seconds, when there was one (pause_delay and next_step read them).
         self.status = status
         self.retry_after = retry_after
 
 
-# A model blip: the server was busy or failed, or the connection did. Planning
-# the same turn once more usually works (fix for "a single network error ends
-# the task"). Anything else (a refused key, a bad request, a missing model) is
-# not retried.
+# A model blip: the server was busy or failed, or the connection did. The
+# planner loop pauses and asks again. Anything else (a refused key, a bad
+# request, a missing model) is not retried.
 BLIP_STATUS = frozenset({429, 500, 502, 503, 504})
-BLIP_WAIT_S = 1.0
-BLIP_MAX_WAIT_S = 5.0
 _HTTP_STATUS = re.compile(r"\bHTTP (\d{3})\b")
+# While a model is out, the task pauses and asks again after these waits
+# (seconds, the last one repeated), instead of ending.
+BACKOFF_S = (2.0, 5.0, 15.0, 30.0, 60.0)
+# A service that says "come back in longer than this" is not a short outage.
+PAUSE_RETRY_MAX_S = 300.0
+# Overloaded or a proxy in front of the service failed: also short outages.
+_PAUSE_STATUS = frozenset({408, 520, 521, 522, 523, 524, 529})
+_DAILY_QUOTA = ("per day", "perday", "requests_per_day", "daily", "rpd")
 
 
 def parse_retry_after(value: str | None) -> float | None:
@@ -119,15 +125,35 @@ def _network(e: BaseException) -> bool:
     return isinstance(e, (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError))
 
 
-def blip_delay(exc: BaseException) -> float | None:
-    """Seconds to wait before planning the turn once more, or None when the
-    failure is not a blip. Retry-After is honoured up to BLIP_MAX_WAIT_S."""
+def daily_quota(text: str) -> bool:
+    """The refusal names a quota that comes back once a day."""
+    low = text.lower()
+    return any(d in low for d in _DAILY_QUOTA)
+
+
+def backoff_s(failures: int, steps: Sequence[float] = BACKOFF_S) -> float:
+    """The wait after the `failures`-th failure in a row (0: the first)."""
+    return steps[min(max(0, failures), len(steps) - 1)]
+
+
+def pause_delay(exc: BaseException, failures: int = 0, jitter: float | None = None) -> float | None:
+    """Seconds to pause the task before it asks the model again, or None when
+    waiting will not help (no credits, a refused key, a daily quota, a bad
+    request, or a service that asked for longer than PAUSE_RETRY_MAX_S).
+    Never earlier than the service's own Retry-After; up to 20% later, so
+    many clients do not come back in the same instant."""
+    if model_problem(exc) in ("credits", "key"):
+        return None
     for e in _chain(exc):
-        if _status(e) in BLIP_STATUS:
-            wait = getattr(e, "retry_after", None)
-            return min(BLIP_MAX_WAIT_S, wait) if wait is not None else BLIP_WAIT_S
-        if _network(e):
-            return BLIP_WAIT_S
+        status = _status(e)
+        if status in BLIP_STATUS or status in _PAUSE_STATUS or _network(e):
+            retry = getattr(e, "retry_after", None)
+            if retry is None and daily_quota(str(e)):
+                return None
+            if retry is not None and retry > PAUSE_RETRY_MAX_S:
+                return None
+            wait = max(backoff_s(failures), retry or 0.0)
+            return wait * (1 + 0.2 * (random.random() if jitter is None else jitter))
     return None
 
 
@@ -165,6 +191,9 @@ def model_problem(exc: BaseException) -> str | None:
     for e in _chain(exc):
         status = _status(e)
         text = str(e)
+        retry = getattr(e, "retry_after", None)
+        if status == 429 and retry is not None and retry <= PAUSE_RETRY_MAX_S:
+            return "busy"  # "quota exceeded, retry in 34 s" is a per-minute limit, not spent credits
         if status == 402 or (status in (400, 403, 429) and _CREDITS.search(text)):
             return "credits"
         if status in (401, 403):

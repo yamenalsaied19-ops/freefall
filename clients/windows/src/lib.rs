@@ -52,6 +52,9 @@ pub const CLIENT_NAME: &str = concat!(
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
         Some(name) => format!("only the windows of {name} (Private mode)"),
+        None if a.mode == Mode::Drive => "your full screen (display 1), the names and values of the controls in the \
+             window in front (never a password) and the names of your open apps"
+            .into(),
         None => "your full screen (display 1)".into(),
     };
     format!(

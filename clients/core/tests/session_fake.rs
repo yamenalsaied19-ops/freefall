@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{AxAction, Input};
+use freefall_client_core::backend::{AxAction, FocusRead, FrontWindow, Input};
 use freefall_client_core::fakes::{self, FakeHandles};
 use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
@@ -1674,4 +1674,140 @@ fn show_me_draws_on_the_overlay_posts_nothing_and_reports_dismissals() {
     c.poll_user().unwrap();
     let ev = brain.try_expect("draw.event").expect("draw.event sent");
     assert_eq!(ev, json!({"kind": "dismissed", "ids": ["exp"], "by": "user"}));
+}
+
+/// Drive on the whole screen with `w` in front.
+fn drive_front(w: FrontWindow, consent: bool) -> (Client<MemTransport>, Brain, FakeHandles, Value) {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(None);
+    *h.front.borrow_mut() = Some(w);
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = consent;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    (c, brain, h, create)
+}
+
+fn window(id: i64, app: &str) -> FrontWindow {
+    FrontWindow {
+        id,
+        owner: APP,
+        app: app.into(),
+        title: format!("{app} title"),
+    }
+}
+
+fn table(c: &mut Client<MemTransport>, brain: &mut Brain) -> Value {
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements")
+}
+
+#[test]
+fn drive_sends_the_window_in_front_and_only_what_it_shows() {
+    let (mut c, mut brain, h, create) = drive_front(window(1, "Chat"), true);
+    let caps = create["capabilities"].as_array().unwrap();
+    assert!(caps.contains(&json!("ax.front")) && caps.contains(&json!("ax.elements")));
+    assert!(create.get("target_app").is_none_or(Value::is_null));
+    let mut password = button("hunter2", [10, 10, 80, 30], true);
+    password.role = "field".into();
+    password.secure = true;
+    password.children = vec![button("under the password", [10, 10, 20, 20], true)];
+    let mut hidden = button("Scrolled away", [10, 60, 80, 30], true);
+    hidden.offscreen = true;
+    h.tree.borrow_mut().extend([
+        button("Send", [600, 300, 80, 30], true),
+        password,
+        hidden,
+        button("Outside the frame", [5000, 10, 80, 30], true),
+    ]);
+    *h.open.borrow_mut() = vec![OpenApp {
+        app: "Chat".into(),
+        front: true,
+        minimized: false,
+    }];
+    let t = table(&mut c, &mut brain);
+    let names: Vec<_> = t["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["title"].clone())
+        .collect();
+    assert_eq!(names, [json!("Send")]);
+    assert!(!t.to_string().contains("hunter2") && !t.to_string().contains("under the password"));
+    assert_eq!(t["window"], json!({"app": "Chat", "title": "Chat title"}));
+    assert_eq!(
+        t["open_apps"],
+        json!([{"app": "Chat", "front": true, "minimized": false}])
+    );
+    assert_eq!(table(&mut c, &mut brain)["unchanged"], json!(true));
+
+    // Another window with nothing readable: an empty table, never the old one.
+    *h.front.borrow_mut() = Some(window(2, "Other"));
+    *h.front_error.borrow_mut() = Some("uia: timed out".into());
+    let t = table(&mut c, &mut brain);
+    assert_eq!(t["elements"], json!([]));
+    assert_eq!(t["window"]["app"], json!("Other"));
+    // A window that hangs is left alone after two tries.
+    let reads = h.ax_reads.borrow().len();
+    table(&mut c, &mut brain);
+    table(&mut c, &mut brain);
+    table(&mut c, &mut brain);
+    assert_eq!(h.ax_reads.borrow().len(), reads + 1);
+}
+
+#[test]
+fn no_table_without_the_drive_consent_or_outside_drive() {
+    let (mut c, mut brain, h, create) = drive_front(window(1, "Chat"), false);
+    assert!(!create["capabilities"].as_array().unwrap().contains(&json!("ax.front")));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    assert!(brain.idle());
+    assert!(h.ax_reads.borrow().is_empty());
+}
+
+#[test]
+fn element_lines_act_only_while_their_window_is_in_front() {
+    let (mut c, mut brain, h, _) = drive_front(window(1, "Chat"), true);
+    let mut field = button("Message", [300, 400, 200, 30], true);
+    field.role = "field".into();
+    h.tree
+        .borrow_mut()
+        .extend([button("New chat", [600, 300, 80, 30], true), field]);
+    table(&mut c, &mut brain);
+    let line = |id: &str, line: &str, n: u32| json!([{"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive", "element": {"table": "t1", "n": n}}]);
+    let r = command(&mut brain, &mut c, line("c1", "press #1", 1));
+    assert_eq!(r[0]["observed"]["via"], json!("ax-press"));
+    // Text goes in with the keyboard, after the field took the focus.
+    let r = command(&mut brain, &mut c, line("c2", "type #2 \"hi\"", 2));
+    assert_eq!(r[0]["observed"]["via"], json!("ax-focus+keys"));
+    assert_eq!(
+        h.acted.borrow().last().unwrap(),
+        &("Message".to_string(), AxAction::Focus)
+    );
+    assert_eq!(h.posted.borrow().len(), 1);
+    // The focus went elsewhere: nothing is typed.
+    *h.focus.borrow_mut() = Some(FocusRead {
+        role: "button".into(),
+        title: "Delete".into(),
+        owner: APP,
+    });
+    let r = command(&mut brain, &mut c, line("c3", "type #2 \"hi\"", 2));
+    assert!(r[0]["error"].as_str().unwrap().starts_with("focus_failed"));
+    // Another window of the same app in front: the table no longer holds.
+    *h.front.borrow_mut() = Some(window(2, "Chat"));
+    let acted = h.acted.borrow().len();
+    for (id, l, n) in [("c4", "press #1", 1), ("c5", "type #2 \"hi\"", 2)] {
+        assert_eq!(
+            command(&mut brain, &mut c, line(id, l, n))[0]["error"],
+            json!("stale_target")
+        );
+    }
+    assert_eq!((h.acted.borrow().len(), h.posted.borrow().len()), (acted, 1));
 }

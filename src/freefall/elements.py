@@ -7,8 +7,11 @@ element by id (`press #12`, `type #7 "Jev"`, `focus #3`) instead of guessing
 pixels. The client re-reads the element before acting and refuses with
 `stale_target` when its role, name or frame changed since the table.
 
-Privacy: tables are accepted only from a client that limits capture and input
-to one target app; the client reads only that app's process. Elements whose
+Privacy: tables are accepted from a client that limits capture and input to
+one target app (it reads only that app's process), or, in Drive on the whole
+screen, from a client with the capability `ax.front`: the window in front and
+only that one, plus the names (never the titles) of the other open apps.
+Password fields are never listed or read. Elements whose
 centre is outside the frame are dropped here as well, so nothing the
 screenshot does not show reaches a model through the table.
 """
@@ -27,6 +30,8 @@ from .commands import element_name, element_role, quote
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
+MAX_OPEN_APPS = 40
+FRONT_WAIT_S = 1.2  # a big window takes longer to read than one bound app
 PROMPT_VALUE_CHARS = 60
 # help: the AX help text (tooltip); ancestor: the nearest named ancestor of an
 # element without a name of its own; dialog: the title and text of the dialog,
@@ -93,6 +98,8 @@ class ElementTable:
     elements: dict[int, dict]
     truncated: bool = False
     t: float = field(default_factory=time.monotonic)
+    window: tuple[str, str] | None = None  # (app, title) of the window in front (ax.front)
+    open_apps: list[str] = field(default_factory=list)  # `WhatsApp (minimized)`, topmost first (ax.front)
 
     def get(self, n: int) -> dict | None:
         return self.elements.get(n)
@@ -203,7 +210,33 @@ def parse_table(data: dict) -> ElementTable:
         if len(out) >= MAX_ELEMENTS:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+    return ElementTable(
+        table,
+        seq,
+        w,
+        h,
+        out,
+        truncated=data.get("truncated") is True or capped,
+        window=_window(data.get("window")),
+        open_apps=_open_apps(data.get("open_apps")),
+    )
+
+
+def _window(data: Any) -> tuple[str, str] | None:
+    if not isinstance(data, dict):
+        return None
+    app, title = _clean_text(data.get("app")), _clean_text(data.get("title"))
+    return ((app or title or "")[:80], (title or "")[:120]) if app or title else None
+
+
+def _open_apps(data: Any) -> list[str]:
+    out = []
+    for a in data[:MAX_OPEN_APPS] if isinstance(data, list) else []:
+        name = _clean_text(a.get("app")) if isinstance(a, dict) else None
+        if name:
+            state = " (in front)" if a.get("front") is True else " (minimized)" if a.get("minimized") is True else ""
+            out.append(quote(name[:80]) + state)
+    return out
 
 
 class ElementStore:
@@ -215,6 +248,9 @@ class ElementStore:
         self._changed = asyncio.Event()  # frame updates, including unchanged tables
         self._replaced = asyncio.Event()  # Live lookups wait for new contents only
         self.received = 0
+        # Tables of the window in front (ax.front): it can be another window
+        # by the next frame, so a table older than the frame is never used.
+        self.front = False
 
     def put(self, table: ElementTable) -> None:
         self.latest = table
@@ -253,9 +289,12 @@ class ElementStore:
             await self._replaced.wait()
         return self.latest
 
-    async def wait_for(self, seq: int, width: int, height: int, timeout: float = 0.3) -> ElementTable | None:
+    async def wait_for(self, seq: int, width: int, height: int, timeout: float | None = None) -> ElementTable | None:
         """The newest table for this frame size, waiting (bounded) for one
-        read at or after frame `seq` when the newest is older."""
+        read at or after frame `seq` when the newest is older. For the window
+        in front, None instead of an older one."""
+        if timeout is None:
+            timeout = FRONT_WAIT_S if self.front else 0.3
         loop = asyncio.get_running_loop()
         end = loop.time() + timeout
         while True:
@@ -271,4 +310,6 @@ class ElementStore:
                     await self._changed.wait()
             except TimeoutError:
                 break
+        if self.front and self.latest is not None and self.latest.frame_seq < seq:
+            return None
         return self.for_frame(width, height)

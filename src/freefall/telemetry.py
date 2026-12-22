@@ -1,14 +1,20 @@
 """Local-only JSONL log of timings and events. Nothing ever leaves the machine.
 
-One file per session under `runs/`. Each line is a JSON object with `t`
-(session seconds), `type` and fields. Frames are not stored, only their
-sizes and timestamps. Typed text is stored, so treat runs/ as private.
+One file per session under `runs/`, made with its first event (a session that
+did nothing leaves no file). Each line is a JSON object with `t` (session
+seconds), `type` and fields. Frames are not stored, only their sizes and
+timestamps. Typed text is stored, so treat runs/ as private.
+
+`private=True` (the app's traces, %LOCALAPPDATA%\\Freefall\\runs): typed text
+is stored as its length only, keys and tokens are scrubbed, and only the
+newest KEEP_TRACES files are kept.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import uuid
 from codecs import BOM_UTF8
@@ -19,30 +25,86 @@ from typing import Any
 from .clock import SessionClock
 
 
+KEEP_TRACES = 60
+# The quoted text of a typing line, wherever the line is quoted (a command, a
+# reply, the "Confirmed commands" of the context, feedback).
+_TYPED = re.compile(r"""\b(type|web_type|insert)\b([^"\n]{0,80})(\\?")((?:(?!\3)(?:\\.|[^\n]))*)""", re.S)
+
+
+def mask_typed(text: str) -> str:
+    """`type #3 "hello"` as `type #3 "<5 chars>`."""
+    return _TYPED.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}<{len(m.group(4))} chars>", text)
+
+
+def _private(value: Any) -> Any:
+    from .redact import redact
+
+    if isinstance(value, str):
+        return redact(mask_typed(value))
+    if isinstance(value, dict):
+        return {k: _private(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_private(v) for v in value]
+    return value
+
+
 class Telemetry:
-    def __init__(self, runs_dir: str | Path, clock: SessionClock, session_id: str | None = None, enabled: bool = True):
+    def __init__(
+        self,
+        runs_dir: str | Path,
+        clock: SessionClock,
+        session_id: str | None = None,
+        enabled: bool = True,
+        private: bool = False,
+    ):
         self.clock = clock
         self.session_id = session_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.enabled = enabled
         self.path: Path | None = None
         self._fh = None
+        self.private = private
         if enabled:
-            d = Path(runs_dir)
+            self.path = Path(runs_dir) / f"{self.session_id}.jsonl"
+
+    def _open(self) -> None:
+        assert self.path is not None
+        try:
+            d = self.path.parent
             # Typed text lands here: a new runs dir and every log are owner-only.
             # An existing dir keeps the mode its owner gave it.
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self.path = d / f"{self.session_id}.jsonl"
+            if self.private:
+                self._prune(d)
             fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
             self._fh = os.fdopen(fd, "a", encoding="utf-8")
+        except OSError:
+            if not self.private:
+                raise
+            self.enabled = False  # the app's trace is optional: the task goes on without it
+
+    @staticmethod
+    def _prune(folder: Path) -> None:
+        """Drop the oldest traces, so at most KEEP_TRACES stay with the new one."""
+        files = sorted(folder.glob("*-s_*.jsonl"), key=lambda p: p.stat().st_mtime)
+        for old in files[: max(0, len(files) - KEEP_TRACES + 1)]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
 
     def event(self, type_: str, **fields: Any) -> None:
-        if not self._fh:
+        if self._fh is None and self.enabled and self.path is not None:
+            self._open()
+        if self._fh is None:
             return
+        if self.private:
+            fields = _private(fields)
         rec = {"t": round(self.clock.now(), 4), "type": type_, **fields}
         self._fh.write(json.dumps(rec, default=str) + "\n")
         self._fh.flush()
 
     def close(self) -> None:
+        self.enabled = False  # an event after close never opens the file again
         if self._fh:
             self._fh.close()
             self._fh = None

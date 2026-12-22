@@ -115,4 +115,15 @@ const done = chat.children.filter(c => c.dataset && c.dataset.cmd === "c9").pop(
 assert.ok(done.className.includes("done") && !done.className.includes("quiet"), "a done with words is a full card");
 assert.match(text(done), /Done.*تم حفظ 49\.75 في result\.txt/);
 
+// ---- 3. a model outage and a refused backup key, in words
+send({ t: "model_waiting", active: true, wait_s: 14.6, reason: "down" });
+assert.match(text(chat.children[chat.children.length - 1]), /paused, not lost: trying again in 15 s/);
+const n = chat.children.length;
+send({ t: "model_waiting", active: false, wait_s: 0, reason: "down" });
+assert.equal(chat.children.length, n, "going on needs no line");
+send({ t: "key_problem", service: "OpenRouter", model: "openrouter:x", state: "refused" });
+assert.match(text(chat.children[chat.children.length - 1]), /OpenRouter refused your key/);
+send({ t: "key_problem", service: "X", model: "x", state: "<b>" });
+assert.equal(chat.children.length, n + 1, "an unknown state draws nothing");
+
 console.log("page tests: ok");

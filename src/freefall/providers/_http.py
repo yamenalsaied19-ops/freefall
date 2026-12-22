@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any, AsyncIterator
 
 import httpx
@@ -114,6 +115,26 @@ async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     yield None
 
 
+_RETRY_IN = re.compile(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"|\bretry in (\d+(?:\.\d+)?) ?s', re.I)
+
+
+def _http_error(resp: httpx.Response, host: str, body: bytes) -> ProviderError:
+    """The failed reply as an error with its status and how long to wait.
+    Gemini puts the wait in the body ("retryDelay": "34s"), not in a
+    Retry-After header, and sends a short one even when it is the quota of
+    the whole day that ran out ("...PerDay..."): that one is named instead."""
+    text = f"HTTP {resp.status_code} from {host}: {_safe_error_text(body)}"
+    retry = parse_retry_after(resp.headers.get("retry-after"))
+    if resp.status_code == 429:
+        raw = body[:20_000].decode("utf-8", "replace")
+        if "perday" in raw.lower():
+            retry = None
+            text += " (per day)"
+        elif retry is None and (m := _RETRY_IN.search(raw)):
+            retry = float(m.group(1) or m.group(2))
+    return ProviderError(text, status=resp.status_code, retry_after=retry)
+
+
 def model_not_found_hint(model_spec: str) -> str:
     """After a 404: which model Freefall asked for, and where that name is
     set (public #1276: a config model that was not the one used)."""
@@ -142,14 +163,10 @@ async def sse_json(
             timing.mark_headers()
         if resp.status_code >= 400:
             body = await resp.aread()
-            text = f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}"
             if resp.status_code == 404 and model_spec:
-                text += model_not_found_hint(model_spec)
-            raise ProviderError(
-                text,
-                status=resp.status_code,
-                retry_after=parse_retry_after(resp.headers.get("retry-after")),
-            )
+                text = f"HTTP 404 from {httpx.URL(url).host}: {_safe_error_text(body)}"
+                raise ProviderError(text + model_not_found_hint(model_spec), status=404)
+            raise _http_error(resp, httpx.URL(url).host, body)
         pending: list[str] = []
         async for data in _sse_data(resp):
             if data is None:
@@ -180,9 +197,5 @@ async def post_json(
     c = client(base_url or _origin(url))
     resp = await c.post(url, headers=headers, json=payload, timeout=timeout or timeout_for(url))
     if resp.status_code >= 400:
-        raise ProviderError(
-            f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}",
-            status=resp.status_code,
-            retry_after=parse_retry_after(resp.headers.get("retry-after")),
-        )
+        raise _http_error(resp, httpx.URL(url).host, resp.content)
     return resp.json()

@@ -657,6 +657,13 @@ const T = {
     n_stopped_app: "Stopped from the app.", n_stopped_escape: "Stopped: Esc pressed twice.",
     why_unknown: "Qudra cannot tell which field is selected, so this key could go anywhere in the app. Allow it only if you know where it will land.",
     why_return: "Return in this field may send or submit. Allow it only if that is what you want.",
+    "l_Waiting for the model": "Waiting for the model",
+    model_waiting: (why, s) => `${why} The task is paused, not lost: trying again in ${s} s.`,
+    mw_busy: "The model is busy.", mw_down: "The model's service is having trouble.", mw_network: "No connection to the model.",
+    key_refused: (s) => `${s} refused your key, so it cannot stand in when another model is busy. Enter it again in Settings.`,
+    key_no_model: (s, m) => `${s} no longer has the model ${m}.`,
+    key_limited: (s, m) => `${s} has no quota or credits left for now (${m}).`,
+    key_unreachable: (s) => `${s} could not be reached at start.`,
     l_Thinking: "Thinking", l_Working: "Working", "l_Waiting for you": "Waiting for you", l_Listening: "Ready", l_Paused: "Paused",
     hotkey: "Show/hide hotkey", hotkey_help: "Ctrl, Alt or Win plus a key, e.g. Ctrl+Alt+Space.",
     hotkey_ok: k => `${k} is active.`, hotkey_bad: k => `${k} is not active: another app may already use it. Pick another and save.`,
@@ -773,6 +780,13 @@ const T = {
     n_stopped_app: "تم الإيقاف من التطبيق.", n_stopped_escape: "تم الإيقاف: ضُغط Esc مرتين.",
     why_unknown: "لا تستطيع قُدرة معرفة الحقل المحدد، لذا قد يذهب هذا المفتاح إلى أي مكان في التطبيق. اسمح به فقط إذا كنت تعرف أين سيقع.",
     why_return: "قد يؤدي مفتاح Enter في هذا الحقل إلى الإرسال. اسمح به فقط إذا كان هذا ما تريده.",
+    "l_Waiting for the model": "بانتظار النموذج",
+    model_waiting: (why, s) => `${why} المهمة متوقفة مؤقتاً ولم تضِع: محاولة جديدة بعد ${s} ث.`,
+    mw_busy: "النموذج مشغول.", mw_down: "خدمة النموذج تواجه مشكلة.", mw_network: "لا اتصال بالنموذج.",
+    key_refused: (s) => `رفضت ${s} مفتاحك، فلن تنوب عن نموذج آخر حين ينشغل. أدخله من جديد في الإعدادات.`,
+    key_no_model: (s, m) => `لم يعد النموذج ${m} متوفراً في ${s}.`,
+    key_limited: (s, m) => `لا رصيد أو حصة متبقية الآن في ${s} (${m}).`,
+    key_unreachable: (s) => `تعذّر الوصول إلى ${s} عند البدء.`,
     l_Thinking: "يفكر", l_Working: "يعمل", "l_Waiting for you": "بانتظارك", l_Listening: "جاهز", l_Paused: "متوقف مؤقتاً",
     hotkey: "اختصار الإظهار/الإخفاء", hotkey_help: "Ctrl أو Alt أو Win مع مفتاح، مثل Ctrl+Alt+Space.",
     hotkey_ok: k => `الاختصار ${k} يعمل.`, hotkey_bad: k => `الاختصار ${k} لا يعمل: ربما يستخدمه تطبيق آخر. اختر غيره واحفظ.`,
@@ -1370,6 +1384,14 @@ window.ff = function (m) {
       break;
     }
     case "waiting": renderWaiting(m); break;
+    case "model_waiting":
+      if (m.active) add("log", t("model_waiting")(t("mw_" + m.reason) || t("mw_down"), Math.max(1, Math.round(m.wait_s))));
+      break;
+    case "key_problem": {
+      const say = T[lang]["key_" + m.state];
+      if (say) push(el("div", "notice", say(m.service, m.model)));
+      break;
+    }
     case "answer": {
       add("say", m.text);
       push(el("div", "src", t("src_" + m.source) || m.source));

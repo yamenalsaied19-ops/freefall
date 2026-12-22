@@ -6,10 +6,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, FocusRead, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, FocusRead, Frame, FrontWindow, Input};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::protocol::{AxElement, DisplayInfo, Mode, OpenApp};
 
 /// 1280x800 JPEG: white, a blue button-sized block in the middle.
 pub const FIXTURE_JPEG: &[u8] = include_bytes!("../fixtures/frame.jpg");
@@ -82,9 +82,30 @@ pub struct FakeAccessibility {
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
     /// What `focus` reports (None: unknown, as on a backend that cannot read it).
     pub focus: Rc<RefCell<Option<FocusRead>>>,
+    /// The window in front; Some turns on `reads_front`.
+    pub front: Rc<RefCell<Option<FrontWindow>>>,
+    pub open: Rc<RefCell<Vec<OpenApp>>>,
+    /// `front_tree` fails with this.
+    pub front_error: Rc<RefCell<Option<String>>>,
 }
 
 impl Accessibility for FakeAccessibility {
+    fn reads_front(&self) -> bool {
+        self.front.borrow().is_some()
+    }
+    fn front_window(&mut self) -> Option<FrontWindow> {
+        self.front.borrow().clone()
+    }
+    fn front_tree(&mut self, w: &FrontWindow, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        self.reads.borrow_mut().push(w.owner);
+        match self.front_error.borrow().clone() {
+            Some(e) => Err(e),
+            None => Ok(self.tree.borrow().clone()),
+        }
+    }
+    fn open_apps(&mut self) -> Vec<OpenApp> {
+        self.open.borrow().clone()
+    }
     fn focus(&mut self) -> Option<FocusRead> {
         self.focus.borrow().clone()
     }
@@ -197,6 +218,9 @@ pub struct FakeHandles {
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
     pub focus: Rc<RefCell<Option<FocusRead>>>,
     pub pointer: Rc<RefCell<Option<(f64, f64)>>>,
+    pub front: Rc<RefCell<Option<FrontWindow>>>,
+    pub open: Rc<RefCell<Vec<OpenApp>>>,
+    pub front_error: Rc<RefCell<Option<String>>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -227,6 +251,9 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         alive: probe.alive.clone(),
         focus: ax.focus.clone(),
         pointer: input.pointer.clone(),
+        front: ax.front.clone(),
+        open: ax.open.clone(),
+        front_error: ax.front_error.clone(),
     };
     (
         Backends {

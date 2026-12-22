@@ -3,7 +3,7 @@
 
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::protocol::{AxElement, DisplayInfo, Mode, OpenApp};
 
 /// One encoded frame.
 #[derive(Debug, Clone)]
@@ -49,7 +49,38 @@ pub struct FocusRead {
     pub owner: TargetBinding,
 }
 
+/// The window in front, for Drive's element tables on the whole screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrontWindow {
+    /// The OS window handle: the same window, not only the same app.
+    pub id: i64,
+    pub owner: TargetBinding,
+    /// The app's name as `open "Name"` takes it.
+    pub app: String,
+    pub title: String,
+}
+
 pub trait Accessibility {
+    /// This backend can read the window in front (`front_window`,
+    /// `front_tree`, `open_apps`): capability `ax.front` in Drive.
+    fn reads_front(&self) -> bool {
+        false
+    }
+    /// The window in front now; None when it is the desktop or the taskbar.
+    fn front_window(&mut self) -> Option<FrontWindow> {
+        None
+    }
+    /// The tree of that one window, every node owned by `w.owner` (a web
+    /// view inside it runs in a process of its own but is part of it), with
+    /// `offscreen` set on what the window does not show. `act` then acts on
+    /// this tree.
+    fn front_tree(&mut self, _w: &FrontWindow, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        Err("uia: not available".into())
+    }
+    /// The apps with an open window, topmost first: names only.
+    fn open_apps(&mut self) -> Vec<OpenApp> {
+        Vec::new()
+    }
     /// The keyboard focus, read quickly (a hung app must not stall the
     /// session). None when unknown. Backends that cannot read it say None,
     /// and the brain then asks before Space or Return as it always has.

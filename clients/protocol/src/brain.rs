@@ -276,6 +276,10 @@ pub struct AxElements {
     pub truncated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unchanged: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::AxWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_apps: Option<Vec<crate::OpenApp>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

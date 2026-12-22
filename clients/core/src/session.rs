@@ -15,7 +15,7 @@ use crate::activity::{
     AIM_LEAD, Activity, ActivitySink, Aim, AimSink, Aiming, BeforeInput, ChecklistEntry, Step, StepElement, StopHandle,
     StopSource,
 };
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, Backends, FrontWindow};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 
@@ -171,6 +171,17 @@ pub fn open_target_ok(target: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '+' | '(' | ')' | '&' | '\''))
 }
 
+type Table = (String, Vec<AxElement>, Option<FrontWindow>);
+/// What a table is compared with to say `unchanged`.
+type TableKey = (Vec<AxElement>, [u32; 2], Option<FrontWindow>, Vec<OpenApp>);
+
+/// A window that failed to answer this often in a row (a hung app) is not
+/// read for a while: every try holds up the screen and the stop keys.
+const FRONT_TRIES: u32 = 2;
+const FRONT_REST: Duration = Duration::from_secs(30);
+/// How long a field gets to take the focus before text is typed into it.
+const FOCUS_SETTLE: Duration = Duration::from_millis(60);
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -183,8 +194,13 @@ pub struct Client<T: Transport> {
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
-    tables: VecDeque<(String, Vec<AxElement>)>,
-    last_table: Option<(Vec<AxElement>, [u32; 2])>,
+    /// The tables sent, each with the window it was read from (Drive on the
+    /// whole screen) or None (the bound target).
+    tables: VecDeque<Table>,
+    last_table: Option<TableKey>,
+    /// Reads of a window that failed in a row, and when to read it again.
+    front_failed: (i64, u32),
+    front_after: Option<Instant>,
     table_serial: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
@@ -248,6 +264,8 @@ impl<T: Transport> Client<T> {
             guard,
             tables: VecDeque::new(),
             last_table: None,
+            front_failed: (0, 0),
+            front_after: None,
             table_serial: 0,
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
@@ -364,7 +382,7 @@ impl<T: Transport> Client<T> {
         }
         if line.is_element() {
             let r = c.element.as_ref()?;
-            let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table)?;
+            let (_, table, _) = self.tables.iter().find(|(t, ..)| *t == r.table)?;
             let el = table.iter().find(|e| e.n == Some(r.n))?;
             let m = self.frames.back()?.1;
             let (sx, sy) = (m.region[2] / f64::from(m.frame[0]), m.region[3] / f64::from(m.frame[1]));
@@ -401,7 +419,7 @@ impl<T: Transport> Client<T> {
     /// The element a step refers to, from a table this client sent (for the
     /// timeline only; running the step re-reads it).
     fn step_element(&self, r: &ElementRef) -> Option<StepElement> {
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table)?;
+        let (_, table, _) = self.tables.iter().find(|(t, ..)| *t == r.table)?;
         let el = table.iter().find(|e| e.n == Some(r.n))?;
         let name = [&el.title, &el.label, &el.placeholder]
             .into_iter()
@@ -434,6 +452,16 @@ impl<T: Transport> Client<T> {
         self.cfg.scope.binding()
     }
 
+    /// Drive on the whole screen (a task, not Live), with the user's Drive
+    /// consent: element tables of the window in front.
+    fn front_tables(&self) -> bool {
+        self.cfg.mode == Mode::Drive
+            && self.cfg.drive_consent
+            && !self.cfg.live
+            && matches!(self.cfg.scope, CaptureScope::FullScreen { .. })
+            && self.b.ax.reads_front()
+    }
+
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
         let mut modes = vec![Mode::DryRun];
@@ -448,9 +476,14 @@ impl<T: Transport> Client<T> {
             CAPABILITIES[0].to_string(),
             PROGRESS_CAPABILITY.to_string(),
             WORKBENCH_CAPABILITY.to_string(), // workbench.step and the workbench question
+            MODEL_WAITING_CAPABILITY.to_string(),
         ];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        }
+        if self.front_tables() {
+            capabilities.push(CAPABILITIES[1].to_string());
+            capabilities.push(FRONT_CAPABILITY.to_string());
         }
         if self.b.ax.has_ocr() {
             capabilities.push("ocr".to_string()); // wait_answer reads a reply with Windows OCR
@@ -637,16 +670,55 @@ impl<T: Transport> Client<T> {
             self.frames.pop_front();
         }
         if let Some(target) = self.binding() {
-            self.send_table(target, seq, plan.region, size)?;
+            let tree = self.b.ax.tree(target, plan.region, size)?;
+            let (elements, truncated) = privacy::element_table(&tree, target, size);
+            self.send_table((elements, size, None, Vec::new()), truncated, seq)?;
+        } else if self.front_tables() {
+            let (key, truncated) = self.read_front(plan.region, size);
+            self.send_table(key, truncated, seq)?;
         }
         Ok(true)
     }
 
-    fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
-        let (elements, truncated) = privacy::element_table(&tree, target, size);
-        if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
+    /// The window in front, its elements and the open apps. A window that
+    /// cannot be read gives an empty table (never the one before it), and
+    /// the run goes on with the screenshot alone.
+    fn read_front(&mut self, region: [f64; 4], size: [u32; 2]) -> (TableKey, bool) {
+        let window = self.b.ax.front_window();
+        let open = self.b.ax.open_apps();
+        let resting =
+            |c: &Self, w: &FrontWindow| c.front_failed.0 == w.id && c.front_after.is_some_and(|t| Instant::now() < t);
+        let (mut elements, mut truncated) = (Vec::new(), false);
+        if let Some(w) = window.as_ref().filter(|w| !resting(self, w)) {
+            match self.b.ax.front_tree(w, region, size) {
+                // The window in front changed while it was read: its rects no
+                // longer say what the screen shows.
+                Ok(tree) if self.b.ax.front_window().is_some_and(|now| now.id == w.id) => {
+                    (elements, truncated) = privacy::element_table(&tree, w.owner, size);
+                    self.front_failed = (0, 0);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    let n = if self.front_failed.0 == w.id {
+                        self.front_failed.1 + 1
+                    } else {
+                        1
+                    };
+                    self.front_failed = (w.id, n);
+                    if n >= FRONT_TRIES {
+                        self.front_after = Some(Instant::now() + FRONT_REST);
+                    }
+                    self.log.push(format!("no elements of the window in front: {e}"));
+                }
+            }
+        }
+        ((elements, size, window, open), truncated)
+    }
+
+    fn send_table(&mut self, key: TableKey, truncated: bool, seq: u32) -> Result<(), String> {
+        let (elements, size, front, open) = key.clone();
+        if self.last_table.as_ref() == Some(&key)
+            && let Some((table, ..)) = self.tables.back()
         {
             let table = table.clone();
             return self.send(
@@ -658,16 +730,18 @@ impl<T: Transport> Client<T> {
                     elements: None,
                     truncated: None,
                     unchanged: Some(true),
+                    window: None,
+                    open_apps: None,
                 },
             );
         }
         self.table_serial += 1;
         let table = format!("t{}", self.table_serial);
-        self.tables.push_back((table.clone(), elements.clone()));
+        self.tables.push_back((table.clone(), elements.clone(), front.clone()));
         while self.tables.len() > KEEP_TABLES {
             self.tables.pop_front();
         }
-        self.last_table = Some((elements.clone(), size));
+        self.last_table = Some(key);
         self.send(
             ev::AX_ELEMENTS,
             &AxElements {
@@ -677,6 +751,11 @@ impl<T: Transport> Client<T> {
                 elements: Some(elements),
                 truncated: truncated.then_some(true),
                 unchanged: None,
+                open_apps: self.front_tables().then_some(open),
+                window: front.map(|w| AxWindow {
+                    app: w.app,
+                    title: w.title,
+                }),
             },
         )
     }
@@ -833,6 +912,11 @@ impl<T: Transport> Client<T> {
             BrainEvent::LiveUsage(u) => self.report(Activity::LiveSpent {
                 model: u.model.clone(),
                 cost_usd: u.cost_usd,
+            }),
+            BrainEvent::ModelWaiting(w) => self.report(Activity::ModelWaiting {
+                active: w.active,
+                wait_s: w.wait_s,
+                reason: w.reason.clone(),
             }),
             BrainEvent::TaskWaiting(w) => self.report(Activity::Waiting {
                 app: w.app.clone(),
@@ -1004,7 +1088,7 @@ impl<T: Transport> Client<T> {
         .or_else(|| self.frames.back().map(|(_, m)| *m))
         .ok_or("no_frame_mapping")?;
         let element = c.element.as_ref().and_then(|r| {
-            let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table)?;
+            let (_, table, _) = self.tables.iter().find(|(t, ..)| *t == r.table)?;
             let el = table.iter().find(|e| e.n == Some(r.n))?;
             let m = self.frames.back()?.1;
             let (sx, sy) = (m.region[2] / f64::from(m.frame[0]), m.region[3] / f64::from(m.frame[1]));
@@ -1266,7 +1350,10 @@ impl<T: Transport> Client<T> {
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
-        let target = self.binding().ok_or("no_target_app")?;
+        let bound = self.binding();
+        if bound.is_none() && !self.front_tables() {
+            return Err("no_target_app".into());
+        }
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         let n = match line {
             Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
@@ -1275,11 +1362,24 @@ impl<T: Transport> Client<T> {
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
+        let (_, table, window) = self.tables.iter().find(|(t, ..)| *t == r.table).ok_or("stale_target")?;
+        let window = window.clone();
+        let target = match (bound, &window) {
+            (Some(b), _) => b,
+            (None, Some(w)) => w.owner,
+            (None, None) => return Err("no_target_app".into()),
+        };
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
-        let tree = self.b.ax.tree(target, m.region, m.frame)?;
+        let tree = match &window {
+            // Only while the window the table came from is still in front.
+            Some(w) => {
+                self.still_in_front(w)?;
+                self.b.ax.front_tree(w, m.region, m.frame)?
+            }
+            None => self.b.ax.tree(target, m.region, m.frame)?,
+        };
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {
             e.role == el.role
@@ -1332,8 +1432,38 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
+        if let (Some(w), AxAction::Insert(text)) = (&window, &action) {
+            // Drive: focus the field, then type with the keyboard. Web and
+            // Store fields often take no text through UI Automation.
+            self.b.ax.act(target, &current, &AxAction::Focus)?;
+            std::thread::sleep(FOCUS_SETTLE);
+            self.still_in_front(w)?;
+            if let Some(f) = self.b.ax.focus()
+                && !matches!(f.role.as_str(), "field" | "combobox" | "document")
+                && f.role != current.role
+            {
+                return Err("focus_failed: the field did not take the focus, nothing was typed".into());
+            }
+            let events = plan::plan(&Line::Type { text: text.clone() }, &m)?;
+            return match self.b.input.post(&events, self.cfg.mode, None) {
+                Ok(_) => Ok(json!({ "via": "ax-focus+keys", "element": read_back })),
+                Err(e) => {
+                    self.release_input();
+                    Err(e)
+                }
+            };
+        }
         let via = self.b.ax.act(target, &current, &action)?;
         Ok(json!({ "via": via, "element": read_back }))
+    }
+
+    fn still_in_front(&mut self, w: &FrontWindow) -> Result<(), String> {
+        let now = self.b.ax.front_window();
+        if now.is_some_and(|n| n.id == w.id && n.owner == w.owner) {
+            Ok(())
+        } else {
+            Err("stale_target".into())
+        }
     }
 
     /// Feed one user input event from the OS monitor. Esc twice stops the

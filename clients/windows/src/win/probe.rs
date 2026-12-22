@@ -2,7 +2,9 @@
 //! window list (EnumWindows, visible, not cloaked). The decisions are in
 //! [`crate::winlist`]; this only reads the raw values.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::Mutex;
 
 use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
@@ -12,8 +14,9 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -79,6 +82,81 @@ pub fn image_path(pid: u32) -> Option<String> {
     // SAFETY: buf holds len u16s; len is updated to the written length.
     unsafe { QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
     Some(String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+/// An app's name as people know it: the FileDescription in its program file
+/// ("Microsoft Edge" for msedge.exe), else the file's stem. Kept per file.
+pub fn app_name(pid: u32) -> Option<String> {
+    static NAMES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+    let path = image_path(pid)?;
+    let mut names = NAMES.lock().ok()?;
+    let names = names.get_or_insert_with(HashMap::new);
+    if let Some(n) = names.get(&path) {
+        return Some(n.clone());
+    }
+    let stem = path.rsplit(['\\', '/']).next().unwrap_or(&path);
+    let stem = stem
+        .strip_suffix(".exe")
+        .or_else(|| stem.strip_suffix(".EXE"))
+        .unwrap_or(stem);
+    let name = file_description(&path)
+        .map(|d| d.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|d| !d.is_empty() && d.chars().count() <= 60 && !d.chars().any(char::is_control))
+        .unwrap_or_else(|| stem.to_string());
+    names.insert(path, name.clone());
+    Some(name)
+}
+
+fn file_description(path: &str) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    use windows::core::HSTRING;
+    let file = HSTRING::from(path);
+    // SAFETY: the buffer has the size Windows asked for and outlives every
+    // pointer VerQueryValueW returns into it; lengths come from that call.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&file, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(&file, None, size, data.as_mut_ptr() as *mut c_void).ok()?;
+        let (mut at, mut len) = (std::ptr::null_mut::<c_void>(), 0u32);
+        let langs = HSTRING::from("\\VarFileInfo\\Translation");
+        if !VerQueryValueW(data.as_ptr() as *const c_void, &langs, &mut at, &mut len).as_bool() || len < 4 {
+            return None;
+        }
+        let pair = std::slice::from_raw_parts(at as *const u16, 2);
+        let key = HSTRING::from(format!(
+            "\\StringFileInfo\\{:04x}{:04x}\\FileDescription",
+            pair[0], pair[1]
+        ));
+        if !VerQueryValueW(data.as_ptr() as *const c_void, &key, &mut at, &mut len).as_bool() || len == 0 {
+            return None;
+        }
+        let text = std::slice::from_raw_parts(at as *const u16, len as usize);
+        Some(String::from_utf16_lossy(text).trim_end_matches('\0').to_string())
+    }
+}
+
+/// The window in front (top-level) and its app's process: the foreground
+/// window, or, while Freefall's own window has the focus, the topmost window
+/// under it. None on the desktop and the taskbar.
+pub fn front_window() -> Option<(isize, u32)> {
+    // SAFETY: plain queries.
+    let fg = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) };
+    if fg.is_invalid() || winlist::is_shell_window(&class_name(fg)) {
+        return None;
+    }
+    let own = |pid: u32| pid == std::process::id() || image_path(pid).is_some_and(|p| winlist::is_own_image(&p));
+    let (pid, _) = owner_of(fg);
+    if !own(pid) {
+        return Some((fg.0 as isize, pid));
+    }
+    raw_windows()
+        .into_iter()
+        .filter(|w| w.on_screen() && !w.tool && !winlist::is_shell_window(&w.class))
+        .map(|w| (w.hwnd, winlist::owner(&w).0))
+        .find(|(_, pid)| !own(*pid))
 }
 
 pub fn hwnd(raw: isize) -> HWND {

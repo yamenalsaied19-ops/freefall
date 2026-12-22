@@ -62,6 +62,8 @@ pub mod ev {
     pub const TASK_VERIFIED: &str = "task.verified";
     pub const MODEL_ACTIVE: &str = "model.active";
     pub const MODEL_SLOW: &str = "model.slow";
+    /// The task pauses until its model is back (only with `MODEL_WAITING_CAPABILITY`).
+    pub const MODEL_WAITING: &str = "model.waiting";
     pub const TASK_WAITING: &str = "task.waiting";
     pub const TASK_ANSWER: &str = "task.answer";
     pub const OCR_REQUEST: &str = "ocr.request";
@@ -97,7 +99,7 @@ pub const CLIENT_TO_BRAIN: [&str; 22] = [
     ev::OCR_RESULT,
     ev::INPUT_STEER,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 25] = [
+pub const BRAIN_TO_CLIENT: [&str; 26] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -118,6 +120,7 @@ pub const BRAIN_TO_CLIENT: [&str; 25] = [
     ev::TASK_VERIFIED,
     ev::MODEL_ACTIVE,
     ev::MODEL_SLOW,
+    ev::MODEL_WAITING,
     ev::TASK_WAITING,
     ev::TASK_ANSWER,
     ev::OCR_REQUEST,
@@ -135,6 +138,13 @@ pub const LIVE_CAPABILITIES: [&str; 2] = ["live", "voice.out"];
 /// task.checklist, task.verified, model.active); a brain sends them only
 /// to clients that say so.
 pub const PROGRESS_CAPABILITY: &str = "progress";
+/// The client shows that a task waits for its model (`model.waiting`) and
+/// gives the task that time back.
+pub const MODEL_WAITING_CAPABILITY: &str = "model.waiting";
+/// Drive on the whole screen: the client sends element tables of the window
+/// in front (its control names and values, never a password field, nothing
+/// off screen) and the names of the open apps.
+pub const FRONT_CAPABILITY: &str = "ax.front";
 /// The client draws workbench steps (`workbench.step`) and shows the
 /// workbench question (confirm category `workbench`) in full.
 pub const WORKBENCH_CAPABILITY: &str = "workbench";
@@ -388,6 +398,28 @@ pub struct AxElements {
     pub truncated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unchanged: Option<bool>,
+    /// The window in front these elements belong to (`ax.front` only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<AxWindow>,
+    /// The apps with an open window, topmost first (`ax.front` only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_apps: Option<Vec<OpenApp>>,
+}
+
+/// The window in front: its app and its title, both visible on the screen.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AxWindow {
+    pub app: String,
+    pub title: String,
+}
+
+/// An app with an open window, by name only: a window that is not in front
+/// never sends its title.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct OpenApp {
+    pub app: String,
+    pub front: bool,
+    pub minimized: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -538,6 +570,18 @@ pub struct ModelSlow {
     pub waited_s: f64,
 }
 
+/// `model.waiting`: the planner's model is out and the task pauses for
+/// `wait_s` seconds (active), or the pause is over. `lost_s`: what the failed
+/// call had already taken.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ModelWaiting {
+    pub active: bool,
+    pub wait_s: f64,
+    /// busy, down or network.
+    pub reason: String,
+    pub lost_s: f64,
+}
+
 /// `task.waiting`: "Waiting for <app>'s answer" (active), or the wait is over.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct TaskWaiting {
@@ -659,6 +703,7 @@ pub enum BrainEvent {
     TaskVerified(TaskVerified),
     ModelActive(ModelActive),
     ModelSlow(ModelSlow),
+    ModelWaiting(ModelWaiting),
     LiveState(brain::LiveState),
     LiveTranscript(brain::LiveTranscript),
     LiveActivity(brain::LiveActivity),
@@ -717,6 +762,9 @@ impl BrainEvent {
             }
             // Pass C feedback: one this crate cannot read is ignored, never fatal.
             ev::MODEL_SLOW => data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::ModelSlow),
+            ev::MODEL_WAITING => {
+                data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::ModelWaiting)
+            }
             ev::LIVE_STATE => data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::LiveState),
             ev::LIVE_TRANSCRIPT => {
                 data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::LiveTranscript)

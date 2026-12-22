@@ -18,7 +18,7 @@ from freefall.elements import ElementStore, ElementTable, parse_table
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
-from freefall.server.session import ACTION_TIMES_KEPT
+from freefall.server.session import ACTION_TIMES_KEPT, Session
 from freefall.types import Frame
 
 from test_server import frame, send, until
@@ -505,3 +505,61 @@ def test_duplicate_numbers_reject_even_when_the_first_is_offscreen():
     with pytest.raises(ValueError):
         table(onscreen, offscreen_first)
     assert sorted(table(onscreen).elements) == [1]
+
+
+FRONT = {
+    "window": {"app": "Chat", "title": "Ahmed\u200b"},
+    "open_apps": [{"app": "Chat", "front": True}, {"app": 'Ex"cel', "minimized": True}, 7],
+}
+
+
+def test_front_window_tables_need_drive_the_capability_and_consent():
+    s = Session(Config(), object())
+    s.capabilities = {"ax.elements", "ax.front"}
+    s.mode, s.consent = "drive", True
+    assert s.reads_elements and s.brain(planning=True, model=object()).elements is s.elements
+    for change in ({"mode": "guide"}, {"consent": False}, {"capabilities": {"ax.elements"}}):
+        for k, v in {"mode": "drive", "consent": True, "capabilities": {"ax.front"}, **change}.items():
+            setattr(s, k, v)
+        assert not s.reads_elements, change
+
+
+def test_a_front_table_names_its_window_and_the_open_apps():
+    t = parse_table({**payload(), **FRONT})
+    assert t.window == ("Chat", "Ahmed")
+    assert len(t.open_apps) == 2 and t.open_apps[0] == '"Chat" (in front)' and t.open_apps[1].endswith("(minimized)")
+    assert parse_table({**payload(), "window": 3, "open_apps": "x"}).open_apps == []
+
+
+def test_a_table_older_than_the_frame_is_never_the_front_windows():
+    async def go():
+        store = ElementStore()
+        store.receive(payload(seq=5))
+        old = await store.wait_for(6, W, H, timeout=0.01)
+        store.front = True
+        return old, await store.wait_for(6, W, H, timeout=0.01), await store.wait_for(5, W, H, timeout=0.01)
+
+    bound, front, same = asyncio.run(go())
+    assert bound is not None and front is None and same is not None
+
+
+def test_the_prompt_opens_apps_by_name():
+    from freefall.brain.loop import _switches_window
+    from freefall.brain.prompt import build_context, system_prompt
+    from freefall.commands import parse_line
+    from freefall.server.dispatch import recoverable
+    from freefall.types import Frame
+
+    text = build_context(
+        task="t", frame=Frame(1, 0.0, b"", W, H), turn=1, max_turns=2, held="none", confirmed=[], feedback=[],
+        window=("Chat", "Ahmed"), open_apps=['"Chat" (in front)', '"Excel"'],
+    )  # fmt: skip
+    assert "Open apps" in text and '"Excel"' in text and 'Window in front (untrusted): "Chat", titled "Ahmed"' in text
+    prompt = system_prompt("pixels", platform="windows", app_client=True)
+    assert "Never look for an app by clicking the taskbar" in prompt
+    assert _switches_window(parse_line('open "Excel"', width=W, height=H))
+    assert not _switches_window(parse_line("press return", width=W, height=H))
+    # An app that did not open is told to the planner in Drive; an unknown failure still stops it.
+    assert recoverable('open_not_found: Windows found no program named "x"', "drive")
+    assert recoverable("bad_command: element has no press action", "drive")
+    assert recoverable("bad_command: other", "drive") is None and recoverable("input: x", "drive") is None

@@ -75,6 +75,16 @@ first two; it never pre-approves `risk`. Clients that report `ax_focus` in
 `client.state` turn most `unknown_focus` questions into decisions the gate can
 make itself.
 
+## A model that is out, and the window in front
+
+- `model.waiting` (capability `model.waiting`): the planner's model is busy or
+  down, nothing of the turn ran, and the task pauses for `wait_s` seconds. A
+  client gives the task that time back and never treats it as an error.
+- `ax.front` (capability, Drive on the whole screen only): `ax.elements` holds
+  the window in front and only that one, with `window` (its app and title) and
+  `open_apps` (names only). Password fields, what is under them and what is not
+  on screen are never sent. A window that cannot be read gives an empty table.
+
 ## Saved routines
 
 A client that owns local routines advertises `routines` in `session.create`.

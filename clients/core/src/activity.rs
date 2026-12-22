@@ -102,6 +102,9 @@ pub enum Activity {
     },
     /// No first token from the planner for `waited_s` seconds.
     ModelSlow { model: String, waited_s: f64 },
+    /// The model is out: the task pauses for `wait_s` seconds (active), or
+    /// goes on again.
+    ModelWaiting { active: bool, wait_s: f64, reason: String },
     /// Live started (on) or ended, with why: reason "daily_cap", or an error.
     Live {
         on: bool,

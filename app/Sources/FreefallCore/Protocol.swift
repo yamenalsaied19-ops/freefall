@@ -51,6 +51,7 @@ public enum EventType {
     public static let taskVerified = "task.verified"
     public static let modelActive = "model.active"
     public static let modelSlow = "model.slow"
+    public static let modelWaiting = "model.waiting"
     public static let liveUsage = "live.usage"
     public static let taskWaiting = "task.waiting"
     public static let taskAnswer = "task.answer"

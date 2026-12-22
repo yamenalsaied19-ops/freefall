@@ -7,6 +7,7 @@
 //! wait on its handle times out (win/probe.rs), never from its exit time.
 
 use freefall_client_core::privacy::{TargetBinding, WindowInfo};
+use freefall_client_core::protocol::OpenApp;
 
 /// Which monitor streams a re-enumerated layout invalidates (#748), pure:
 /// a stream (keyed by -(display index + 1)) survives only when its monitor
@@ -291,6 +292,71 @@ pub fn focus_candidate(
     raws.iter()
         .filter(|w| w.class == FRAME_HOST_CLASS && w.cloaked && !w.tool)
         .find(|w| title(w.hwnd).to_lowercase().contains(&lower))
+        .map(|w| w.hwnd)
+}
+
+/// The most apps `open_apps` names.
+const MAX_OPEN_APPS: usize = 40;
+
+/// The user's windows: the ones the taskbar shows (minimized too), without
+/// the shell's, tool windows, other desktops', and Freefall's own.
+fn user_window(w: &RawWindow, image: &dyn Fn(u32) -> Option<String>) -> bool {
+    w.visible
+        && !w.tool
+        && !is_shell_window(&w.class)
+        && (!w.cloaked || w.iconic)
+        && (w.iconic || (w.bounds[2] > w.bounds[0] && w.bounds[3] > w.bounds[1]))
+        && !image(owner(w).0).is_some_and(|p| is_own_image(&p))
+}
+
+/// The image is Freefall's own (its window, its engine's web view).
+pub fn is_own_image(path: &str) -> bool {
+    NOT_OFFERED.iter().any(|n| exe_matches(path, n))
+}
+
+/// The apps with an open window, topmost first, each once and by name only.
+pub fn open_apps(
+    raws: &[RawWindow],
+    front: Option<isize>,
+    image: &dyn Fn(u32) -> Option<String>,
+    app_name: &dyn Fn(u32) -> Option<String>,
+) -> Vec<OpenApp> {
+    let mut out: Vec<OpenApp> = Vec::new();
+    for w in raws.iter().filter(|w| user_window(w, image)) {
+        let pid = owner(w).0;
+        if image(pid).is_none_or(|p| is_frame_host_image(&p)) {
+            continue; // unreadable, or a Store frame whose app is not there
+        }
+        let Some(app) = app_name(pid).filter(|n| !n.trim().is_empty()) else {
+            continue;
+        };
+        let is_front = front == Some(w.hwnd);
+        if let Some(seen) = out.iter_mut().find(|o| o.app == app) {
+            seen.front |= is_front;
+            seen.minimized &= w.iconic;
+        } else if out.len() < MAX_OPEN_APPS {
+            out.push(OpenApp {
+                app,
+                front: is_front,
+                minimized: w.iconic,
+            });
+        }
+    }
+    out
+}
+
+/// The window of the app that `open_apps` names `name`: what the model was
+/// told is always what `open` finds.
+pub fn window_of_app(
+    raws: &[RawWindow],
+    name: &str,
+    image: &dyn Fn(u32) -> Option<String>,
+    app_name: &dyn Fn(u32) -> Option<String>,
+) -> Option<isize> {
+    let want = name.trim().to_lowercase();
+    raws.iter()
+        .filter(|w| user_window(w, image))
+        .find(|w| !want.is_empty() && app_name(owner(w).0).is_some_and(|n| n.trim().to_lowercase() == want))
         .map(|w| w.hwnd)
 }
 
@@ -738,6 +804,63 @@ mod tests {
         assert_eq!(
             paint_order(&list, me),
             vec![(4, [4.0, 0.0, 10.0, 10.0]), (1, [1.0, 0.0, 10.0, 10.0])]
+        );
+    }
+
+    #[test]
+    fn open_apps_are_names_only_and_open_finds_each_of_them() {
+        let win = |hwnd, pid, iconic| RawWindow {
+            hwnd,
+            pid,
+            visible: true,
+            iconic,
+            bounds: [0, 0, 100, 100],
+            class: "X".into(),
+            ..Default::default()
+        };
+        let mut tray = win(1, 1, false);
+        tray.class = "Shell_TrayWnd".into();
+        let mut other_desktop = win(6, 5, false);
+        other_desktop.cloaked = true;
+        let raws = [
+            tray,
+            win(2, 2, false),
+            win(3, 3, true),
+            win(4, 2, true),
+            win(5, 4, false),
+            other_desktop,
+        ];
+        let file = |pid: u32| {
+            Some(
+                match pid {
+                    1 => r"C:\Windows\explorer.exe",
+                    2 => r"C:\e\msedge.exe",
+                    3 => r"C:\w\WhatsApp.Root.exe",
+                    4 => r"C:\q\freefall-gui.exe",
+                    _ => r"C:\s\secret.exe",
+                }
+                .to_string(),
+            )
+        };
+        let name = |pid: u32| {
+            Some(
+                match pid {
+                    2 => "Microsoft Edge",
+                    3 => "WhatsApp",
+                    _ => "Other",
+                }
+                .to_string(),
+            )
+        };
+        let open = open_apps(&raws, Some(2), &file, &name);
+        let seen: Vec<_> = open.iter().map(|o| (o.app.as_str(), o.front, o.minimized)).collect();
+        assert_eq!(seen, [("Microsoft Edge", true, false), ("WhatsApp", false, true)]);
+        assert_eq!(window_of_app(&raws, "whatsapp", &file, &name), Some(3));
+        assert_eq!(window_of_app(&raws, "Microsoft Edge", &file, &name), Some(2));
+        assert_eq!(
+            window_of_app(&raws, "Other", &file, &name),
+            None,
+            "never Freefall itself"
         );
     }
 

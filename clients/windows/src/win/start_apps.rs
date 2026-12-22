@@ -87,7 +87,9 @@ pub fn open_by_name(name: &str) -> Result<String, String> {
     }
     let apps = list();
     let Some(app) = best_match(&apps, name) else {
-        return Err(format!("Windows found no program or Start menu app named {name:?}"));
+        return Err(format!(
+            "open_not_found: Windows found no program or Start menu app named {name:?}"
+        ));
     };
     let path = apps_folder_path(&app.id).ok_or_else(|| format!("{:?} cannot be started from here", app.name))?;
     if shell_open(&path) {

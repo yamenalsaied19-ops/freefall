@@ -36,6 +36,17 @@ pub type PillFn = Arc<dyn Fn() -> BeforeInput + Send + Sync>;
 pub type AimFn = Arc<dyn Fn() -> AimSink + Send + Sync>;
 /// A fresh sink for the "Show me" overlay, one per task.
 pub type DrawFn = Arc<dyn Fn() -> freefall_client_core::draw::DrawSink + Send + Sync>;
+/// Runs `freefall check-keys` and returns the lines it printed.
+pub type KeyToolFn = Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>;
+
+/// One line of `freefall check-keys`.
+#[derive(serde::Deserialize)]
+struct KeyState {
+    model: String,
+    service: String,
+    state: String,
+}
+
 /// Runs the brain's `speech-model <action> whisper:turbo`, handing each
 /// output line to the callback.
 pub type SpeechToolFn = Arc<dyn Fn(&str, &mut dyn FnMut(&str)) -> Result<(), String> + Send + Sync>;
@@ -81,6 +92,8 @@ pub struct Os {
     pub here: Option<crate::trust::WhereFn>,
     /// The on-device speech model's status and download; None: unavailable.
     pub speech_tool: Option<SpeechToolFn>,
+    /// `freefall check-keys`: one JSON line per model of the chosen service.
+    pub key_tool: Option<KeyToolFn>,
 }
 
 /// Window preferences the app applies (at start and after a save).
@@ -129,6 +142,7 @@ pub struct Controller {
     /// A push to talk waiting for the page to send it (after the Drive
     /// dialog, in Drive), with when it was recorded.
     speech: Arc<Mutex<Option<HeldSpeech>>>,
+    key_tool: Option<KeyToolFn>,
     speech_tool: Option<SpeechToolFn>,
     /// The launch engine check's line (About › Diagnostics).
     engine_line: Arc<Mutex<String>>,
@@ -361,6 +375,7 @@ impl Controller {
     pub fn check_engine(&self) {
         let (run, b, kept) = (self.run.clone(), self.bridge.clone(), self.engine_line.clone());
         (self.set_env)(self.settings().brain_env(self.keys.as_ref()));
+        self.check_keys();
         std::thread::spawn(move || {
             let a = Args {
                 text: None,
@@ -434,6 +449,7 @@ impl Controller {
             open_wait: task::OPEN_WAIT,
             speech: Arc::new(Mutex::new(None)),
             speech_tool: os.speech_tool,
+            key_tool: os.key_tool,
             downloading: Arc::new(AtomicBool::new(false)),
             engine_line: Arc::new(Mutex::new("not checked yet".into())),
             recent: Arc::new(Mutex::new(Vec::new())),
@@ -442,6 +458,28 @@ impl Controller {
             arabic: AtomicBool::new(false),
             live_mute: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Ask each service of the chosen model whether its key works, at launch
+    /// and after a new key: a broken backup shows now, not when a task needs it.
+    fn check_keys(&self) {
+        let Some(tool) = self.key_tool.clone() else { return };
+        let b = self.bridge.clone();
+        std::thread::spawn(move || match tool() {
+            Ok(lines) => {
+                for k in lines.iter().filter_map(|l| serde_json::from_str::<KeyState>(l).ok()) {
+                    freefall_windows::diag::line("keys", &format!("{} ({}): {}", k.service, k.model, k.state));
+                    if k.state != "ok" {
+                        b.send(ToUi::KeyProblem {
+                            service: k.service,
+                            model: k.model,
+                            state: k.state,
+                        });
+                    }
+                }
+            }
+            Err(e) => freefall_windows::diag::line("keys", &format!("not checked: {e}")),
+        });
     }
 
     /// Check or download the on-device speech model; the page gets
@@ -740,6 +778,12 @@ impl Controller {
         let (s, key) = settings::validate_all(provider, model, key, max_turns, hotkey, always_on_top)?;
         if let Some(key) = key {
             self.keys.set(s.provider().key_env, &key)?;
+            settings::save(self.settings_path.as_deref(), &s)?;
+            if !self.busy() {
+                (self.set_env)(self.settings().brain_env(self.keys.as_ref()));
+                self.check_keys();
+            }
+            return Ok(());
         }
         settings::save(self.settings_path.as_deref(), &s)
     }
@@ -1207,6 +1251,23 @@ impl Controller {
                         Activity::ModelSlow { .. } => {
                             tb.send(model_problem("slow", "The model is slow today.", &now_model, &keyed));
                         }
+                        Activity::ModelWaiting { active, wait_s, reason } => {
+                            freefall_windows::diag::line(
+                                "task",
+                                &if *active {
+                                    format!("waiting for a model ({reason}), asking again in {wait_s:.0} s")
+                                } else {
+                                    "asking the model again".to_string()
+                                },
+                            );
+                            tb.send(ToUi::ModelWaiting {
+                                active: *active,
+                                wait_s: *wait_s,
+                                reason: reason.clone(),
+                            });
+                            let label = if *active { "Waiting for the model" } else { "Thinking" };
+                            tb.send(ToUi::Status { label: label.into() });
+                        }
                         Activity::BrainError { code, message } if code.starts_with("model_") => {
                             tb.send(model_problem(&code["model_".len()..], message, &now_model, &keyed));
                         }
@@ -1428,6 +1489,7 @@ mod tests {
                 draw: None,
                 here: None,
                 speech_tool: None,
+                key_tool: None,
                 run,
                 set_env: Arc::new(move |v| *e.lock().unwrap() = v),
                 apps: Arc::new(|| {
@@ -1497,6 +1559,34 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("no engine check result");
+    }
+
+    #[test]
+    fn the_key_check_tells_the_user_about_a_refused_backup_only() {
+        let mut h = harness("keys", never_runs());
+        h.c.key_tool = Some(Arc::new(|| {
+            Ok(vec![
+                r#"{"model": "gemini:a", "service": "Google Gemini", "state": "ok", "status": 200}"#.into(),
+                r#"{"model": "openrouter:b", "service": "OpenRouter", "state": "refused", "status": 401}"#.into(),
+                "not json".into(),
+            ])
+        }));
+        h.c.check_keys();
+        for _ in 0..400 {
+            if !h.sent.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            *h.sent.lock().unwrap(),
+            [ToUi::KeyProblem {
+                service: "OpenRouter".into(),
+                model: "openrouter:b".into(),
+                state: "refused".into()
+            }]
+        );
     }
 
     #[test]

@@ -164,18 +164,19 @@ def run_failing(monkeypatch, provider_fails):
         pass
 
     brain._blip_sleep = no_wait
+    monkeypatch.setattr("freefall.brain.loop.MODEL_PAUSE_MAX_S", 3)
     return asyncio.run(brain.run("search for Jev"))
 
 
 def test_brain_names_the_model_when_its_call_fails(monkeypatch):
     result = run_failing(monkeypatch, provider_fails=True)
     assert result.status == "error" and result.failed_model == "fake:scripted"
-    # A connection error is a blip: planned once more (a model failure says what to do next), then
+    # The task waits for the model; past the limit (a model failure says what to do next),
     # the error leads with the next step.
     detail = "ConnectError: refused, key [redacted] (llm.example)"
     assert (
         result.error
-        == f"Check your connection or proxy, then try again. (the model call failed after one retry: {detail})"
+        == f"Check your connection or proxy, then try again. (the model call failed after 1 retry: {detail})"
     )
     message = failure_message(result)
     assert message == f"Model call failed (fake:scripted): {result.error}"

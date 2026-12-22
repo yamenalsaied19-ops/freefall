@@ -439,8 +439,8 @@ class WireSink(Executor):
 
 # Client refusals the planner can work around. Nothing was posted for any of
 # them, so another turn is safe. A safety denial, a failed post or anything
-# unknown still stops the task, and so does every refusal in Drive mode, where
-# the real pointer and keyboard are in play.
+# unknown still stops the task, and so does every refusal in Drive mode except
+# DRIVE_HINTS, because the real pointer and keyboard are in play there.
 # What a client's `observed.open` may say an `open` opened (docs/PROTOCOL.md).
 OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
 
@@ -457,6 +457,17 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
+# In Drive on the whole screen: refusals of an element line or an `open`.
+# Nothing was typed or pressed, so the next turn may try another way.
+DRIVE_HINTS = {
+    "open_not_found": "no app has that name. Look for it in the Open apps list, or press win, type its name, wait "
+    "1000 and press return.",
+    "focus_failed": "Windows did not give it the focus. Look at the new screenshot; click it by its position.",
+    "app_window_missing": "the app was started but shows no window yet. Do not open it again: wait 3000 and look.",
+    "element_disabled": RECOVERY_HINTS["element_disabled"],
+    "uia": "the app did not answer. Use the position in the screenshot instead.",
+    "bad_command: element has no press action": "click it by its position instead.",
+}
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -470,6 +481,8 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
+    if isinstance(error, str) and mode == "drive":
+        return DRIVE_HINTS.get(error) or DRIVE_HINTS.get(error.split(":")[0].strip())
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
         return None
     return RECOVERY_HINTS.get(error.split(":")[0].strip())
@@ -558,6 +571,17 @@ class SessionBrain(Brain):
         s = self.executor.s
         if "progress" in s.capabilities:
             await s.emit("model.slow", model=model[:200], waited_s=waited_s)
+
+    async def _model_waiting(self, active, wait_s, reason, lost_s=0.0):
+        s = self.executor.s
+        if "model.waiting" in s.capabilities:
+            await s.emit(
+                "model.waiting",
+                active=active,
+                wait_s=round(wait_s, 1),
+                reason=reason,
+                lost_s=round(max(0.0, lost_s), 1),
+            )
 
     def _on_escalated(self, spec):
         # A stronger planner took over (within the user's daily cap): the

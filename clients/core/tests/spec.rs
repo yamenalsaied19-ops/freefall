@@ -204,6 +204,11 @@ fn client_payloads_fit_the_spec() {
             elements: Some(els.clone()),
             truncated: Some(true),
             unchanged: None,
+            window: Some(AxWindow {
+                app: "Notepad".into(),
+                title: "notes.txt - Notepad".into(),
+            }),
+            open_apps: Some(vec![OpenApp::default()]),
         },
     );
     keys_fit(

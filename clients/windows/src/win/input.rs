@@ -321,13 +321,16 @@ impl Input for WinInput {
     fn focus_app(&mut self, name: &str) -> Result<bool, String> {
         use super::probe;
         let raws = probe::raw_windows();
-        let found = crate::winlist::focus_candidate(&raws, name, &probe::image_path, &probe::title).or_else(|| {
-            // What the user calls it may not be its program or title
-            // ("WPS Excel" runs as et.exe): the Start menu's names for it.
-            crate::start_apps::aliases(&super::start_apps::list(), name)
-                .iter()
-                .find_map(|a| crate::winlist::focus_candidate(&raws, a, &probe::image_path, &probe::title))
-        });
+        // The names the model sees in the open apps come first.
+        let found = crate::winlist::window_of_app(&raws, name, &probe::image_path, &probe::app_name)
+            .or_else(|| crate::winlist::focus_candidate(&raws, name, &probe::image_path, &probe::title))
+            .or_else(|| {
+                // What the user calls it may not be its program or title
+                // ("WPS Excel" runs as et.exe): the Start menu's names for it.
+                crate::start_apps::aliases(&super::start_apps::list(), name)
+                    .iter()
+                    .find_map(|a| crate::winlist::focus_candidate(&raws, a, &probe::image_path, &probe::title))
+            });
         let Some(h) = found else {
             return Ok(false);
         };

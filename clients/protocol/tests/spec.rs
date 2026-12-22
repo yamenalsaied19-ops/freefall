@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use freefall_protocol::brain::*;
-use freefall_protocol::{BRAIN_TO_CLIENT, CLIENT_TO_BRAIN};
+use freefall_protocol::{AxWindow, BRAIN_TO_CLIENT, CLIENT_TO_BRAIN, OpenApp};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -175,6 +175,8 @@ fn client_payloads_round_trip_with_every_field() {
     check::<LiveStart>(&s, "LiveStart");
     check::<AxElement>(&s, "AXElement");
     check::<AxElements>(&s, "AXElements");
+    check::<AxWindow>(&s, "AXWindow");
+    check::<OpenApp>(&s, "OpenApp");
     check::<AxResult>(&s, "AXResult");
     check::<MemorySet>(&s, "MemorySet");
     check::<RoutinesSet>(&s, "RoutinesSet");

@@ -20,6 +20,7 @@ from PIL import Image
 from .. import __version__, arabic, build_id, draw, evidence, instant, pace, spend
 from .. import intent as asks
 from ..app_notes import AppNotes
+from .. import engine_log
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -620,11 +621,14 @@ class Session:
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
+        self.stop_reason = "stopped or disconnected"  # why the running task was last cancelled
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
-            self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
+            self.telemetry = Telemetry(
+                cfg.runs_dir, self.clock, session_id=time.strftime("%Y%m%d-%H%M%S-") + self.id, private=True
+            )
 
     async def emit(self, kind, **data):
         if self.ws is not None:
@@ -1129,7 +1133,14 @@ class Session:
                 self.ocr_error = err[:300] if isinstance(err, str) and err else None
                 self.resolve("ocr:" + str(d.get("request_id")), text if isinstance(text, str) else None)
             case "computer.input.nack":
-                await self.stop()
+                self.stop_reason = {
+                    "escape": "stopped by the user (Esc twice or Stop)",
+                    "user-input": "the user moved the mouse or typed",
+                }.get(d.get("scope"), "input refused by the client")
+                try:
+                    await self.stop()
+                finally:
+                    self.stop_reason = "stopped or disconnected"
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "routines.set":
@@ -1161,10 +1172,12 @@ class Session:
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
-                # Only from a client bound to one target app: its tables hold
-                # that app's elements and nothing else (PROTOCOL.md).
-                if not self.target_app or self.local:
+                # From a client bound to one target app (its tables hold that
+                # app's elements and nothing else), or in Drive on the whole
+                # screen: the window in front only (protocol: AXElements).
+                if not self.reads_elements:
                     raise ValueError("element tables need a client with a target app")
+                self.elements.front = not self.target_app
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
@@ -1308,7 +1321,7 @@ class Session:
             gate=WireGate(self, decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            elements=self.elements if self.reads_elements else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
@@ -1384,6 +1397,15 @@ class Session:
         return b
 
     @property
+    def reads_elements(self):
+        """The client may send element tables: it has a target app, or it is
+        in Drive with the user's consent and reads the window in front."""
+        if self.local:
+            return False
+        front = "ax.front" in self.capabilities and self.mode == "drive" and self.consent
+        return bool(self.target_app) or front
+
+    @property
     def history(self):
         """(request, result, from_user) of earlier tasks that still count:
         none with Memory off, none from another mode, none older than
@@ -1434,6 +1456,7 @@ class Session:
             last_assistant = self.client_recent[-1][1]
         b.proposal_sources = [last_assistant] if last_assistant else []
         # Scripted planners (fake:demo, tests) replay fixed lines in dry-run.
+        b.local_model = bool(slow_local_hint(self.cfg, self.platform))
         b.check_open_targets = planning_user and not self.local and not scripted(self.cfg.provider)
         cfg = getattr(b, "cfg", None)
         if cfg is not None and not cfg.language and arabic.has_arabic(text):
@@ -1537,7 +1560,14 @@ class Session:
             raise
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
+            self.telemetry.event(
+                "task_start",
+                task_id=t.id,
+                mode=self.mode,
+                title=t.title[:300],
+                model=str(provider or self.cfg.provider),
+                max_seconds=self.cfg.max_seconds,
+            )
         self.shape_run(b, text, planning_user=user and key is None)
         if user and not asks.is_followup(text):
             self.session_requests = (self.session_requests + [(text[:RECENT_USER_CHARS], "")])[-RECENT_TURNS:]
@@ -1637,7 +1667,14 @@ class Session:
             await self.label("Thinking")
             for role, spec in getattr(b, "models", {}).items() if "progress" in self.capabilities else ():
                 await self.emit("model.active", role=role, model=spec)
-            async with asyncio.timeout(self.cfg.max_seconds):
+            async with asyncio.timeout(self.cfg.max_seconds) as limit:
+
+                def extend(seconds):
+                    # A pause for a model that is out does not use up the task's time.
+                    if (at := limit.when()) is not None:
+                        limit.reschedule(at + seconds)
+
+                b.extend_deadline = extend
                 await self.fresh(allow_held=True)
                 self.planning = b
                 try:
@@ -1655,6 +1692,7 @@ class Session:
                                 raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
                             b = self.planning = self.brain(planning=True)
+                            b.extend_deadline = extend
                             b.hints.append(hint)
                             b.private_hints.append(hint)
                             result = await b.run(routine.request)
@@ -1681,6 +1719,7 @@ class Session:
             if result.outcome:
                 self.results[t.id] = result.outcome
             if result.status in ("done", "asked"):
+                self.trace_end(t, result.status, result.outcome or "")
                 self.tasks.note(result.summary or result.status, t.id)
                 if result.status == "asked":
                     self.asked.add(t.id)
@@ -1698,14 +1737,17 @@ class Session:
                 self.tasks.note(failure_note(result, message), t.id)
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
+                self.trace_end(t, result.status, message)
                 await self.emit("error", code=code, message=message)
         except TimeoutError:
             message = with_hint("Task exceeded its time limit", slow_local_hint(self.cfg, self.platform))
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             log(f"task {t.id} timeout: {message}")
+            self.trace_end(t, "timeout", message)
             await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
+            self.trace_end(t, "stopped", self.stop_reason)
             await self._cancelled_job(t)
             raise
         except AgentActing as exc:
@@ -1721,6 +1763,12 @@ class Session:
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
 
+    def trace_end(self, t, status, why):
+        """Why the task ended, in the trace and the engine log (a stop used to leave no reason at all)."""
+        engine_log.write("task", "ended", status=status, why=why if status == "stopped" else None)
+        if self.telemetry:
+            self.telemetry.event("task_end", task_id=t.id, status=status, why=why)
+
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
         message = f"Task failed: {error_text(exc)}"[:300]
@@ -1729,6 +1777,7 @@ class Session:
         self.stopped.add(t.id)
         self.tasks.note(message, t.id)
         log(f"task {t.id} failed: {message}")
+        self.trace_end(t, "failed", message)
         await self.emit("error", code="task", message=message)
 
     # ------------------------------------------------------- instant commands

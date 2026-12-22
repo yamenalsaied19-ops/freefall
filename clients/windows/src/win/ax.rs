@@ -13,9 +13,9 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use freefall_client_core::backend::{Accessibility, AxAction, FocusRead};
+use freefall_client_core::backend::{Accessibility, AxAction, FocusRead, FrontWindow};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
-use freefall_client_core::protocol::AxElement;
+use freefall_client_core::protocol::{AxElement, OpenApp};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
@@ -23,9 +23,9 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree,
     UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
     UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
-    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
-    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
-    UIA_WindowIsModalPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
+    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
+    UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::core::{BSTR, Interface};
 
@@ -43,6 +43,7 @@ const _: () = {
     assert!(UIA_AutomationIdPropertyId.0 == property::AUTOMATION_ID);
     assert!(UIA_HelpTextPropertyId.0 == property::HELP_TEXT);
     assert!(UIA_IsPasswordPropertyId.0 == property::IS_PASSWORD);
+    assert!(UIA_IsOffscreenPropertyId.0 == property::IS_OFFSCREEN);
     assert!(UIA_ClassNamePropertyId.0 == property::CLASS_NAME);
     assert!(UIA_WindowIsModalPropertyId.0 == property::WINDOW_IS_MODAL);
     assert!(UIA_IsDialogPropertyId.0 == property::IS_DIALOG);
@@ -51,6 +52,12 @@ const _: () = {
 /// Bounds of one read, so a huge app cannot stall the session.
 const MAX_NODES: usize = 3000;
 const MAX_DEPTH: usize = 40;
+/// UI Automation waits up to 20 s for an app that hangs; one read or action
+/// here gives up sooner, so the stop keys and the screen are never held up.
+const CONNECT_MS: u32 = 1000;
+const TRANSACTION_MS: u32 = 3000;
+/// UIA_E_TIMEOUT: the app did not answer in time.
+const UIA_TIMEOUT: windows::core::HRESULT = windows::core::HRESULT(0x8013_1505_u32 as i32);
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
@@ -85,6 +92,10 @@ impl WinAx {
         unsafe {
             let uia: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
+            if let Ok(u2) = uia.cast::<IUIAutomation2>() {
+                let _ = u2.SetConnectionTimeout(CONNECT_MS);
+                let _ = u2.SetTransactionTimeout(TRANSACTION_MS);
+            }
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
@@ -115,7 +126,13 @@ impl WinAx {
     }
 
     /// One cached element to the pure struct; its value read only when allowed.
-    fn read(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> Result<UiaElement, String> {
+    fn read(
+        &mut self,
+        e: &IUIAutomationElement,
+        under_password: bool,
+        depth: usize,
+        front: bool,
+    ) -> Result<UiaElement, String> {
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
@@ -133,6 +150,7 @@ impl WinAx {
                 class_name: e.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
                 is_dialog: cached_bool(e, property::IS_DIALOG),
                 is_modal: cached_bool(e, property::WINDOW_IS_MODAL),
+                is_offscreen: front && cached_bool(e, property::IS_OFFSCREEN),
                 // Screen rect for now; mapped to frame pixels by `tree`.
                 rect: [
                     r.left as i64,
@@ -144,6 +162,7 @@ impl WinAx {
             };
             self.store.push(e.clone());
             if uia::reads_value(control_type, is_password, under_password)
+                && !out.is_offscreen
                 && let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                 && let Ok(v) = p.CurrentValue()
             {
@@ -159,7 +178,7 @@ impl WinAx {
                         break;
                     }
                     if let Ok(c) = children.GetElement(i) {
-                        let child = self.read(&c, under_password || is_password, depth + 1)?;
+                        let child = self.read(&c, under_password || is_password, depth + 1, front)?;
                         out.children.push(child);
                     }
                 }
@@ -283,12 +302,55 @@ impl Accessibility for WinAx {
                 Ok(r) => r,
                 Err(_) => continue, // closed between the list and the read
             };
-            let mut e = self.read(&root, false, 0)?;
+            let mut e = self.read(&root, false, 0, false)?;
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }
         let start = probe::memo_start_time();
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+    }
+
+    fn reads_front(&self) -> bool {
+        true
+    }
+
+    fn front_window(&mut self) -> Option<FrontWindow> {
+        let (raw, pid) = probe::front_window()?;
+        Some(FrontWindow {
+            id: raw as i64,
+            owner: TargetBinding {
+                pid,
+                start_time: probe::start_time(pid)?,
+            },
+            app: probe::app_name(pid).unwrap_or_default(),
+            title: probe::title(raw).chars().take(200).collect(),
+        })
+    }
+
+    fn front_tree(&mut self, w: &FrontWindow, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        self.store.clear();
+        self.last.clear();
+        let raw = w.id as isize;
+        let rect = probe::windows()
+            .into_iter()
+            .find(|(h, i)| *h == raw && i.on_screen)
+            .map(|(_, i)| i.rect)
+            .ok_or("uia: the window in front is gone")?;
+        let (_, root) = probe::owner_of(probe::hwnd(raw));
+        // SAFETY: a window handle; a stale one fails with an error.
+        let root = unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) }
+            .map_err(err("the window in front"))?;
+        let mut e = self.read(&root, false, 0, true)?;
+        map_rects(&mut e, region, frame);
+        uia::mark_front(&mut e, w.owner.pid, uia::frame_rect(rect, region, frame));
+        self.last.push(e);
+        let start = probe::memo_start_time();
+        Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+    }
+
+    fn open_apps(&mut self) -> Vec<OpenApp> {
+        let front = probe::front_window().map(|(h, _)| h);
+        winlist::open_apps(&probe::raw_windows(), front, &probe::image_path, &probe::app_name)
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
@@ -319,7 +381,7 @@ impl Accessibility for WinAx {
         };
         let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
         // SAFETY: pattern calls on a live element of the bound target.
-        unsafe {
+        let done = unsafe {
             match &act {
                 UiaAct::Invoke => live
                     .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
@@ -341,8 +403,52 @@ impl Accessibility for WinAx {
                     .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                     .and_then(|p| p.SetValue(&BSTR::from(v.as_str()))),
             }
+        };
+        match done {
+            // A button that opens a dialog may answer only once it closes:
+            // the press went out, and the next screenshot shows what it did.
+            Err(e) if e.code() == UIA_TIMEOUT && act != UiaAct::Focus => {
+                crate::diag::line("uia", &format!("{} sent, the app did not answer in time", act.via()));
+            }
+            other => other.map_err(err("act"))?,
         }
-        .map_err(err("act"))?;
         Ok(act.via())
+    }
+}
+
+#[cfg(test)]
+mod live {
+    use super::*;
+    use freefall_client_core::privacy;
+
+    /// Reads the real window in front: counts and times only, never a name.
+    /// `cargo test -p freefall-windows --lib -- --ignored --nocapture the_window_in_front`
+    #[test]
+    #[ignore]
+    fn the_window_in_front_is_read_in_time() {
+        // SAFETY: once, on this test's own thread.
+        let _ = unsafe {
+            windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED)
+        };
+        let mut ax = WinAx::new(false).unwrap();
+        let Some(w) = ax.front_window() else {
+            println!("no window in front");
+            return;
+        };
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let tree = ax.front_tree(&w, [0.0, 0.0, 1920.0, 1080.0], [1280, 720]).unwrap();
+            let read = t.elapsed();
+            let (table, cut) = privacy::element_table(&tree, w.owner, [1280, 720]);
+            println!(
+                "{} elements (cut: {cut}), {} read in {read:?}",
+                table.len(),
+                ax.store.len()
+            );
+        }
+        let t = std::time::Instant::now();
+        let open = ax.open_apps();
+        println!("{} open apps in {:?}", open.len(), t.elapsed());
+        assert!(open.iter().any(|o| o.front && o.app == w.app));
     }
 }

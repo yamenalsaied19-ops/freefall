@@ -356,6 +356,7 @@ impl Timeline {
             | Activity::Waiting { .. }
             | Activity::Answer { .. }
             | Activity::ModelSlow { .. }
+            | Activity::ModelWaiting { .. }
             // Live: the controller sends these to the island and the drawer.
             | Activity::Live { .. }
             | Activity::LiveHeard { .. }

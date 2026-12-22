@@ -290,6 +290,13 @@ impl Settings {
         // before the app's, so a long Drive task ends cleanly, not "timed out".
         let seconds = crate::task::seconds_for(crate::task::budget_turns(self.max_turns.min(MAX_TURNS)));
         env.push(("FREEFALL_MAX_SECONDS".to_string(), (seconds - 15).to_string()));
+        // One local trace per session with a task: steps, results, model
+        // failures and why it ended; typed text by its length, never a key.
+        if let Some(d) = std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty()) {
+            let runs = std::path::Path::new(&d).join("Freefall").join("runs");
+            env.push(("FREEFALL_LOG_SESSIONS".to_string(), "on".to_string()));
+            env.push(("FREEFALL_RUNS_DIR".to_string(), runs.display().to_string()));
+        }
         if p.id == POOL_ID {
             // The free pool uses every free key the user stored.
             for env_name in POOL_KEY_ENVS {
@@ -506,8 +513,18 @@ mod tests {
             max_turns: 0,
             ..Default::default()
         };
+        // The traces of the app's own engine stay in the local app data.
+        let traces = |env: &(String, String)| ["FREEFALL_LOG_SESSIONS", "FREEFALL_RUNS_DIR"].contains(&env.0.as_str());
+        assert!(
+            s.brain_env(&keys)
+                .iter()
+                .any(|(k, v)| k == "FREEFALL_RUNS_DIR" && v.ends_with(r"\Freefall\runs"))
+        );
         assert_eq!(
-            s.brain_env(&keys),
+            s.brain_env(&keys)
+                .into_iter()
+                .filter(|e| !traces(e))
+                .collect::<Vec<_>>(),
             [
                 ("FREEFALL_PROVIDER".into(), "gemini:gemini-3.5-flash-lite".into()),
                 ("FREEFALL_BRAND".into(), "Qudra".into()),

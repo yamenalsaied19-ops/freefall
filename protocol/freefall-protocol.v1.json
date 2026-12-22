@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "progress"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "progress", "model.waiting", "ax.front"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -78,7 +78,7 @@
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query",
           "task.progress", "task.checklist", "task.verified", "model.active",
-          "model.slow", "task.waiting", "task.answer", "ocr.request", "task.wait", "ocr.result", "live.usage", "input.steer",
+          "model.slow", "model.waiting", "task.waiting", "task.answer", "ocr.request", "task.wait", "ocr.result", "live.usage", "input.steer",
           "workbench.step"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -124,6 +124,7 @@
         {"if": {"properties": {"type": {"const": "task.verified"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskVerified"}}}},
         {"if": {"properties": {"type": {"const": "model.active"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelActive"}}}},
         {"if": {"properties": {"type": {"const": "model.slow"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelSlow"}}}},
+        {"if": {"properties": {"type": {"const": "model.waiting"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelWaiting"}}}},
         {"if": {"properties": {"type": {"const": "task.waiting"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskWaiting"}}}},
         {"if": {"properties": {"type": {"const": "task.answer"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskAnswer"}}}},
         {"if": {"properties": {"type": {"const": "workbench.step"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WorkbenchStep"}}}},
@@ -386,9 +387,23 @@
       },
       "examples": [{"query_id": "ax_1", "app": "FixtureApp", "elements": [{"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "frame": [1280, 800]}]
     },
+    "AXWindow": {
+      "x-direction": "client-to-brain",
+      "description": "The window in front (ax.front): its app and its title.",
+      "type": "object", "required": ["app", "title"], "additionalProperties": false,
+      "properties": {"app": {"type": "string", "maxLength": 80}, "title": {"type": "string", "maxLength": 200}},
+      "examples": [{"app": "Notepad", "title": "notes.txt - Notepad"}]
+    },
+    "OpenApp": {
+      "x-direction": "client-to-brain",
+      "description": "An app with an open window (ax.front), by name only: no title of a window that is not in front.",
+      "type": "object", "required": ["app", "front", "minimized"], "additionalProperties": false,
+      "properties": {"app": {"type": "string", "maxLength": 80}, "front": {"type": "boolean"}, "minimized": {"type": "boolean"}},
+      "examples": [{"app": "WhatsApp", "front": false, "minimized": true}]
+    },
     "AXElements": {
       "x-events": ["ax.elements"], "x-direction": "client-to-brain", "x-swift": "AXElements",
-      "description": "Only from a client bound to one target app (pid plus start time).",
+      "description": "From a client bound to one target app (pid plus start time): that app only. Or, with the capability ax.front, from a client in Drive mode on the whole screen: the window in front only, with its names and values; never a password field or anything under one, nothing off screen, and an empty list when no window can be read.",
       "type": "object", "required": ["table", "frame_seq", "frame"], "additionalProperties": false,
       "properties": {
         "table": {"type": "string"},
@@ -396,7 +411,9 @@
         "frame": {"$ref": "#/$defs/Size"},
         "elements": {"type": "array", "maxItems": 150, "items": {"$ref": "#/$defs/AXElement"}},
         "truncated": {"type": "boolean"},
-        "unchanged": {"type": "boolean"}
+        "unchanged": {"type": "boolean"},
+        "window": {"$ref": "#/$defs/AXWindow"},
+        "open_apps": {"type": "array", "maxItems": 40, "items": {"$ref": "#/$defs/OpenApp"}}
       },
       "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}]
     },
@@ -581,6 +598,18 @@
       "type": "object", "required": ["model", "waited_s"], "additionalProperties": false,
       "properties": {"model": {"type": "string", "maxLength": 200}, "waited_s": {"type": "number", "minimum": 0}},
       "examples": [{"model": "openrouter:anthropic/claude-haiku-5.5", "waited_s": 20}]
+    },
+    "ModelWaiting": {
+      "x-events": ["model.waiting"], "x-direction": "brain-to-client",
+      "description": "The planner's model is out (busy, down or no connection) and nothing of the turn ran. active true: the task pauses and asks again in wait_s seconds. active false: the pause is over and a new screenshot is read before anything else. A client gives the task this time back (lost_s: what the failed call had already taken). Sent only to clients with the capability model.waiting.",
+      "type": "object", "required": ["active", "wait_s", "reason", "lost_s"], "additionalProperties": false,
+      "properties": {
+        "active": {"type": "boolean"},
+        "wait_s": {"type": "number", "minimum": 0},
+        "reason": {"enum": ["busy", "down", "network"]},
+        "lost_s": {"type": "number", "minimum": 0}
+      },
+      "examples": [{"active": true, "wait_s": 15, "reason": "down", "lost_s": 1.2}]
     },
     "TaskWaiting": {
       "x-events": ["task.waiting"], "x-direction": "brain-to-client",
