@@ -636,6 +636,8 @@ class Brain:
         # yet), and whether a workbench step succeeded in this run.
         self._workbench_allowed: bool | None = None
         self._worked_in_run = False
+        self._web_changed = False  # it clicked, typed or chose on a page
+        self._web_effect = False  # it did what the user had to allow (a submit, a payment)
         self._web_target = ""  # what the last web line acted on, for the app's step card
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
@@ -1954,6 +1956,7 @@ class Brain:
             raise
         except Exception:
             pass
+        self._web_changed = self._web_changed or (result.ok and cmd.verb in {"web_click", "web_type", "web_select"})
         self._log("web", verb=cmd.verb, ok=result.ok)
         self._finish_timing(timing)
 
@@ -1983,7 +1986,9 @@ class Brain:
                 timing.extra["verdict"] = "deny"
         if self._stopping():
             return workbench.Result(False, "stopped by the user", shown="stopped")
-        return await b.perform(prepared, approved=approved, should_stop=self._stopping)
+        result = await b.perform(prepared, approved=approved, should_stop=self._stopping)
+        self._web_effect = self._web_effect or (approved and result.ok)
+        return result
 
     async def _ask_web(self, cmd: Command, question: str) -> bool:
         """Ask before a web action that submits, sends, pays or deletes:
@@ -3150,6 +3155,7 @@ class Brain:
         self._done_repairs = 0
         self._checklist_items, self._held_says = [], []
         self._acted_in_run = self._worked_in_run = self._sent_in_run = False
+        self._web_changed = self._web_effect = False
         self.said, self._said_seen = [], 0
         now = self.clock.now()
         await self.ring.wait_for(lambda f: f.t > now, 5.0)
@@ -3490,7 +3496,13 @@ class Brain:
             if self._done_summary is not None and self._worked_in_run and not self._acted_in_run:
                 # Only workbench work (files, code, fetches) and nothing on
                 # screen: its results were checked as they came back, and a
-                # screenshot cannot show them. The summary is the answer.
+                # screenshot cannot show them. The summary is the answer,
+                # unless it claims a change on a page: nothing checked that.
+                if self._web_effect or (self._web_changed and evidence.claims_change(self._done_summary)):
+                    self._web_effect = True
+                    result.status, result.summary = "unverified", self._done_summary
+                    result.error = NOT_CHECKED
+                    break
                 result.status, result.summary = "done", self._done_summary
                 break
             if self._done_summary is not None:
@@ -3567,7 +3579,8 @@ class Brain:
         result.turns = turn
         result.outcome = evidence.outcome(
             result.status,
-            acted=(self._acted_in_run or self._wait_end is not None) and not self.cfg.dry_run and not self.cfg.guide,
+            acted=self._web_effect
+            or ((self._acted_in_run or self._wait_end is not None) and not self.cfg.dry_run and not self.cfg.guide),
             verified=result.verified_p is not None and result.verified_p >= self.cfg.done_threshold,
             sent=self._sent_in_run,
             worked=self._worked_in_run,

@@ -789,3 +789,38 @@ def test_only_the_windows_prompt_offers_qudras_browser():
     for line in ['web_open "https://duckduckgo.com/?q=cheap+flights"', 'web_type #3 "shoes" enter']:
         assert line in WEB_PROMPT and not isinstance(parse_line(line), Rejected)
     assert "never types passwords, codes or card numbers" in WEB_PROMPT
+
+
+@pytest.mark.parametrize(
+    "lines, decision, outcome",
+    [
+        ('web_type #1 "qudra"\ndone "Typed qudra into the text input."\n', ("run", ""), "not_confirmed"),
+        ('web_click #1\ndone "bought"\n', ("ask", "it submits a form"), "not_confirmed"),
+        ('web_click #1\ndone "Ibn al-Haytham was born in 965."\n', ("run", ""), "answered"),
+        ('web_read\ndone "Opened the page: its heading is Example."\n', ("run", ""), "answered"),
+    ],
+)
+def test_a_claimed_change_on_a_page_is_never_an_answer(lines, decision, outcome):
+    brain, _, _, _ = make([lines])
+    with_browser(brain, FakeBrowser(decision=decision))
+    asking(brain, True)
+    assert asyncio.run(brain.run("t")).outcome == outcome
+
+
+@pytest.mark.parametrize(
+    "held, ok",
+    [("qudra", True), ("(050) 123-4567", True), ("", False), ("qud", False), (None, True)],
+)
+def test_typed_text_is_read_back_from_the_field(held, ok):
+    b = web_browser.WebBrowser.__new__(web_browser.WebBrowser)
+
+    async def call(ref, fn, *args):
+        return None if held is None else {"text": held}
+
+    b._call = call
+    text = "0501234567" if held and held.startswith("(") else "qudra"
+    p = web_browser.Prepared(
+        "web_type", safety.Decision("run", ""), 1, page.Element(1, 10, "textbox", "x"), safety.Facts()
+    )
+    p.text = text
+    assert asyncio.run(b._holds(p)) is ok

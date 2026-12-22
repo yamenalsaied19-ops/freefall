@@ -194,6 +194,8 @@ SELECT_ALL_JS = r"""function () {
   const s = getSelection(); s.removeAllRanges(); s.addRange(r);
 }"""
 
+HOLDS_JS = r"""function () { return {text: String(this.value ?? this.innerText ?? "").slice(0, 20000)}; }"""
+
 CHOOSE_JS = r"""function (want) {
   const n = s => String(s).replace(/\s+/g, " ").trim().toLowerCase();
   const opts = [...this.options].filter(o => !o.disabled);
@@ -1014,7 +1016,14 @@ class WebBrowser:
                 done = f'chose "{v.get("label")}"'
             await self._after_action(since)
             blocked = list(dict.fromkeys(self.blocked))
+            missing = p.verb == "web_type" and p.text and not p.enter and not await self._holds(p)
             r = await self._read(self._keep_or_dialog(before))
+            if missing:
+                return Result(
+                    False,
+                    f"{p.what()}: typed, but the field does not hold that text now.\n{r.text}",
+                    shown="typed, but the field does not hold it",
+                )
             if blocked:
                 # The action ran, but what it tried to send never left: it failed.
                 why = "; ".join(blocked)
@@ -1026,6 +1035,19 @@ class WebBrowser:
             return Result(True, f"{p.what()}: {done}.\n{r.text}", shown=f"{done} · {r.shown}")
         finally:
             self.submit_until = 0.0
+
+    async def _holds(self, p: Prepared) -> bool:
+        """The field holds what was typed, read back from the page. Only letters
+        and digits count: pages put their own signs in a phone number or a date.
+        A field that is gone (the page moved on) says nothing against it."""
+        got = await self._call(p.el.ref, HOLDS_JS)
+        if not isinstance(got, dict) or not isinstance(got.get("text"), str):
+            return True
+
+        def plain(s: str) -> str:
+            return "".join(ch for ch in s.casefold() if ch.isalnum())
+
+        return plain(p.text)[:5000] in plain(got["text"])
 
     async def _press(self, x: float, y: float) -> None:
         c, s = self.cdp, self.session

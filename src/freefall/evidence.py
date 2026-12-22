@@ -96,6 +96,12 @@ _SUCCESS_AR = re.compile(
     r"(?<!\w)(?:و?تم(?:ت|ام)?|بنجاح|انتهيت|انتهت|اكتمل(?:ت)?|خلصت|نجحت|فتحت(?:ها|ه)?|ارسلت(?:ها|ه)?|بعتت|بعثت|"
     r"حفظت(?:ها|ه)?|كتبت(?:ها|ه)?|شغلت(?:ها|ه)?|سويت(?:ها|ه)?|عملت(?:ها|ه)?|جاهز(?:ه)?|مفتوح(?:ه)? الان)(?!\w)"
 )
+# What a step on a web page is told as ("typed it into the field").
+_CHANGE = re.compile(
+    r"\b(?:typed|wrote|written|entered|filled|selected|chose|clicked)\b|"
+    r"(?<!\w)(?:اخترت(?:ها|ه)?|ضغطت|عبيت(?:ها|ه)?)(?!\w)",
+    re.I,
+)
 _SENTENCE = re.compile(r"[^.!?؟\n]+[.!?؟]*\s*")
 
 
@@ -103,6 +109,12 @@ def is_success(text: str | None) -> bool:
     from . import arabic
 
     return bool(_SUCCESS_EN.search(text or "") or _SUCCESS_AR.search(arabic.fold(text or "")))
+
+
+def claims_change(text: str | None) -> bool:
+    from . import arabic
+
+    return is_success(text) or bool(_CHANGE.search(arabic.fold(text or "")))
 
 
 def without_success(text: str) -> str:
