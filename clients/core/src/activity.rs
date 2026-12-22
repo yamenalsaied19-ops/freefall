@@ -70,8 +70,15 @@ pub enum Activity {
     /// The confirmation's answer (false for anything but an explicit yes).
     Answered { summary: String, approved: bool },
     /// The user moved the mouse or typed while a step ran: the rest of the
-    /// batch is cancelled and the brain looks again.
-    Takeover,
+    /// batch is cancelled and the brain looks again. `by`: what kind of input
+    /// it was (key, click, scroll, pointer), never which key.
+    Takeover { by: String },
+    /// What the next look at the screen shows of a step.
+    Checked {
+        cmd_id: String,
+        ok: bool,
+        evidence: crate::protocol::Evidence,
+    },
     /// The task is stopped for good: Esc twice or the app's Stop.
     Stopped { by: StopSource },
     /// The brain reported an error.
@@ -127,7 +134,11 @@ pub enum Activity {
     Checklist { items: Vec<ChecklistEntry> },
     /// How "done" was checked: verified, unverified or unchecked, and what the
     /// model says it did (a claim unless verified).
-    Verified { status: String, summary: Option<String> },
+    Verified {
+        status: String,
+        summary: Option<String>,
+        evidence: Option<crate::protocol::Evidence>,
+    },
     /// The task's work is over and it waits for the user's words (active), or
     /// they gave more work.
     Standby {

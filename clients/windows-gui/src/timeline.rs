@@ -235,6 +235,8 @@ pub struct Timeline {
     /// A done is the model's claim: its card waits here for the verdict
     /// (task.verified shows the words with it, once).
     held_done: Option<Card>,
+    /// Steps whose text is hidden: what the screen shows of them stays hidden too.
+    masked: std::collections::HashSet<String>,
 }
 
 impl Timeline {
@@ -246,6 +248,7 @@ impl Timeline {
             secret_focus: false,
             awaiting_words: false,
             held_done: None,
+            masked: Default::default(),
         }
     }
 
@@ -270,6 +273,9 @@ impl Timeline {
                 }
                 for s in steps {
                     let card = card(s, self.secret_focus);
+                    if card.masked {
+                        self.masked.insert(card.cmd_id.clone());
+                    }
                     if matches!(card.verb, "click" | "double_click" | "focus") {
                         // A new field may have focus now.
                         self.secret_focus = card.name.as_deref().is_some_and(is_secret_name);
@@ -307,7 +313,7 @@ impl Timeline {
                 kind: "say".into(),
                 text: text.clone(),
             }],
-            Activity::Takeover => vec![ToUi::Notice {
+            Activity::Takeover { .. } => vec![ToUi::Notice {
                 kind: "takeover".into(),
             }],
             Activity::Stopped { by } => vec![ToUi::Notice {
@@ -345,11 +351,27 @@ impl Timeline {
                 ok: *ok,
                 summary: summary.clone(),
             }],
-            Activity::Verified { status, summary } => {
+            Activity::Checked { cmd_id, ok, evidence } => {
+                let mut evidence = evidence.clone();
+                if self.masked.contains(cmd_id) {
+                    evidence.value = None; // a secret stays hidden here too
+                }
+                vec![ToUi::StepChecked {
+                    cmd_id: cmd_id.clone(),
+                    ok: *ok,
+                    evidence,
+                }]
+            }
+            Activity::Verified {
+                status,
+                summary,
+                evidence,
+            } => {
                 let held = self.held_done.take().and_then(|c| c.text);
                 vec![ToUi::Verified {
                     status: status.clone(),
                     summary: summary.clone().filter(|s| !s.trim().is_empty() && s != "done").or(held),
+                    evidence: evidence.clone(),
                 }]
             }
             Activity::Standby {
@@ -619,11 +641,13 @@ mod tests {
         assert_eq!(
             t.on(&Activity::Verified {
                 status: "unverified".into(),
-                summary: None
+                summary: None,
+                evidence: None,
             }),
             [ToUi::Verified {
                 status: "unverified".into(),
-                summary: Some("I opened the chat".into())
+                summary: Some("I opened the chat".into()),
+                evidence: None,
             }]
         );
         let end = |r: &str| Activity::Outcome { result: r.into() };
@@ -655,11 +679,13 @@ mod tests {
         assert_eq!(
             t.on(&Activity::Verified {
                 status: "verified".into(),
-                summary: Some("Opened Chrome".into())
+                summary: Some("Opened Chrome".into()),
+                evidence: None,
             }),
             [ToUi::Verified {
                 status: "verified".into(),
-                summary: Some("Opened Chrome".into())
+                summary: Some("Opened Chrome".into()),
+                evidence: None,
             }]
         );
         assert_eq!(

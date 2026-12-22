@@ -71,6 +71,25 @@ pub struct UserEvent {
     pub t: f64,
 }
 
+/// The tag a monitor gives input another program injected without a tag of its
+/// own. It counts as the user's, as before; the log can say where it came from.
+pub const INJECTED_TAG: i64 = -1;
+
+impl UserEvent {
+    /// The kind of input, for the log. Never which key.
+    pub fn describe(&self) -> String {
+        let kind = match self.kind {
+            UserEventKind::KeyDown { escape: true } => "Esc",
+            UserEventKind::KeyDown { .. } | UserEventKind::KeyUp => "key",
+            UserEventKind::MouseDown | UserEventKind::MouseUp => "click",
+            UserEventKind::Scroll => "scroll",
+            UserEventKind::MouseMove => "pointer",
+        };
+        let from = if self.tag == 0 { "" } else { " from another program" };
+        format!("{kind}{from}")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Ignore,

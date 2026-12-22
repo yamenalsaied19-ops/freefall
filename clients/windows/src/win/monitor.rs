@@ -8,13 +8,14 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::safety::UserEvent;
-use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+use freefall_client_core::safety::{EVENT_TAG, UserEvent};
+use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
 };
 
 use crate::hooks::{self, Pumped};
@@ -57,11 +58,34 @@ fn forward(e: Option<UserEvent>) {
     }
 }
 
+/// How far the user's own pointer moves went lately. Only the hook thread
+/// asks; a poisoned lock counts as moved.
+static TRAVEL: Mutex<Option<hooks::Travel>> = Mutex::new(None);
+
+/// The move to `to` is a hand on the mouse. The hook runs before the pointer
+/// moves, so where it still is gives the distance.
+fn travelled(to: POINT, t: f64) -> bool {
+    let mut from = POINT::default();
+    // SAFETY: a plain out parameter.
+    if unsafe { GetCursorPos(&mut from) }.is_err() {
+        return true;
+    }
+    let Ok(mut travel) = TRAVEL.lock() else { return true };
+    travel
+        .get_or_insert_default()
+        .moved(to.x.saturating_sub(from.x), to.y.saturating_sub(from.y), t)
+}
+
 unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        forward(hooks::keyboard(wparam.0 as u32, k.vkCode, k.dwExtraInfo, now()));
+        let e = hooks::keyboard(wparam.0 as u32, k.vkCode, k.dwExtraInfo, now());
+        let injected = k.flags.contains(LLKHF_INJECTED);
+        forward(e.map(|e| UserEvent {
+            tag: hooks::tag_of(k.dwExtraInfo, injected),
+            ..e
+        }));
     }
     // SAFETY: always pass the event on; the monitor never swallows input.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -71,7 +95,13 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT.
         let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, now()));
+        let t = now();
+        let e = hooks::mouse(wparam.0 as u32, m.dwExtraInfo, t);
+        let ours = m.dwExtraInfo as i64 == EVENT_TAG;
+        if wparam.0 as u32 != hooks::WM_MOUSEMOVE || ours || travelled(m.pt, t) {
+            let tag = hooks::tag_of(m.dwExtraInfo, m.flags & LLMHF_INJECTED != 0);
+            forward(e.map(|e| UserEvent { tag, ..e }));
+        }
     }
     // SAFETY: as above.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }

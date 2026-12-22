@@ -80,6 +80,9 @@ make itself.
 - `task.standby` (capability `task.standby`): the user said the task ends only
   when they say so. Its work is over (`result`, `summary`) and it waits for
   `input.steer` or a stop, without a time limit.
+- `step.checked` (capability `step.checked`): what the next look at the screen
+  shows of a step (`ok`, `evidence`). With it `task.verified` carries the
+  `evidence` too: what proves the end, or what is missing.
 - `model.waiting` (capability `model.waiting`): the planner's model is busy or
   down, nothing of the turn ran, and the task pauses for `wait_s` seconds. A
   client gives the task that time back and never treats it as an error.

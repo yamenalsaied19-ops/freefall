@@ -1315,7 +1315,11 @@ fn activity_reports_questions_takeovers_and_escape() {
         },
         "deny by default"
     );
-    assert!(seen.contains(&Activity::Takeover), "{seen:?}");
+    assert!(
+        seen.iter()
+            .any(|a| matches!(a, Activity::Takeover { by } if !by.is_empty())),
+        "{seen:?}"
+    );
     assert_eq!(seen.last(), Some(&Activity::Stopped { by: StopSource::Escape }));
 }
 
@@ -1599,7 +1603,7 @@ fn drive_glides_the_pointer_to_its_target_when_asked() {
 }
 
 #[test]
-fn open_runs_only_plain_names_and_https_addresses() {
+fn open_runs_only_plain_names_folders_settings_pages_and_https_addresses() {
     use freefall_client_core::session::open_target_ok;
     for ok in [
         "chrome",
@@ -1608,6 +1612,11 @@ fn open_runs_only_plain_names_and_https_addresses() {
         "Notepad++",
         "AT&T (Store)",
         "https://gemini.google.com/app",
+        "ms-settings:display",
+        "ms-settings:",
+        "C:\\Users\\me\\Reports 2026",
+        "d:/العمل",
+        "C:\\",
     ] {
         assert!(open_target_ok(ok), "{ok}");
     }
@@ -1618,7 +1627,18 @@ fn open_runs_only_plain_names_and_https_addresses() {
         ".hidden",
         "file:///C:/x",
         "http://example.com",
-        "ms-settings:privacy",
+        "ms-settings:windowsupdate-action",
+        "ms-settings:display?x=1",
+        "ms-settings-connectabledevices:x",
+        "\\\\server\\share",
+        "C:\\\\server\\share",
+        "C:\\a\\..\\Windows",
+        "C:\\a.{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+        "C:\\a\" /select",
+        "C:\\a:stream",
+        "C:a",
+        "%TEMP%",
+        "shell:startup",
         "",
     ] {
         assert!(!open_target_ok(bad), "{bad}");

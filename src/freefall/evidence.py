@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import re
 
+from .arabic import fold
+
 ANSWERED = "answered"
 DONE_VERIFIED = "done_verified"
 SENT_UNCONFIRMED = "sent_unconfirmed"
@@ -198,6 +200,18 @@ def is_send(verb: str, args: dict, raw: str = "") -> bool:
     if verb in ("click", "double_click"):
         return bool(_SEND_CLICK.search(raw))
     return False
+
+
+_SENDING = re.compile(
+    r"\b(?:send|sent|post|posted|reply|replied|publish|submit|message|email|e-mail|text|tell|whatsapp)\b"
+    r"|(?:ارسل|ابعث|بعث|رساله|رد على|انشر|نشر|راسل|واتساب|اكتب ل)",
+    re.I,
+)
+
+
+def about_sending(*texts: str) -> bool:
+    """The task or the claim is about something that goes to somebody."""
+    return any(_SENDING.search(fold(t)) for t in texts if t)
 
 
 def outcome(status: str, *, acted: bool, verified: bool, sent: bool, said: list[str], worked: bool = False) -> str:

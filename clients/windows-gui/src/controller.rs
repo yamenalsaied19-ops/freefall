@@ -127,6 +127,8 @@ pub struct Controller {
     settings_path: Option<PathBuf>,
     consent_path: Option<PathBuf>,
     busy: Arc<AtomicBool>,
+    /// The user allowed acting for as long as the app runs. Never saved.
+    drive_session: AtomicBool,
     /// The running task's Stop, if a task runs.
     stop: Arc<Mutex<Option<StopHandle>>>,
     run: RunFn,
@@ -451,6 +453,7 @@ impl Controller {
             settings_path,
             consent_path,
             busy: Arc::new(AtomicBool::new(false)),
+            drive_session: AtomicBool::new(false),
             stop: Arc::new(Mutex::new(None)),
             run: os.run,
             set_env: os.set_env,
@@ -580,6 +583,9 @@ impl Controller {
                         .unwrap_or_default(),
                 });
                 self.bridge.send(about(&self.engine_line));
+                self.bridge.send(ToUi::DriveSession {
+                    on: self.drive_session.load(Ordering::SeqCst),
+                });
             }
             FromUi::ClearHistory => {
                 if let Ok(mut r) = self.recent.lock() {
@@ -709,6 +715,10 @@ impl Controller {
             }
             FromUi::Hide => return Effect::Hide,
             FromUi::Stop => self.stop_task(),
+            FromUi::DriveRevoke => {
+                self.allow_drive(false);
+                self.stop_task();
+            }
             FromUi::Wait { keep } => self.wait_answer(keep),
             FromUi::Live { on: true, drive_ok } => self.start_live(drive_ok),
             FromUi::Live { on: false, .. } => self.stop_task(),
@@ -1084,6 +1094,16 @@ impl Controller {
         }
     }
 
+    /// The user's yes to acting holds until they take it back or the app
+    /// closes. It covers only that acting may start: every send, payment,
+    /// deletion and the like still asks, and still denies by itself.
+    fn allow_drive(&self, on: bool) {
+        if self.drive_session.swap(on, Ordering::SeqCst) != on {
+            freefall_windows::diag::line("consent", if on { "act: allowed" } else { "act: taken back" });
+        }
+        self.bridge.send(ToUi::DriveSession { on });
+    }
+
     fn fail(&self, why: String) {
         finish(&self.bridge, Err(why), None);
     }
@@ -1130,6 +1150,7 @@ impl Controller {
         if !p.key_env.is_empty() && self.keys.get(p.key_env).is_none() && std::env::var_os(p.key_env).is_none() {
             return self.fail(format!("Add your {} API key in Settings first.", p.label));
         }
+        let drive_ok = drive_ok || self.drive_session.load(Ordering::SeqCst);
         if a.mode == Mode::Drive && !drive_ok {
             return self.fail("Drive mode runs only after you allow it in the Drive dialog.".into());
         }
@@ -1138,6 +1159,9 @@ impl Controller {
         }
         (self.set_env)(s.brain_env(self.keys.as_ref()));
         let drive = a.mode == Mode::Drive;
+        if drive {
+            self.allow_drive(true);
+        }
         let spoken = speech.is_some();
         freefall_windows::diag::line("task", &format!("start mode={} spoken={spoken}", a.mode.as_str()));
         self.bridge.send(ToUi::Busy { busy: true, drive });
@@ -1227,6 +1251,9 @@ impl Controller {
                 drive_consent: a.mode == Mode::Drive && drive_ok,
                 activity: Some(Box::new(move |act: &Activity| {
                     match act {
+                        Activity::Takeover { by } => {
+                            freefall_windows::diag::line("takeover", &format!("interrupted by: {by}"));
+                        }
                         Activity::Task { title, .. } if !title.trim().is_empty() => {
                             if let Ok(mut s) = seen_in.lock() {
                                 s.title.get_or_insert_with(|| title.clone());
@@ -1659,6 +1686,36 @@ mod tests {
         h.sent.lock().unwrap().clear();
         h.c.handle(r#"{"t":"run","text":"hi","mode":"drive"}"#);
         assert!(matches!(wait_done(&h), ToUi::Done { ok: false, error: Some(e), .. } if e.contains("Drive dialog")));
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn one_yes_lets_it_act_until_the_user_takes_it_back() {
+        let run: RunFn = Arc::new(|_: &Args, ui: Ui, _: &mut dyn FnMut(String)| {
+            assert!(ui.drive_consent && ui.confirmer.is_some(), "risky steps still ask");
+            Ok(())
+        });
+        let h = harness("session-consent", run);
+        h.keys.set("OPENROUTER_API_KEY", "FAKE_KEY_OPENROUTER").unwrap();
+        let go = |json: &str| {
+            h.sent.lock().unwrap().clear();
+            for _ in 0..400 {
+                if !h.c.busy.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h.c.handle(json);
+            matches!(wait_done(&h), ToUi::Done { ok: true, .. })
+        };
+        let plain = r#"{"t":"run","text":"hi","mode":"drive"}"#;
+        assert!(!go(plain), "never without a yes");
+        assert!(go(r#"{"t":"run","text":"hi","mode":"drive","drive_ok":true}"#));
+        assert!(h.sent.lock().unwrap().contains(&ToUi::DriveSession { on: true }));
+        assert!(go(plain), "the session remembers it");
+        h.c.handle(r#"{"t":"drive_revoke"}"#);
+        assert!(h.sent.lock().unwrap().contains(&ToUi::DriveSession { on: false }));
+        assert!(!go(plain));
         let _ = std::fs::remove_dir_all(&h.dir);
     }
 

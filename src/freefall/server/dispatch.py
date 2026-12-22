@@ -428,7 +428,7 @@ class WireSink(Executor):
         client_t = (
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
         )
-        result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
+        result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t, cmd_id=s.sent_cmd_id)
         observed = reply.get("observed")
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
             result.opened_kind = observed["open"]
@@ -470,6 +470,13 @@ DRIVE_HINTS = {
     "uia": "the app did not answer. Use the position in the screenshot instead.",
     "bad_command: element has no press action": "click it by its position instead.",
 }
+
+
+def clean_evidence(evidence: dict | None) -> dict:
+    """check.py's evidence for the app: its code, and app text without secrets."""
+    return {k: redact(v)[:200] for k, v in (evidence or {}).items() if v}
+
+
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_WAIT_S = 2.2  # a Return waits this long for a focus report from after the line before it
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
@@ -600,6 +607,12 @@ class SessionBrain(Brain):
         s = self.executor.s
         if "progress" in s.capabilities:
             await s.emit("task.checklist", items=items)
+
+    async def _step_checked(self, cmd_id, ok, evidence):
+        s = self.executor.s
+        await super()._step_checked(cmd_id, ok, evidence)
+        if "step.checked" in s.capabilities:
+            await s.emit("step.checked", cmd_id=cmd_id, ok=ok, evidence=clean_evidence(evidence))
 
     async def _standing_by(self, active, result=None):
         s = self.executor.s

@@ -105,6 +105,9 @@ pub enum FromUi {
     ForgetKey { provider: String },
     /// Hide the window to the tray.
     Hide,
+    /// Take back the session's leave to act: the next task asks again, and
+    /// one that acts now stops.
+    DriveRevoke,
     /// The Stop button: stop the running task as Esc twice does.
     Stop,
     /// List the apps "In one app" can use now.
@@ -185,6 +188,19 @@ pub enum ToUi {
         status: String,
         /// What the model says it did: a claim unless verified.
         summary: Option<String>,
+        /// What on the screen proves it, or what is missing.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        evidence: Option<freefall_client_core::protocol::Evidence>,
+    },
+    /// What the next look at the screen shows of a step.
+    StepChecked {
+        cmd_id: String,
+        ok: bool,
+        evidence: freefall_client_core::protocol::Evidence,
+    },
+    /// The user allowed acting until the app closes (on), or took it back.
+    DriveSession {
+        on: bool,
     },
     /// The task's work is over and it waits for the user's words (active).
     Standby {

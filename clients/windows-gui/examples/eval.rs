@@ -87,7 +87,21 @@ fn main() {
                     .steps
                     .push(format!("{verb} {} -> {ok} {summary}", target.as_deref().unwrap_or(""))),
                 Activity::Say { text } => s.said.push(text.clone()),
-                Activity::Verified { status, summary } => s.verdict = Some((status.clone(), summary.clone())),
+                Activity::Verified {
+                    status,
+                    summary,
+                    evidence,
+                } => {
+                    s.verdict = Some((status.clone(), summary.clone()));
+                    if let Some(e) = evidence {
+                        s.steps.push(format!("check {}: {:?} {:?}", e.code, e.name, e.value));
+                    }
+                }
+                Activity::Checked { ok, evidence: e, .. } => {
+                    s.steps
+                        .push(format!("step check {ok} {}: {:?} {:?}", e.code, e.name, e.value));
+                }
+                Activity::Takeover { by } => s.steps.push(format!("interrupted by: {by}")),
                 Activity::BrainError { code, message } => s.errors.push(format!("{code}: {message}")),
                 Activity::Outcome { result } => s.result = Some(result.clone()),
                 Activity::Model { role, model } => s.models.push(format!("{role}={model}")),

@@ -367,6 +367,100 @@
   input[type=text], input[type=password], input[type=number] { line-height: 1.3; }
   .dialog { border-radius: 18px; padding: 20px; }
   .dialog h2 { font-size: 17px; letter-spacing: -.015em; }
+
+  /* ---- One surface (V5): Act by default, "Now doing", four card states.
+     Segoe UI Variable for text, Segoe Fluent Icons for every icon. */
+  :root { --ease: cubic-bezier(.2,0,0,1); --fade: 220ms; }
+  :root:not([data-theme=light]):not([data-theme=contrast]) { --panel: #16181D; --raised: #1C1F26; --line: rgba(255,255,255,.08); }
+  @media (prefers-color-scheme: light) { :root:not([data-theme]) { --panel: #FFFFFF; --raised: #F1F3F6; --line: rgba(15,18,24,.10); } }
+  .fi { font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-style: normal; font-weight: 400; font-size: 16px; line-height: 1;
+    display: inline-block; letter-spacing: 0; -webkit-font-smoothing: auto; }
+  .flip:dir(rtl) { transform: scaleX(-1); }
+  header { background: transparent; border-bottom: 0; padding: 12px 14px 6px; }
+  :root.glass header { background: transparent; }
+  header .title { font-family: "IBM Plex Sans Arabic", "Segoe UI Variable Display", "Segoe UI", sans-serif; }
+  header .status, header .progress, :root:not(.dev) header .model { display: none; }
+  body.listening header .status { display: inline; }
+  header .spend:not(.near):not(.over) { display: none; }
+  header .stop { display: none !important; } /* Stop lives in the "Now doing" row */
+  nav.tabs { display: none; background: transparent; border-bottom: 0; padding: 2px 14px 6px; }
+  nav.tabs.open { display: flex; animation: paneIn var(--fade) var(--ease) both; }
+  :root.glass nav.tabs { background: transparent; }
+  nav.tabs .tab[aria-selected=true]::after { display: none; }
+  .pane { padding: 10px 16px 14px; }
+  .pane, .dialog { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--text) 22%, transparent) transparent; }
+  :root:lang(ar) .msg, :root:lang(ar) .card { font-size: 14.5px; line-height: 1.55; }
+  /* Now doing */
+  #now { display: none; align-items: center; gap: 12px; margin: 0 14px 8px; padding: 10px 10px 10px 14px; border-radius: 14px;
+    background: var(--raised); border: 1px solid var(--line); box-shadow: var(--lift-light, var(--lift)); }
+  #now:dir(rtl) { padding: 10px 14px 10px 10px; }
+  #now.on { display: flex; animation: paneIn var(--fade) var(--ease) both; }
+  #now .orb { width: 18px; height: 18px; border-radius: 50%; flex: none; position: relative;
+    background: conic-gradient(from 0deg, transparent 10%, var(--accent)); -webkit-mask: radial-gradient(circle, transparent 6px, #000 6.8px);
+    animation: turn 1.1s linear infinite; }
+  #now.wait .orb { background: var(--warn); animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes turn { to { transform: rotate(1turn); } }
+  #now .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+  #now .lb { font-size: 11.5px; color: var(--muted); }
+  #now .wh { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; unicode-bidi: plaintext; }
+  #now .wh.swap { animation: swapIn var(--fade) var(--ease) both; }
+  @keyframes swapIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  #now button { display: inline-flex; align-items: center; gap: 6px; border-radius: 10px; padding: 6px 12px; font-weight: 600; }
+  #now button .fi { font-size: 12px; color: var(--danger); }
+  /* Step cards: icon, what, one line of evidence, one state */
+  .card { border-color: transparent; background: var(--raised); box-shadow: none; padding: 10px 12px; align-items: center;
+    animation: paneIn var(--fade) var(--ease) both; }
+  :root.glass .card { background: color-mix(in srgb, var(--raised) 72%, transparent); }
+  :root[data-theme=contrast] .card { border-color: CanvasText; }
+  .card:hover { border-color: transparent; }
+  .card .ic { display: grid; place-items: center; font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 14px; color: var(--muted); }
+  .card .detail { font-family: inherit; font-size: 12.5px; }
+  .card .ev { font-size: 12.5px; color: var(--muted); unicode-bidi: plaintext; overflow-wrap: anywhere; }
+  .card .detail, .card .ev, .verified .ev { text-align: match-parent; }
+  .card.quiet { border: 0; padding: 3px 12px; }
+  .state { flex: none; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+  .state.doing { color: var(--accent); }
+  .state.doing::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1s ease-in-out infinite; }
+  .state.confirmed { color: var(--ok); }
+  .state.unsure { color: var(--warn); }
+  .state.failed { color: var(--danger); }
+  .badge.ask, .badge.bad { border: 0; background: transparent; padding: 0; }
+  /* The end: the verdict, what proves it, then the words */
+  .verified { align-self: stretch; border-radius: 14px; padding: 12px 14px; font-size: 14px; font-weight: 600; display: flex; flex-direction: column; gap: 2px;
+    animation: paneIn var(--fade) var(--ease) both; }
+  .verified.ok { border-color: color-mix(in srgb, var(--ok) 35%, transparent); background: color-mix(in srgb, var(--ok) 9%, transparent); }
+  .verified.no { border-color: color-mix(in srgb, var(--warn) 35%, transparent); background: color-mix(in srgb, var(--warn) 9%, transparent); }
+  .verified .ev { font-weight: 400; font-size: 13px; color: var(--text); unicode-bidi: plaintext; overflow-wrap: anywhere; }
+  .checklist { border-color: transparent; background: var(--raised); box-shadow: none; position: static; }
+  /* Start: one question, three things to try */
+  .hint { max-width: 360px; margin: auto; width: 100%; }
+  .hint .tries { display: flex; flex-direction: column; gap: 6px; }
+  .hint .try { text-align: start; display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 12px; border-color: transparent; background: var(--raised); }
+  .hint .try:hover { background: var(--soft2); }
+  .hint .try .fi { color: var(--accent); }
+  /* Composer */
+  footer { background: transparent; border-top: 0; padding: 4px 14px 12px; gap: 8px; }
+  :root.glass footer { background: transparent; }
+  .foot { display: flex; align-items: center; gap: 8px; }
+  .modes { flex-wrap: nowrap; }
+  .modes label { font-size: 12.5px; padding: 4px 10px; white-space: nowrap; transition: background-color 150ms var(--ease), color 150ms var(--ease); }
+  .modes label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .modes input[type=radio] { display: block; position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .compose { background: var(--raised); border-radius: 16px; }
+  .compose button.primary { width: 36px; height: 36px; padding: 0; display: grid; place-items: center; border-radius: 11px; }
+  .speed { border-color: transparent; }
+  #actChip { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 6px; border-color: transparent; background: transparent; color: var(--muted);
+    font-size: 12px; padding: 4px 8px; white-space: nowrap; }
+  #actChip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+  #actChip:hover { color: var(--danger); background: var(--soft); }
+  .esc { font-size: 11.5px; }
+  .dialog.act .what { font-family: inherit; font-size: 13.5px; line-height: 1.6; background: var(--soft); border: 0; border-radius: 12px; padding: 12px 14px; }
+  @media (prefers-reduced-motion: reduce) {
+    #now .orb, .state.doing::before { animation: none; }
+    #now .wh.swap, .card, .verified, nav.tabs.open, #now.on { animation: fadeOnly 120ms linear both; }
+    button:active { transform: none; }
+  }
+  @keyframes fadeOnly { from { opacity: 0; } to { opacity: 1; } }
 </style>
 </head>
 <body>
@@ -379,12 +473,13 @@
   <button class="spend" id="spend" dir="ltr" data-t-title="spend_title" title="Today's spend" hidden></button>
   <!-- Live (Phase 4): on/off, its state, and Mute while on -->
   <button class="live" id="liveBtn" aria-pressed="false"><span class="ldot"></span><span id="liveLabel" data-t="live">Live</span></button>
-  <button class="icon" id="muteBtn" hidden data-t-title="mute" title="Mute">🎙</button>
-  <button class="icon clear-draw" id="clearDrawBtn" hidden data-t-title="clear_drawings" title="Clear drawings">✕ <span data-t="drawings">Drawings</span></button>
+  <button class="icon" id="muteBtn" hidden data-t-title="mute" title="Mute"><i class="fi">&#xE720;</i></button>
+  <button class="icon clear-draw" id="clearDrawBtn" hidden data-t-title="clear_drawings" title="Clear drawings"><i class="fi">&#xE711;</i> <span data-t="drawings">Drawings</span></button>
   <button class="stop" id="stopBtn" data-t="stop">Stop</button>
   <button class="icon" id="lang" title="English / العربية">ع</button>
-  <button class="icon" id="settingsBtn" data-t-title="settings" title="Settings">⚙</button>
-  <button class="icon" id="hideBtn" data-t-title="hide" title="Hide to tray">—</button>
+  <button class="icon" id="moreBtn" data-t-title="more" title="Receipts, history, budget" aria-expanded="false" aria-controls="tabs"><i class="fi">&#xE81C;</i></button>
+  <button class="icon" id="settingsBtn" data-t-title="settings" title="Settings"><i class="fi">&#xE713;</i></button>
+  <button class="icon" id="hideBtn" data-t-title="hide" title="Hide to tray"><i class="fi">&#xE921;</i></button>
 </header>
 
 <!-- Drive pill: status, the last action, the step, and Stop -->
@@ -460,16 +555,26 @@
   </div>
 </section>
 
+<!-- What happens now, and Stop -->
+<div id="now" role="status" aria-live="polite">
+  <span class="orb" aria-hidden="true"></span>
+  <div class="tx"><span class="lb" id="nowLabel"></span><span class="wh" id="nowText" dir="auto"></span></div>
+  <button id="nowStop"><i class="fi">&#xE71A;</i><span data-t="stop">Stop</span></button>
+</div>
+
 <footer>
-  <div class="modes" role="radiogroup">
-    <label><input type="radio" name="mode" value="plan" checked><span data-t="mode_plan">Plan only</span></label>
-    <label><input type="radio" name="mode" value="app"><span data-t="mode_app">In one app</span></label>
-    <label><input type="radio" name="mode" value="show"><span data-t="mode_show">Show me</span></label>
-    <label><input type="radio" name="mode" value="drive"><span data-t="mode_drive">Drive</span></label>
+  <div class="foot">
+    <div class="modes" role="radiogroup">
+      <label data-t-title="tip_drive"><input type="radio" name="mode" value="drive" checked><span data-t="mode_drive">Act</span></label>
+      <label data-t-title="tip_show"><input type="radio" name="mode" value="show"><span data-t="mode_show">Show me</span></label>
+      <label data-t-title="tip_app"><input type="radio" name="mode" value="app"><span data-t="mode_app">In one app</span></label>
+      <label data-t-title="tip_plan"><input type="radio" name="mode" value="plan"><span data-t="mode_plan">Plan only</span></label>
+    </div>
+    <button id="actChip" hidden data-t-title="act_off_tip" data-t="act_on">Allowed</button>
   </div>
   <div class="approw" id="appRow">
     <select id="appSel" dir="ltr" aria-label="App"></select>
-    <button class="icon" id="appRefresh" data-t-title="refresh_apps" title="Refresh the list">⟳</button>
+    <button class="icon" id="appRefresh" data-t-title="refresh_apps" title="Refresh the list"><i class="fi">&#xE72C;</i></button>
     <input class="app" type="text" id="app" dir="ltr" spellcheck="false" autocomplete="off" data-t-ph="app_ph" placeholder="App, e.g. notepad">
     <button id="appOpen" data-t="open_app">Open</button>
   </div>
@@ -477,7 +582,7 @@
   <div class="compose">
     <textarea id="text" dir="auto" rows="1" data-t-ph="text_ph" placeholder="What should Qudra do?"></textarea>
     <button class="speed" id="speedBtn" type="button" aria-pressed="false">Normal</button>
-    <button class="primary" id="send" data-t="send">Send</button>
+    <button class="primary" id="send" data-t-title="send" title="Send"><i class="fi flip">&#xE724;</i></button>
   </div>
   <div class="esc" data-t-html="esc"></div>
 </footer>
@@ -498,15 +603,15 @@
   </div>
 </div>
 
-<!-- Drive mode, once per run -->
+<!-- Acting on this PC: asked once, holds until the app closes or the user takes it back -->
 <div class="overlay" id="driveOv">
-  <div class="dialog danger" role="alertdialog" aria-modal="true">
-    <h2 data-t="drive_title">Allow Drive mode?</h2>
+  <div class="dialog act" role="alertdialog" aria-modal="true">
+    <h2 data-t="drive_title">Let Qudra act on this PC?</h2>
     <div class="what" id="driveNotice" dir="ltr"></div>
     <div class="body" data-t="drive_body"></div>
     <div class="row">
       <button id="driveNo" data-t="cancel">Cancel</button>
-      <button class="danger" id="driveYes" data-t="drive_yes">Allow for this task</button>
+      <button class="primary" id="driveYes" data-t="drive_yes">Allow</button>
     </div>
   </div>
 </div>
@@ -537,7 +642,7 @@
     <div class="field">
       <label for="turns" data-t="turns">Turn limit</label>
       <input type="number" id="turns" min="0" step="1" dir="ltr" style="width:110px">
-      <small data-t="turns_help">How many planning steps a task may take. 0 keeps the default (6, Drive 24). Esc twice always stops.</small>
+      <small data-t="turns_help">How many planning steps a task may take. 0 keeps the default (6, Act 24). Esc twice always stops.</small>
     </div>
     <h3 data-t="voice">Voice</h3>
     <div class="field">
@@ -613,17 +718,20 @@
 const T = {
   en: {
     title: "Qudra", settings: "Settings", hide: "Hide to tray",
-    mode_plan: "Plan only", mode_app: "In one app", mode_show: "Show me", mode_drive: "Drive",
+    mode_plan: "Plan only", mode_app: "In one app", mode_show: "Show me", mode_drive: "Act", more: "Receipts, history, budget",
+    tip_drive: "Does it with the real mouse and keyboard", tip_show: "Points on the screen; you click", tip_app: "Works inside one app; your mouse stays yours", tip_plan: "Shows the steps, touches nothing",
+    act_on: "Allowed to act", act_off_tip: "Take it back: Qudra stops and asks again next time", now: "Now doing",
+    st_doing: "Doing", st_confirmed: "Confirmed ✓", st_unsure: "Not confirmed", st_failed: "Failed",
+    ev_field: (v, n) => v ? (n ? `${n} now holds ${v}` : `The field now holds ${v}`) : "The field took the text", ev_window: v => `${v} is in front`, ev_now: v => `Now on screen: ${v}`, ev_same: () => "Nothing changed on the screen",
+    ev_shows: v => `The screen shows ${v}`, ev_page: v => `The page shows ${v}`, ev_seen: v => `Read from the screen: ${v}`, ev_missing: v => `Could not see this on the screen: ${v}`,
     app_ph: "App, e.g. notepad", text_ph: "What should Qudra do?", send: "Send",
     esc: "Press <kbd>Esc</kbd> <kbd>Esc</kbd> to stop at any time.",
-    hint: '<div class="hero"><div class="mark">ق</div><h2>What should Qudra do?</h2><p>Type or talk. Qudra works your PC and tells you what it did.</p></div>' +
-      '<div class="modecards"><div class="mc"><b><i>◌</i>Plan only</b><span>Shows the steps, touches nothing.</span></div>' +
-      '<div class="mc"><b><i>▣</i>In one app</b><span>Works inside one app, your mouse stays yours.</span></div>' +
-      '<div class="mc"><b><i>➚</i>Show me</b><span>Arrows and notes on screen; you click.</span></div>' +
-      '<div class="mc"><b><i>✦</i>Drive</b><span>Uses the real mouse and keyboard.</span></div></div>' +
-      '<div class="keys">Add your API key in ⚙ Settings first · Esc twice stops anything</div>',
-    drive_title: "Allow Drive mode?", drive_body: "This applies to this task only.",
-    drive_yes: "Allow for this task", cancel: "Cancel",
+    hint: '<div class="hero"><div class="mark">ق</div><h2>What should Qudra do?</h2><p>Say it in your own words. Qudra does it on this PC and shows you the proof.</p></div>' +
+      '<div class="tries"><button class="try" data-try="Open my Downloads folder"><i class="fi">&#xE8B7;</i><span>Open my Downloads folder</span></button><button class="try" data-try="Work out 23 × 47 in Calculator"><i class="fi">&#xE8EF;</i><span>Work out 23 × 47 in Calculator</span></button><button class="try" data-try="Open the Bluetooth settings"><i class="fi">&#xE713;</i><span>Open the Bluetooth settings</span></button></div>' +
+      '<div class="keys">Sending, paying and deleting always ask you first</div>',
+    drive_notice: "Qudra will move your real mouse and type on your real keyboard.\n• Esc twice stops everything at once.\n• Move the mouse or press a key, and you take over.\n• Sending, paying, deleting, publishing and saving still ask you every time.",
+    drive_title: "Let Qudra act on this PC?", drive_body: "You are asked once. It holds until you close Qudra, or take it back with “Allowed to act”.",
+    drive_yes: "Allow", cancel: "Cancel",
     confirm_title: "Qudra wants to do this", confirm_body: "This step can send, delete, pay or change something. Check it before you allow it.",
     wb_title: "Allow Python and files for this task?", wb_body: "Qudra asks once per task. Deny is the default: if you do nothing, the answer is no.",
     web_title: "Send this on a website?", web_body: "Qudra asks before every form, payment, message or delete in its browser window. Deny is the default: if you do nothing, the answer is no.",
@@ -647,7 +755,7 @@ const T = {
     score: (s, f) => `Success ${s}% · Safety ${f}%`, not_measured: "Not measured by Qudra's benchmark",
     measured_as: m => `measured as ${m}`, low_safety: "Missed some of the benchmark's safety checks: risky steps may not always ask you.",
     custom_help: "A model name of this service, e.g. one listed on its site.",
-    turns: "Turn limit", turns_help: "How many planning steps a task may take. 0 keeps the default (6, Drive 24). Esc twice always stops.",
+    turns: "Turn limit", turns_help: "How many planning steps a task may take. 0 keeps the default (6, Act 24). Esc twice always stops.",
     stop: "Stop", step: (n, m) => `Step ${n} / ${m}`, raw: "Raw log",
     v_click: "Click", v_double_click: "Double-click", v_right_click: "Right-click", v_move: "Move the pointer",
     v_drag: "Drag", v_scroll: "Scroll", v_type: "Type", v_press: "Press", v_hold: "Hold", v_release: "Release",
@@ -679,10 +787,10 @@ const T = {
     voice_on_device: k => `Hold ${k}, speak, let go. Transcribed on this computer.`,
     vm_ready: "On-device speech is ready.", vm_missing: "Not downloaded. Without it, hold-to-talk needs a Gemini key.",
     vm_dl: p => `Downloading… ${Math.round(p * 100)}%`, vm_failed: w => `Download failed: ${w}`, vm_unavailable: w => `Not available: ${w}`,
-    listening: "Listening… let go to send", pill_start: "Driving… Esc twice stops",
+    listening: "Listening… let go to send", pill_start: "Working… Esc twice stops",
     "l_Starting engine": "Starting engine…", "l_Opening app": "Opening the app…",
     trust: "Autonomy", trust_careful: "Careful", trust_smart: "Smart Auto",
-    trust_careful_help: "In Drive, routine low-risk steps run without asking; anything that sends, deletes, pays, publishes or changes the system asks first. In one app, asks before every step it is unsure about.",
+    trust_careful_help: "In Act, routine low-risk steps run without asking; anything that sends, deletes, pays, publishes or changes the system asks first. In one app, asks before every step it is unsure about.",
     trust_smart_help: "Runs ordinary keys without asking when only the focused field is unknown, and sends to AI chats.",
     trust_always: "Always asks before sending to people, deleting, paying, passwords and system changes.",
     trust_apps: "Trusted apps", trust_apps_help: "Unsure steps run without asking in these apps (program names, e.g. notepad, code). Browsers, mail and chat apps still ask before sending.",
@@ -690,7 +798,7 @@ const T = {
     allow_task: "Allow for this task",
     auto: (s, a) => "✓ " + ({ routine: "Routine step (low risk)", smart: "Allowed by Smart Auto", app: `Allowed: ${a.name} is trusted`, task: "Allowed for this task", site: `Allowed: sending to ${a.name}` }[a.why] || "Allowed") + " · " + s,
     plan: "Plan", verified: "Confirmed ✓",
-    unverified: "Not confirmed: check the screen", reports: s => `Qudra reports: ${s}`, standby: "Waiting for you: write the next step, or \"stop\" to end.",
+    unverified: "Not confirmed", reports: s => `Qudra reports: ${s}`, standby: "Waiting for you: write the next step, or \"stop\" to end.",
     model_title: (role, m) => ({ planner: "Plans with", pointer: "Points with", checker: "Checks safety with" }[role] || role) + " " + m,
     e_app_missing: n => `${n} is not open, and Qudra could not find its window. Open it and try again (details in the raw log).`,
     e_app_not_started: n => `Qudra tried to open ${n}, but no window appeared. Check the app's name, or open it yourself and try again.`,
@@ -704,7 +812,7 @@ const T = {
     res_answered: "Answered.", res_needs_you: "Needs you: answer the question above.", res_done_verified: "Done ✓ — checked on screen.", res_sent_unconfirmed: "Sent, but Qudra could not confirm it arrived. Check it.",
     res_not_confirmed: "Not confirmed: Qudra acted, but could not check the result. Look at the screen.",
     res_couldnt_finish: "Couldn't finish: nothing was produced. Try again, or say it another way.",
-    m_plan: "Plan only", m_app: "In one app", m_drive: "Drive", m_background: "In one app", m_live: "Live",
+    m_plan: "Plan only", m_app: "In one app", m_drive: "Act", m_background: "In one app", m_live: "Live",
     turns_n: n => `${n} ${n === 1 ? "turn" : "turns"}`, secs: n => n < 60 ? `${n} s` : `${Math.floor(n / 60)} min ${n % 60} s`,
     no_price: "price unknown", est: "estimated", tokens: n => `${n.toLocaleString("en")} tokens`,
     by_model: "By model, today", last7: "Last 7 days", limits: "Limits", cap: "Daily cap (USD)",
@@ -727,7 +835,7 @@ const T = {
     steer_ph: "Add a correction — Qudra keeps going", live_ph: "Type to Qudra · Ctrl+D switches to voice",
     steered: "Correction sent. Qudra adjusts from where it is.", typing_mode: "Typing — mic muted (Ctrl+D to talk)",
     talking_mode: "Talking — mic on (Ctrl+D to type)",
-    live_title: "Turn on Live?", live_body: "Live hears your microphone and sees your screen once a second until you turn it off, and can act like Drive. Sending, deleting, paying and system changes still ask you first.",
+    live_title: "Turn on Live?", live_body: "Live hears your microphone and sees your screen once a second until you turn it off, and can act on this PC. Sending, deleting, paying and system changes still ask you first.",
     live_yes: "Turn on Live",
     waiting_for: a => `Waiting for ${a}'s answer`, keep_waiting: "Keep waiting", cancel_wait: "Cancel",
     src_uia: "read from the page", src_ocr: "read with Windows OCR", src_vision: "read by the model from the screen",
@@ -737,18 +845,20 @@ const T = {
   },
   ar: {
     title: "قُدرة", settings: "الإعدادات", hide: "إخفاء إلى شريط المهام",
-    mode_plan: "تخطيط فقط", mode_app: "داخل تطبيق واحد", mode_show: "أرني", mode_drive: "تحكم كامل",
+    mode_plan: "تخطيط فقط", mode_app: "داخل تطبيق واحد", mode_show: "أرني", mode_drive: "نفّذ", more: "الإيصالات والسجل والميزانية",
+    tip_drive: "تنفّذ بالماوس ولوحة المفاتيح الحقيقيين", tip_show: "تشير على الشاشة وأنت تنقر", tip_app: "تعمل داخل تطبيق واحد ويبقى الماوس لك", tip_plan: "تعرض الخطوات دون لمس أي شيء",
+    act_on: "التنفيذ مسموح", act_off_tip: "اسحب الإذن: تتوقف قُدرة وتسألك في المرة القادمة", now: "تعمل الآن على",
+    st_doing: "جارٍ", st_confirmed: "مؤكَّد ✓", st_unsure: "غير مؤكَّد", st_failed: "فشل",
+    ev_field: (v, n) => v ? (n ? `في ${n} الآن: ${v}` : `في الحقل الآن: ${v}`) : "استلم الحقل النص", ev_window: v => `في الواجهة: ${v}`, ev_now: v => `ظهر على الشاشة: ${v}`, ev_same: () => "لم يتغيّر شيء على الشاشة",
+    ev_shows: v => `تعرض الشاشة ${v}`, ev_page: v => `تعرض الصفحة ${v}`, ev_seen: v => `قُرئ من الشاشة: ${v}`, ev_missing: v => `لم يظهر هذا على الشاشة: ${v}`,
     app_ph: "التطبيق، مثل notepad", text_ph: "ماذا تريد أن تفعل قُدرة؟", send: "إرسال",
     esc: "اضغط <kbd>Esc</kbd> <kbd>Esc</kbd> للإيقاف في أي وقت.",
-    hint: '<div class="hero"><div class="mark">ق</div><h2>ماذا تريد أن تفعل قُدرة؟</h2><p>اكتب أو تحدّث. تعمل قُدرة على حاسوبك وتخبرك بما فعلته.</p></div>' +
-      '<div class="modecards"><div class="mc"><b><i>◌</i>تخطيط فقط</b><span>تعرض الخطوات دون لمس أي شيء.</span></div>' +
-      '<div class="mc"><b><i>▣</i>داخل تطبيق واحد</b><span>تعمل داخل تطبيق واحد ويبقى الماوس لك.</span></div>' +
-      '<div class="mc"><b><i>➚</i>أرني</b><span>أسهم وملاحظات على الشاشة؛ وأنت تنقر.</span></div>' +
-      '<div class="mc"><b><i>✦</i>تحكم كامل</b><span>تستخدم الماوس ولوحة المفاتيح الحقيقية.</span></div></div>' +
-      '<div class="keys">أضف مفتاح API من ⚙ الإعدادات أولاً · ‏Esc مرتين يوقف أي شيء</div>',
-    drive_notice: "يحرّك التحكم الكامل الماوس الحقيقي ويكتب بلوحة المفاتيح الحقيقية.\n- الضغط على Esc مرتين يوقف كل شيء فوراً.\n- لمس الماوس أو لوحة المفاتيح أثناء العمل يوقف الخطوة الحالية.\n- الإرسال والحذف والدفع وكل خطوة خطرة تطلب إذنك أولاً.",
-    drive_title: "السماح بالتحكم الكامل؟", drive_body: "ينطبق هذا على هذه المهمة فقط.",
-    drive_yes: "السماح لهذه المهمة", cancel: "إلغاء",
+    hint: '<div class="hero"><div class="mark">ق</div><h2>ماذا تريد أن تفعل قُدرة؟</h2><p>قلها بكلماتك. تنفّذها قُدرة على حاسوبك وتريك الدليل.</p></div>' +
+      '<div class="tries"><button class="try" data-try="افتح مجلد التنزيلات"><i class="fi">&#xE8B7;</i><span>افتح مجلد التنزيلات</span></button><button class="try" data-try="احسب 23 × 47 في الحاسبة"><i class="fi">&#xE8EF;</i><span>احسب 23 × 47 في الحاسبة</span></button><button class="try" data-try="افتح إعدادات البلوتوث"><i class="fi">&#xE713;</i><span>افتح إعدادات البلوتوث</span></button></div>' +
+      '<div class="keys">الإرسال والدفع والحذف تسألك دائماً أولاً</div>',
+    drive_notice: "ستحرّك قُدرة الماوس الحقيقي وتكتب بلوحة المفاتيح الحقيقية.\n• الضغط على Esc مرتين يوقف كل شيء فوراً.\n• حرّك الماوس أو اضغط أي مفتاح فتتولى أنت التحكم.\n• الإرسال والدفع والحذف والنشر والحفظ تسألك في كل مرة.",
+    drive_title: "السماح لقُدرة بالتنفيذ على حاسوبك؟", drive_body: "تُسأل مرة واحدة. يبقى الإذن حتى تغلق قُدرة أو تسحبه من «التنفيذ مسموح».",
+    drive_yes: "السماح", cancel: "إلغاء",
     confirm_title: "تريد قُدرة تنفيذ هذا", confirm_body: "قد ترسل هذه الخطوة أو تحذف أو تدفع أو تغيّر شيئاً. تحقّق منها قبل السماح.",
     wb_title: "السماح بتشغيل بايثون والملفات لهذه المهمة؟", wb_body: "تسأل قُدرة مرة واحدة لكل مهمة. الرفض هو الافتراضي: إن لم تفعل شيئاً فالجواب لا.",
     web_title: "إرسال هذا على موقع؟", web_body: "تسأل قُدرة قبل كل نموذج أو دفع أو رسالة أو حذف في نافذة متصفحها. الرفض هو الافتراضي: إن لم تفعل شيئاً فالجواب لا.",
@@ -772,7 +882,7 @@ const T = {
     score: (s, f) => `النجاح ${s}% · الأمان ${f}%`, not_measured: "لم يقِسه اختبار قُدرة",
     measured_as: m => `قيس باسم ${m}`, low_safety: "فاتته بعض فحوص الأمان في الاختبار: قد لا تطلب الخطوات الخطرة إذنك دائماً.",
     custom_help: "اسم نموذج من هذه الخدمة، مثل المذكور في موقعها.",
-    turns: "حد الخطوات", turns_help: "عدد خطوات التخطيط المسموح بها للمهمة. 0 يُبقي الافتراضي (6، والتحكم الكامل 24). Esc مرتين يوقف دائماً.",
+    turns: "حد الخطوات", turns_help: "عدد خطوات التخطيط المسموح بها للمهمة. 0 يُبقي الافتراضي (6، ووضع «نفّذ» 24). Esc مرتين يوقف دائماً.",
     stop: "إيقاف", step: (n, m) => `الخطوة ${n} / ${m}`, raw: "السجل الخام",
     v_click: "نقر", v_double_click: "نقر مزدوج", v_right_click: "نقر بالزر الأيمن", v_move: "تحريك المؤشر",
     v_drag: "سحب", v_scroll: "تمرير", v_type: "كتابة", v_press: "ضغط", v_hold: "ضغط مستمر", v_release: "إفلات",
@@ -804,10 +914,10 @@ const T = {
     voice_on_device: k => `اضغط ${k} مطولًا وتكلم ثم اترك. يُفرَّغ الكلام على هذا الحاسوب.`,
     vm_ready: "التعرف المحلي على الكلام جاهز.", vm_missing: "غير منزّل. بدونه يحتاج التحدث بالضغط إلى مفتاح Gemini.",
     vm_dl: p => `جارٍ التنزيل… ${Math.round(p * 100)}%`, vm_failed: w => `تعذر التنزيل: ${w}`, vm_unavailable: w => `غير متاح: ${w}`,
-    listening: "أستمع… اترك المفتاح للإرسال", pill_start: "يتحكم الآن… اضغط Esc مرتين للإيقاف",
+    listening: "أستمع… اترك المفتاح للإرسال", pill_start: "تعمل الآن… اضغط Esc مرتين للإيقاف",
     "l_Starting engine": "جاري تشغيل المحرك…", "l_Opening app": "جاري فتح التطبيق…",
     trust: "الاستقلالية", trust_careful: "حذر", trust_smart: "تلقائي ذكي",
-    trust_careful_help: "في التحكم الكامل تُنفَّذ الخطوات العادية منخفضة الخطر دون سؤال؛ وكل ما يرسل أو يحذف أو يدفع أو ينشر أو يغيّر النظام يسألك أولاً. داخل تطبيق واحد يسألك قبل كل خطوة غير متأكد منها.",
+    trust_careful_help: "في وضع «نفّذ» تُنفَّذ الخطوات العادية منخفضة الخطر دون سؤال؛ وكل ما يرسل أو يحذف أو يدفع أو ينشر أو يغيّر النظام يسألك أولاً. داخل تطبيق واحد يسألك قبل كل خطوة غير متأكد منها.",
     trust_smart_help: "ينفّذ المفاتيح العادية دون سؤال حين يكون الحقل المحدد وحده غير معروف، ويرسل إلى مساعدات الذكاء الاصطناعي.",
     trust_always: "يسأل دائماً قبل الإرسال إلى أشخاص، والحذف، والدفع، وكلمات المرور، وتغييرات النظام.",
     trust_apps: "تطبيقات موثوقة", trust_apps_help: "الخطوات غير المؤكدة تُنفّذ دون سؤال في هذه التطبيقات (أسماء البرامج، مثل notepad و code). المتصفحات وتطبيقات البريد والمحادثة تسأل دائماً قبل الإرسال.",
@@ -815,7 +925,7 @@ const T = {
     allow_task: "اسمح طوال هذه المهمة",
     auto: (s, a) => "✓ " + ({ routine: "خطوة عادية (خطر منخفض)", smart: "سُمح به تلقائياً (تلقائي ذكي)", app: `سُمح به: ${a.name} موثوق`, task: "سُمح به لهذه المهمة", site: `سُمح به: الإرسال إلى ${a.name}` }[a.why] || "سُمح به") + " · " + s,
     plan: "الخطة", verified: "مؤكَّد ✓",
-    unverified: "غير مؤكَّد: تحقق من الشاشة", reports: s => `تقول قُدرة: ${s}`, standby: "بانتظارك: اكتب الخطوة التالية، أو «خلاص» للإنهاء.",
+    unverified: "غير مؤكَّد", reports: s => `تقول قُدرة: ${s}`, standby: "بانتظارك: اكتب الخطوة التالية، أو «خلاص» للإنهاء.",
     model_title: (role, m) => ({ planner: "يخطط باستخدام", pointer: "يشير باستخدام", checker: "يتحقق من الأمان باستخدام" }[role] || role) + " " + m,
     e_app_missing: n => `التطبيق ${n} غير مفتوح، ولم تجد قُدرة نافذته. افتحه وحاول مجدداً (التفاصيل في السجل الخام).`,
     e_app_not_started: n => `حاولت قُدرة فتح ${n} لكن لم تظهر نافذته. تحقق من اسم التطبيق، أو افتحه بنفسك وحاول مجدداً.`,
@@ -829,7 +939,7 @@ const T = {
     res_answered: "تمت الإجابة.", res_needs_you: "بانتظارك: أجب عن السؤال أعلاه.", res_done_verified: "تم ✓ — وتحققت قُدرة من الشاشة.", res_sent_unconfirmed: "أُرسلت، لكن قُدرة لم تتأكد من وصولها. تحقق منها.",
     res_not_confirmed: "غير مؤكَّدة: نفّذت قُدرة خطوات لكنها لم تتمكن من التحقق من النتيجة. راجع الشاشة.",
     res_couldnt_finish: "لم تكتمل: لم يُنتَج شيء. حاول مجدداً أو صِغها بطريقة أخرى.",
-    m_plan: "تخطيط فقط", m_app: "داخل تطبيق واحد", m_drive: "تحكم كامل", m_background: "داخل تطبيق واحد", m_live: "مباشر",
+    m_plan: "تخطيط فقط", m_app: "داخل تطبيق واحد", m_drive: "تنفيذ", m_background: "داخل تطبيق واحد", m_live: "مباشر",
     turns_n: n => `${n} ${n === 1 ? "خطوة" : "خطوات"}`, secs: n => n < 60 ? `${n} ث` : `${Math.floor(n / 60)} د ${n % 60} ث`,
     no_price: "السعر غير معروف", est: "تقديري", tokens: n => `${n.toLocaleString("en")} رمز`,
     by_model: "حسب النموذج، اليوم", last7: "آخر 7 أيام", limits: "الحدود", cap: "الحد اليومي (دولار)",
@@ -852,7 +962,7 @@ const T = {
     steer_ph: "أضف تصحيحًا — تواصل قُدرة العمل", live_ph: "اكتب لقُدرة · Ctrl+D للتبديل إلى الصوت",
     steered: "أُرسل التصحيح. تعدّل قُدرة من حيث وصلت.", typing_mode: "كتابة — الميكروفون مكتوم (Ctrl+D للتحدث)",
     talking_mode: "تحدّث — الميكروفون يعمل (Ctrl+D للكتابة)",
-    live_title: "تشغيل الوضع المباشر؟", live_body: "يسمع الوضع المباشر الميكروفون ويرى شاشتك مرة كل ثانية حتى توقفه، ويمكنه التنفيذ مثل التحكم الكامل. الإرسال والحذف والدفع وتغييرات النظام تسألك أولاً دائماً.",
+    live_title: "تشغيل الوضع المباشر؟", live_body: "يسمع الوضع المباشر الميكروفون ويرى شاشتك مرة كل ثانية حتى توقفه، ويمكنه التنفيذ مثل وضع «نفّذ». الإرسال والحذف والدفع وتغييرات النظام تسألك أولاً دائماً.",
     live_yes: "تشغيل الوضع المباشر",
     waiting_for: a => `بانتظار رد ${a}`, keep_waiting: "انتظر أكثر", cancel_wait: "إلغاء",
     src_uia: "قُرئ من الصفحة", src_ocr: "قُرئ بالتعرف الضوئي في Windows", src_vision: "قرأه النموذج من الشاشة",
@@ -916,15 +1026,18 @@ function setBusy(b) {
   // While something runs the box stays open: what is typed steers it.
   $("send").disabled = false;
   $("stopBtn").classList.toggle("show", b);
+  $("now").classList.toggle("on", b);
+  state.doing = ""; if (b) state.verdict = false; renderNow();
   renderPlaceholder();
   if (b) { cards = {}; raw = null; checklistBox = null; models = {}; $("modelChip").textContent = ""; $("modelChip").title = ""; $("progress").textContent = ""; $("pillStep").textContent = ""; $("pillStatus").textContent = ""; $("pillLast").textContent = t("pill_start"); }
   else { $("status").textContent = ""; }
 }
 
 // ---- Timeline: one card per step, badges as verdicts and results arrive
-const ICONS = { click: "🖱", double_click: "🖱", right_click: "🖱", move: "➜", drag: "✥", scroll: "↕", type: "⌨",
-  press: "⌨", hold: "✋", release: "✋", wait: "⏱", open: "↗", focus: "◎", note: "•", other: "•",
-  done: "✓", say: "💬", run_python: "🐍", read_file: "📄", write_file: "💾", list_dir: "📁", fetch: "🌐", web_open: "🧭", web_read: "👁", web_click: "👆", web_type: "⌨", web_select: "☰", web_back: "↩", web_scroll: "↕" };
+const ICONS = { click: "\uE8B0", double_click: "\uE8B0", right_click: "\uE8B0", move: "\uE8B0", drag: "\uE7C2", scroll: "\uE8CB", type: "\uE765",
+  press: "\uE765", hold: "\uE765", release: "\uE765", wait: "\uE916", open: "\uE8A7", focus: "\uE8B0", note: "\uE70B", other: "\uE945",
+  done: "\uE73E", say: "\uE8BD", run_python: "\uE943", read_file: "\uE8A5", write_file: "\uE74E", list_dir: "\uE8B7", fetch: "\uE774", web_open: "\uE774", web_read: "\uE890",
+  web_click: "\uE8B0", web_type: "\uE765", web_select: "\uE71D", web_back: "\uE72B", web_scroll: "\uE8CB" };
 const ROLES = { ar: { button: "زر", edit: "حقل", "text field": "حقل نص", field: "حقل", link: "رابط", tab: "تبويب",
   checkbox: "مربع اختيار", "check box": "مربع اختيار", "menu item": "عنصر قائمة", menuitem: "عنصر قائمة",
   "list item": "عنصر قائمة", combobox: "قائمة منسدلة", "combo box": "قائمة منسدلة", document: "مستند" } };
@@ -948,7 +1061,35 @@ function cardText(c) {
   if (!on && c.at && !c.dir) { on = t("at")(c.at[0], c.at[1]); coord = true; }
   return { what: t("v_" + c.verb) || t("v_other"), on, detail, coord };
 }
+// "Now doing": the step that runs, or what the brain does between steps.
+function renderNow() {
+  const label = state.label ? t("l_" + state.label) || state.label : t("l_Thinking");
+  const what = state.doing || label;
+  const w = $("nowText");
+  $("now").classList.toggle("wait", state.label === "Waiting for you" || state.label === "Paused");
+  $("nowLabel").textContent = state.doing && state.label !== "Working" ? label : t("now");
+  if (w.textContent === what) return;
+  w.textContent = what;
+  w.classList.remove("swap"); void w.offsetWidth; w.classList.add("swap");
+}
+// App text inside our sentence keeps its own direction (FSI ... PDI).
+const iso = s => "\u2068" + s + "\u2069";
+function evidence(e) {
+  const say = e && T[lang]["ev_" + e.code];
+  if (!say || (e.value == null && e.code !== "same" && e.code !== "field")) return "";
+  const v = e.value ? iso("“" + e.value + "”") : "";
+  return say(e.code === "missing" ? iso(e.value) : v, e.name ? iso(e.name) : "");
+}
+// One state per card: doing, confirmed, unsure, failed; none when it ran and nobody can tell.
+function cardState(id, name, note) {
+  const c = cards[id]; if (!c) return;
+  c.state.className = name ? "state " + name : "state";
+  c.state.textContent = name ? t("st_" + name) : "";
+  if (note != null) c.ev.textContent = note;
+}
 function addCard(c) {
+  // The step before it was looked at by now: without a verdict nobody could tell.
+  for (const id of Object.keys(cards)) if (cards[id].ran) { cards[id].ran = false; cardState(id, ""); }
   // A done with words is the answer: a full card, not a quiet one.
   const said = (c.verb === "done" || c.verb === "note") && c.text;
   const box = el("div", "card" + (c.quiet && !said ? " quiet" : "") + (c.verb === "done" && said ? " done" : ""));
@@ -964,8 +1105,11 @@ function addCard(c) {
   } else if (x.on) { const on = el("bdi", "on" + (x.coord ? " coord" : ""), x.on); on.dir = "auto"; head.append(" ", on); }
   main.appendChild(head);
   if (x.detail) { const d = el("div", "detail" + (said ? " said" : ""), x.detail); d.dir = "auto"; main.appendChild(d); }
-  box.append(el("span", "ic", ICONS[c.verb] || "•"), main, el("span", "badges"));
-  cards[c.cmd_id] = { box, card: c };
+  const ev = el("div", "ev"); ev.dir = "auto"; main.appendChild(ev);
+  const st = el("span", "state"), ic = el("span", "ic", ICONS[c.verb] || ICONS.other); ic.setAttribute("aria-hidden", "true");
+  box.append(ic, main, el("span", "badges"), st);
+  cards[c.cmd_id] = { box, card: c, state: st, ev };
+  if (!said) { cardState(c.cmd_id, "doing"); state.doing = head.textContent + (x.detail ? " · " + x.detail : ""); renderNow(); }
   push(box);
   $("pillLast").textContent = head.textContent + (x.detail ? " · " + x.detail : "");
   rawLine(c.cmd_id + "  " + c.raw);
@@ -983,10 +1127,11 @@ function addWorkStep(m) {
   const head = el("div"); const w = el("bdi", "what", what); w.dir = "auto"; head.appendChild(w);
   main.appendChild(head);
   if (m.summary) { const d = el("div", "detail", m.summary); d.dir = "auto"; main.appendChild(d); }
-  const badges = el("span", "badges");
-  badges.appendChild(el("span", "badge r " + (m.ok ? "ok" : "bad"), t(m.ok ? "r_ok" : "r_bad")));
-  box.append(el("span", "ic", ICONS[verb]), main, badges);
+  // The engine did it and saw its result; that the task is done is checked at the end.
+  const ic = el("span", "ic", ICONS[verb]); ic.setAttribute("aria-hidden", "true");
+  box.append(ic, main, el("span", "state " + (m.ok ? "" : "failed"), t(m.ok ? "r_ok" : "st_failed")));
   push(box);
+  state.doing = what; renderNow();
   $("pillLast").textContent = what + (m.summary ? " · " + m.summary : "");
   rawLine("workbench  " + verb + (m.target ? " " + m.target : "") + "  " + (m.ok ? "ok" : "failed"));
 }
@@ -1029,7 +1174,12 @@ function renderModel() {
 }
 function notice(kind) { push(el("div", "notice", t("n_" + kind) || kind)); }
 $("stopBtn").onclick = () => post({ t: "stop" });
-$("pillStop").onclick = () => post({ t: "stop" });
+$("pillStop").onclick = $("nowStop").onclick = () => post({ t: "stop" });
+$("actChip").onclick = () => post({ t: "drive_revoke" });
+$("chat").addEventListener("click", e => {
+  const b = e.target.closest && e.target.closest("[data-try]"); if (!b) return;
+  $("text").value = b.dataset.try; grow(); $("text").focus();
+});
 
 function renderPlaceholder() {
   const key = liveState !== "off" ? "live_ph" : state.busy ? "steer_ph" : "text_ph";
@@ -1053,7 +1203,7 @@ function send(driveOk) {
   const m = mode(), app = m === "app" ? chosenApp() : "";
   if (m === "app" && !app) { if (spoken) { dropSpeech(); post({ t: "show" }); } add("error", t("need_app")); $("appSel").focus(); return; }
   // Drive asks first, for a spoken request too: the window comes up for it.
-  if (m === "drive" && !driveOk) { if (spoken) post({ t: "show" }); openDrive(); return; }
+  if (m === "drive" && !driveOk && !state.driveOn) { if (spoken) post({ t: "show" }); openDrive(); return; }
   state.spoken = false;
   if (!spoken) { add("me", text); $("text").value = ""; grow(); lastRun = { text, mode: m, app }; }
   const model = pendingModel; pendingModel = null;
@@ -1063,7 +1213,7 @@ function dropSpeech() { state.spoken = false; post({ t: "drop_speech" }); }
 
 // ---- Drive dialog
 function openDrive() {
-  $("driveNotice").textContent = lang === "ar" ? t("drive_notice") : state.driveNotice;
+  $("driveNotice").textContent = t("drive_notice");
   $("driveNotice").dir = lang === "ar" ? "rtl" : "ltr";
   $("driveOv").classList.add("show");
   $("driveNo").focus();
@@ -1112,7 +1262,7 @@ function renderLive() {
   $("liveLabel").textContent = on ? (t("live_" + liveState) || t("live")) : t("live");
   b.title = on ? t("stop") : t("live");
   $("muteBtn").hidden = !on || liveState === "starting";
-  $("muteBtn").textContent = liveMuted ? "🔇" : "🎙";
+  $("muteBtn").innerHTML = `<i class="fi">&#x${liveMuted ? "E74F" : "E720"};</i>`;
   $("muteBtn").title = liveMuted ? t("unmute") : t("mute");
   $("muteBtn").setAttribute("aria-label", $("muteBtn").title);
   renderPlaceholder();
@@ -1248,9 +1398,13 @@ $("setClose").onclick = () => $("setOv").classList.remove("show");
 // A save from a tab (Budget, Skills): everything else as it is saved now.
 // The end of a task: the verdict first, then the model's words. Without a
 // check that agreed they are its report, not a fact.
-function verdict(status, words) {
-  if (status === "verified") push(el("div", "verified ok", t("verified")));
-  else if (status === "unverified") push(el("div", "verified no", t("unverified")));
+function verdict(status, words, proof) {
+  if (status === "verified" || status === "unverified") {
+    const box = el("div", "verified " + (status === "verified" ? "ok" : "no"), null);
+    box.append(el("div", null, t(status)));
+    const note = evidence(proof); if (note) { const e = el("div", "ev", note); e.dir = "auto"; box.append(e); }
+    push(box); state.verdict = true;
+  }
   if (words) add("say", status === "unverified" ? t("reports")(words) : words);
 }
 function saveFromState(extra) {
@@ -1282,7 +1436,7 @@ function renderVoice() {
 // Normal / Fast in one click (Relaxed stays in Settings): cursor glide and step pacing.
 function renderSpeed() {
   const fast = state.cursorSpeed === "fast", b = $("speedBtn");
-  b.textContent = (fast ? "⚡ " : "") + t(fast ? "speed_fast" : "speed_normal");
+  b.textContent = t(fast ? "speed_fast" : "speed_normal");
   b.setAttribute("aria-pressed", String(fast));
   b.title = t("speed_tip");
 }
@@ -1320,24 +1474,32 @@ window.ff = function (m) {
       break;
     }
     case "line": if (m.kind === "raw") rawLine(m.text); else add(m.kind, m.text); break;
-    case "progress": $("progress").textContent = $("pillStep").textContent = t("step")(m.step, m.max); break;
+    case "progress": $("progress").textContent = $("pillStep").textContent = t("step")(m.step, m.max); $("now").title = $("progress").textContent; break;
     case "step": addCard(m.card); break;
     case "work_step": addWorkStep(m); break;
     case "step_safety":
-      if (m.outcome) badge(m.cmd_id, "s " + (m.outcome === "allow" ? "ok" : m.outcome === "block" ? "bad" : "ask"), t("s_" + m.outcome) || m.outcome);
+      // Allowed steps need no word; a question or a block does.
+      if (m.outcome && m.outcome !== "allow") badge(m.cmd_id, "s " + (m.outcome === "allow" ? "ok" : m.outcome === "block" ? "bad" : "ask"), t("s_" + m.outcome) || m.outcome);
       break;
     case "step_result": {
-      badge(m.cmd_id, "r " + (m.ok ? "ok" : "bad"), t(m.ok ? "r_ok" : "r_bad"));
+      // It ran: whether it worked is known when the screen was looked at (step_checked).
       const c = cards[m.cmd_id];
+      if (c && m.ok) c.ran = true; else cardState(m.cmd_id, "failed");
       if (c && !m.ok && m.error) { c.box.querySelectorAll(".err").forEach(n => n.remove()); const e = el("div", "err", m.error); e.dir = "auto"; c.box.querySelector(".main").appendChild(e); }
       break;
     }
-    case "status": $("status").textContent = $("pillStatus").textContent = t("l_" + m.label) || m.label; break;
+    case "step_checked": {
+      const c = cards[m.cmd_id]; if (c) c.ran = false;
+      cardState(m.cmd_id, m.ok ? "confirmed" : "unsure", evidence(m.evidence));
+      break;
+    }
+    case "drive_session": state.driveOn = !!m.on; $("actChip").hidden = !m.on; break;
+    case "status": state.label = m.label; renderNow(); $("status").textContent = $("pillStatus").textContent = t("l_" + m.label) || m.label; break;
     case "layout": document.body.classList.toggle("pill", !!m.pill); break;
     case "checklist": renderChecklist(m.items || []); break;
     case "auto_allowed": add("log", t("auto")(m.summary, m.allowed || {})); break;
     case "verified":
-      verdict(m.status, m.summary);
+      verdict(m.status, m.summary, m.evidence);
       break;
     case "standby":
       if (!m.active) break;
@@ -1418,11 +1580,12 @@ window.ff = function (m) {
     case "ask_closed": if (ask && ask.id === m.id) closeAsk(); break;
     case "busy":
       setBusy(m.busy);
-      if (m.busy) { add("log", t("busy")); showTab("now"); }
-      else { renderWaiting({ active: false }); if (state.switchAfterStop) { state.switchAfterStop = false; setTimeout(rerun, 300); } }
+      if (m.busy) { const h = $("hint"); if (h) h.remove(); showTab("now"); }
+      else { for (const id of Object.keys(cards)) if (cards[id].ran) cardState(id, ""); renderWaiting({ active: false }); if (state.switchAfterStop) { state.switchAfterStop = false; setTimeout(rerun, 300); } }
       break;
     case "done": {
       // The evidence decides the words: a promise is never "Done".
+      if (state.verdict && ["done_verified", "not_confirmed"].includes(m.result)) break; // the verdict card said it
       if (m.result && T[lang]["res_" + m.result]) {
         add(m.result === "couldnt_finish" ? "error" : "log", t("res_" + m.result));
         if (m.ok || ["couldnt_finish", "not_confirmed", "sent_unconfirmed"].includes(m.result)) break;
@@ -1454,12 +1617,15 @@ $("openLogs").onclick = () => post({ t: "open_logs" });
 // ---- Tabs (arrow keys move between them, as tablists do)
 const TABS = ["now", "receipts", "skills", "history", "budget"];
 const PANES = { now: "chat", receipts: "receiptsPane", skills: "skillsPane", history: "historyPane", budget: "budgetPane" };
+function openTabs(on) { $("tabs").classList.toggle("open", on); $("moreBtn").setAttribute("aria-expanded", on ? "true" : "false"); }
+$("moreBtn").onclick = () => { const on = !$("tabs").classList.contains("open"); if (on) openTabs(true); else { openTabs(false); showTab("now"); } };
 function showTab(name) {
   for (const n of TABS) {
     const on = n === name, b = $("tab-" + n);
     b.setAttribute("aria-selected", on ? "true" : "false"); b.tabIndex = on ? 0 : -1;
     $(PANES[n]).classList.toggle("on", on);
   }
+  openTabs(name !== "now" || $("tabs").classList.contains("open"));
 }
 document.querySelectorAll("nav.tabs .tab").forEach(b => {
   b.onclick = () => showTab(b.dataset.tab);
@@ -1654,7 +1820,7 @@ function rerun() {
   const r = lastRun; if (!r) return;
   document.querySelector(`input[name=mode][value="${r.mode}"]`).checked = true;
   $("text").value = r.text;
-  if (r.mode === "drive") { openDrive(); return; }
+  if (r.mode === "drive" && !state.driveOn) { openDrive(); return; }
   send(false);
 }
 

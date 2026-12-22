@@ -9,7 +9,7 @@
 //! and counts as the user's, which is the safe side. Background mode posts
 //! window messages that never pass through these hooks.
 
-use freefall_client_core::safety::{UserEvent, UserEventKind};
+use freefall_client_core::safety::{INJECTED_TAG, UserEvent, UserEventKind};
 
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
@@ -68,6 +68,40 @@ pub fn counts_as_user_input(e: &UserEvent) -> bool {
         )
 }
 
+/// The tag of an event: the program's own, or `INJECTED_TAG` when a program
+/// sent it without one. 0 is the user's hardware.
+pub fn tag_of(extra: usize, injected: bool) -> i64 {
+    match extra as i64 {
+        0 if injected => INJECTED_TAG,
+        tag => tag,
+    }
+}
+
+/// Tells a hand on the mouse from a pointer that only trembles. Windows sends
+/// moves of no distance when a window opens or closes under the pointer, and
+/// a sensor on a desk jitters by a pixel: neither is the user taking over.
+#[derive(Debug, Default)]
+pub struct Travel {
+    steps: Vec<(f64, i32)>,
+}
+
+impl Travel {
+    /// Pixels in `WINDOW_S` that count as a real movement.
+    pub const MIN_PX: i32 = 8;
+    const WINDOW_S: f64 = 0.4;
+
+    /// A pointer move by (dx, dy) at `t`: true when the user really moves it.
+    pub fn moved(&mut self, dx: i32, dy: i32, t: f64) -> bool {
+        self.steps.retain(|(at, _)| t - at <= Self::WINDOW_S);
+        let px = dx.saturating_abs().saturating_add(dy.saturating_abs());
+        if px == 0 {
+            return false;
+        }
+        self.steps.push((t, px));
+        self.steps.iter().fold(0i32, |sum, (_, px)| sum.saturating_add(*px)) >= Self::MIN_PX
+    }
+}
+
 /// KBDLLHOOKSTRUCT fields to an event. `extra` is dwExtraInfo.
 pub fn keyboard(wparam: u32, vk: u32, extra: usize, t: f64) -> Option<UserEvent> {
     let kind = match wparam {
@@ -103,6 +137,31 @@ pub fn mouse(wparam: u32, extra: usize, t: f64) -> Option<UserEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trembling_pointer_is_not_the_user_but_a_small_push_is() {
+        let mut still = Travel::default();
+        assert!((0..50).all(|i| !still.moved(0, 0, f64::from(i) * 0.01)));
+        let mut jitter = Travel::default();
+        assert!((0..50).all(|i| !jitter.moved(1, 0, f64::from(i) * 0.1)));
+        let mut push = Travel::default();
+        assert!((0..8).any(|i| push.moved(1, 1, f64::from(i) * 0.01)));
+        assert!(Travel::default().moved(40, 3, 0.0), "a real move counts at once");
+        assert!(Travel::default().moved(i32::MIN, i32::MIN, 0.0));
+    }
+
+    #[test]
+    fn input_from_another_program_still_counts_and_says_so() {
+        let e = mouse(WM_LBUTTONDOWN, 0, 1.0).unwrap();
+        assert_eq!(e.describe(), "click");
+        let e = UserEvent {
+            tag: tag_of(0, true),
+            ..e
+        };
+        assert!(counts_as_user_input(&e));
+        assert_eq!(e.describe(), "click from another program");
+        assert_eq!(tag_of(EXTRA_INFO, true), EXTRA_INFO as i64);
+    }
     use crate::keys::EXTRA_INFO;
     use freefall_client_core::safety::{Decision, InputArbiter};
 

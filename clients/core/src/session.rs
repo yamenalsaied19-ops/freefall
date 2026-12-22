@@ -152,8 +152,55 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
     }
 }
 
-/// What `open` may start: an https address (the brain checked it), or a
-/// plain program name (`chrome`, `notepad`): letters, digits, spaces, dot,
+/// A page of Windows Settings (`ms-settings:display`): its name only, and
+/// never one of the few that start something (`...-action`).
+pub fn is_settings_page(target: &str) -> bool {
+    target.trim().strip_prefix("ms-settings:").is_some_and(|page| {
+        page.len() <= 64
+            && !page.ends_with("-action")
+            && page
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    })
+}
+
+/// A folder by its full path on a drive (`C:\\Users\\me\\Reports`), with either
+/// slash. Never a network path, a relative part, or a shell object's name. The
+/// client still checks that it is a folder before it opens it.
+pub fn is_folder_path(target: &str) -> bool {
+    let t = target.trim();
+    let b = t.as_bytes();
+    // The name of something that runs is refused even before the disk is asked.
+    const RUNS: [&str; 12] = [
+        ".exe", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".msi", ".scr", ".lnk", ".url", ".cpl",
+    ];
+    let name = t.trim_end_matches(['\\', '/', '.', ' ']).to_ascii_lowercase();
+    b.len() >= 3
+        && !RUNS.iter().any(|ext| name.ends_with(ext))
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && matches!(b[2], b'\\' | b'/')
+        && t.chars().count() <= 200
+        && !t.split(['\\', '/']).any(|part| part == ".." || part == ".")
+        && !t[2..].chars().any(|c| c.is_control() || ":*?\"<>|{}%".contains(c))
+        && !t[3..].starts_with(['\\', '/'])
+}
+
+/// The user's own folders by name, in English and Arabic.
+pub fn known_folder(target: &str) -> Option<&'static str> {
+    Some(match target.trim().to_lowercase().as_str() {
+        "downloads" | "التنزيلات" => "downloads",
+        "documents" | "المستندات" => "documents",
+        "desktop" | "سطح المكتب" => "desktop",
+        "pictures" | "الصور" => "pictures",
+        "music" | "الموسيقى" => "music",
+        "videos" | "الفيديو" | "الفيديوهات" => "videos",
+        _ => return None,
+    })
+}
+
+/// What `open` may start: an https address (the brain checked it), a page of
+/// Windows Settings, a folder, or a plain program name (`chrome`, `notepad`): letters, digits, spaces, dot,
 /// dash, underscore; at most 64; no path, no leading dot, no `..`. Never a
 /// path, a file, a command line or another scheme.
 pub fn open_target_ok(target: &str) -> bool {
@@ -162,6 +209,9 @@ pub fn open_target_ok(target: &str) -> bool {
         return !rest.is_empty()
             && t.len() <= 2048
             && !t.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"');
+    }
+    if is_settings_page(t) || is_folder_path(t) {
+        return true;
     }
     !t.is_empty()
         && t.len() <= 64
@@ -214,6 +264,8 @@ pub struct Client<T: Transport> {
     stopped: bool,
     /// Who stopped the task, once it is stopped.
     stopped_by: Option<StopSource>,
+    /// What kind of user input made the last interrupt, for the log.
+    taken_by: String,
     /// The app's Stop: checked with the user's input, acted on as Esc twice.
     stop: StopHandle,
     /// Live activity for a UI (the Windows app's timeline); local only.
@@ -276,6 +328,7 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             stopped_by: None,
+            taken_by: String::new(),
             stop: StopHandle::new(),
             activity: None,
             before_input: None,
@@ -481,6 +534,7 @@ impl<T: Transport> Client<T> {
             WORKBENCH_CAPABILITY.to_string(), // workbench.step and the workbench question
             MODEL_WAITING_CAPABILITY.to_string(),
             STANDBY_CAPABILITY.to_string(),
+            CHECKED_CAPABILITY.to_string(),
         ];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
@@ -1002,6 +1056,12 @@ impl<T: Transport> Client<T> {
             BrainEvent::TaskVerified(v) => self.report(Activity::Verified {
                 status: v.status.clone(),
                 summary: v.summary.clone(),
+                evidence: v.evidence.clone(),
+            }),
+            BrainEvent::StepChecked(c) => self.report(Activity::Checked {
+                cmd_id: c.cmd_id.clone(),
+                ok: c.ok,
+                evidence: c.evidence.clone(),
             }),
             BrainEvent::ModelActive(m) => self.report(Activity::Model {
                 role: m.role.clone(),
@@ -1366,10 +1426,19 @@ impl<T: Transport> Client<T> {
         // Drive: an app that already runs is brought to the front and
         // checked, never reached by cycling Alt+Tab. Background never
         // changes the user's front window.
-        if self.cfg.mode == Mode::Drive && !name.contains("://") && self.b.input.focus_app(name.trim())? {
+        let folder = is_folder_path(name) || known_folder(name).is_some();
+        if self.cfg.mode == Mode::Drive
+            && !folder
+            && !name.contains("://")
+            && !is_settings_page(name)
+            && self.b.input.focus_app(name.trim())?
+        {
             return Ok(json!({ "via": "focus" }));
         }
         self.b.input.open(name.trim())?;
+        if folder {
+            return Ok(json!({ "via": "open", "open": "folder" }));
+        }
         Ok(json!({ "via": "open" }))
     }
 
@@ -1501,6 +1570,9 @@ impl<T: Transport> Client<T> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
+        if d == Decision::Interrupt {
+            self.taken_by = e.describe();
+        }
         self.apply_decision(d)
     }
 
@@ -1538,7 +1610,11 @@ impl<T: Transport> Client<T> {
             Decision::KillAll => self.report(Activity::Stopped {
                 by: self.stopped_by.unwrap_or(StopSource::Escape),
             }),
-            _ => self.report(Activity::Takeover),
+            _ => {
+                let by = std::mem::take(&mut self.taken_by);
+                self.log.push(format!("interrupted by the user: {by}"));
+                self.report(Activity::Takeover { by });
+            }
         }
         Ok(d)
     }

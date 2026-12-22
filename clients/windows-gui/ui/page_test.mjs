@@ -102,13 +102,13 @@ const cards = chat.children.slice(before).filter(c => c.className.includes("work
 assert.equal(cards.length, 3, "an unknown verb draws nothing");
 assert.match(text(cards[0]), /Ran Python.*Result: 49\.75.*done/);
 assert.match(text(cards[1]), /Wrote result\.txt.*wrote result\.txt \(5 bytes\).*done/);
-assert.match(text(cards[2]), /Fetched https:\/\/example\.com\/.*fetch refused.*failed/);
+assert.match(text(cards[2]), /Fetched https:\/\/example\.com\/.*fetch refused.*Failed/);
 send({ t: "work_step", verb: "web_open", target: "https://example.com/", ok: true, summary: "Example Domain · 1 elements" });
 const web = chat.children.filter(c => c.className.includes("work")).pop();
 assert.match(text(web), /Opened https:\/\/example\.com\/.*Example Domain.*done/);
 send({ t: "work_step", verb: "web_click", target: '"Buy now"', ok: false, summary: "not allowed (Deny, or no answer in time)" });
 const click = chat.children.filter(c => c.className.includes("work")).pop();
-assert.match(text(click), /Clicked "Buy now".*not allowed.*failed/);
+assert.match(text(click), /Clicked "Buy now".*not allowed.*Failed/);
 
 send({ t: "step", card: { cmd_id: "c9", verb: "done", text: "تم حفظ 49.75 في result.txt", quiet: true, raw: "done ..." } });
 const done = chat.children.filter(c => c.dataset && c.dataset.cmd === "c9").pop();
@@ -136,10 +136,80 @@ assert.match(tail(2), /Not confirmed.*\| .*Qudra reports: opened the chat/);
 assert.doesNotMatch(tail(4), /%/);
 const m0 = chat.children.length;
 send({ t: "done", ok: false, result: "not_confirmed", error: null });
-assert.equal(chat.children.length, m0 + 1);
+assert.equal(chat.children.length, m0, "the verdict card said it already");
+send({ t: "busy", busy: true });
+send({ t: "done", ok: false, result: "not_confirmed", error: null });
 assert.match(text(last()), /Not confirmed/);
-assert.ok(!last().className.includes("error"), "not confirmed is no error");
+assert.ok(!last().className.includes("err"), "not confirmed is no error");
+send({ t: "verified", status: "verified", summary: "", evidence: { code: "shows", value: "1,081" } });
+assert.match(text(last()), /^Confirmed ✓The screen shows .“1,081”.$/);
+send({ t: "verified", status: "unverified", summary: "", evidence: { code: "missing", value: "<b>the total</b>" } });
+assert.match(text(last()), /^Not confirmedCould not see this on the screen: .<b>the total<\/b>.$/);
+send({ t: "verified", status: "unverified", summary: "", evidence: { code: "constructor", value: "x" } });
+assert.equal(text(last()), "Not confirmed", "an unknown code says nothing");
 send({ t: "standby", active: true, result: "not_confirmed", summary: "opened it" });
 assert.match(tail(3), /Not confirmed.*Qudra reports: opened it.*Waiting for you/);
+
+// ---- 5. step cards: doing, then what the screen shows; one line of evidence
+send({ t: "busy", busy: true });
+assert.ok($("now").classList.contains("on"), "Now doing is there while it works");
+const card = id => chat.children.filter(c => c.dataset && c.dataset.cmd === id).pop();
+const step = (id, more) => send({ t: "step", card: { cmd_id: id, verb: "type", text: "hello", raw: "", ...more } });
+step("s1");
+assert.match(text(card("s1")), /Doing$/);
+assert.match($("nowText").textContent, /hello/);
+send({ t: "step_safety", cmd_id: "s1", outcome: "allow" });
+send({ t: "step_result", cmd_id: "s1", ok: true });
+assert.match(text(card("s1")), /Doing$/, "that it ran is not that it worked");
+send({ t: "step_checked", cmd_id: "s1", ok: true, evidence: { code: "field", name: "Search", value: "hello" } });
+assert.match(text(card("s1")), /.Search. now holds .“hello”.*Confirmed ✓$/);
+step("s2", { verb: "click", text: null, name: "Save", role: "button" });
+send({ t: "step_result", cmd_id: "s2", ok: true });
+send({ t: "step_checked", cmd_id: "s2", ok: false, evidence: { code: "same" } });
+assert.match(text(card("s2")), /Nothing changed on the screenNot confirmed$/);
+step("s3");
+send({ t: "step_result", cmd_id: "s3", ok: false, error: "no such window" });
+assert.match(text(card("s3")), /Failed$/);
+step("s4");
+send({ t: "step_result", cmd_id: "s4", ok: true });
+step("s5");
+assert.doesNotMatch(text(card("s4")), /Doing|Confirmed|Failed/, "nobody could tell: no state");
+send({ t: "step_checked", cmd_id: "nope", ok: true, evidence: { code: "now", value: "x" } });
+send({ t: "busy", busy: false });
+assert.ok(!$("now").classList.contains("on"));
+
+// ---- 6. acting: asked once, remembered for the session, taken back in one click
+const runs = () => posted.filter(m => m.t === "run");
+const wasMode = document.querySelector;
+document.querySelector = () => Object.assign(makeEl(), { value: "drive" });
+const go = words => { $("text").value = words; $("send").onclick(); };
+go("open my downloads");
+assert.equal(runs().length, 0, "nothing runs before the yes");
+assert.ok($("driveOv").classList.contains("show"));
+assert.equal(focused, "driveNo", "Enter never allows");
+assert.match($("driveNotice").textContent, /Esc twice[\s\S]*Sending, paying, deleting/);
+$("driveYes").onclick();
+assert.deepEqual([runs().length, runs()[0].drive_ok], [1, true]);
+send({ t: "drive_session", on: true });
+assert.equal($("actChip").hidden, false);
+go("and again");
+assert.equal(runs().length, 2);
+assert.equal(runs()[1].drive_ok, false, "the app holds the yes, not the page");
+$("actChip").onclick();
+assert.equal(posted[posted.length - 1].t, "drive_revoke");
+send({ t: "drive_session", on: false });
+go("once more");
+assert.equal(runs().length, 2, "asked again");
+assert.ok($("actChip").hidden);
+document.querySelector = wasMode;
+
+// ---- 7. both languages say the same things; Act is the default; no emoji icons
+const T = vm.runInContext("T", ctx);
+const missing = (a, b) => Object.keys(a).filter(k => !(k in b));
+assert.deepEqual([missing(T.en, T.ar), missing(T.ar, T.en)], [[], []]);
+for (const code of ["field", "window", "now", "same", "shows", "page", "seen", "missing"])
+  for (const l of ["en", "ar"]) assert.equal(typeof T[l]["ev_" + code]("x", "y"), "string");
+assert.match(html, /value="drive" checked/);
+assert.doesNotMatch(html.replace(/<!--[\s\S]*?-->/g, ""), /[\u{1F300}-\u{1FAFF}⚙⟳]/u);
 
 console.log("page tests: ok");

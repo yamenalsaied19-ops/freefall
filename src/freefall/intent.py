@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 
 from . import arabic
+from .open_links import SETTINGS_PAGE, is_folder_path
 
 # Words of a reply that only says "yes, go on": nothing to act on by itself.
 _FOLLOW = {
@@ -498,6 +499,10 @@ _IMPLIES = {
     "المفكره": "notepad",
     "الاعدادات": "settings",
     "الملفات": "explorer files",
+    "التنزيلات": "downloads",
+    "المستندات": "documents",
+    "سطح المكتب": "desktop",
+    "المجلد": "folder",
     "كويك": "quickbooks",
     "بوكس": "quickbooks",
     "browser": "chrome edge firefox msedge",
@@ -527,7 +532,13 @@ def target_known(target: str, sources: list[str]) -> bool:
     t = (target or "").strip()
     if not t:
         return False
+    if SETTINGS_PAGE.match(t):
+        return True  # like "settings" itself: a page to look at
     hay = _with_implied(arabic.fold(" ".join(sources)).lower())
+    if is_folder_path(t):
+        # The folder the user named, or one of their own (Downloads, ...).
+        last = re.split(r"[\\/]", t.rstrip("\\/"))[-1]
+        return arabic.fold(last).lower() in hay
     if "://" in t or "." in t.split()[0] and not t.lower().endswith(".exe"):
         if t.lower().startswith("mailto:"):
             return True

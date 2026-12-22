@@ -63,6 +63,7 @@
   body[data-s=idle] #island { border-radius: 6px; }
   body[data-s=idle] #island:hover { border-radius: 15px; }
 
+  .fi { font: normal 12px/1 "Segoe Fluent Icons", "Segoe MDL2 Assets"; }
   .row { align-items: center; gap: 10px; padding: 9px 14px; min-height: 26px; white-space: nowrap; }
   .label { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
   .sub { color: var(--dim); font-size: 12px; }
@@ -128,7 +129,7 @@
   <div class="view v-work row">
     <svg class="ring spin" id="ring" viewBox="0 0 24 24" aria-hidden="true"><circle class="track" cx="12" cy="12" r="9"/><circle class="arc" id="arc" cx="12" cy="12" r="9" stroke-dasharray="56.5" stroke-dashoffset="42"/></svg>
     <div><div class="label" id="workText" dir="auto"></div><div class="sub" id="workSub"></div></div>
-    <button class="ghost" id="drawer1" data-t-title="drawer">⌄</button>
+    <button class="ghost" id="drawer1" data-t-title="drawer"><i class="fi">&#xE70D;</i></button>
     <button id="stop" data-t="stop"></button>
   </div>
 
@@ -149,11 +150,11 @@
     <div class="bar-row">
       <input id="q" autocomplete="off" spellcheck="false" dir="auto">
       <div class="modes" role="group">
-        <button data-mode="plan" data-t="plan"></button>
-        <button data-mode="show" data-t="show"></button>
         <button data-mode="drive" data-t="drive"></button>
+        <button data-mode="show" data-t="show"></button>
+        <button data-mode="plan" data-t="plan"></button>
       </div>
-      <button class="ghost" id="drawer2" data-t-title="drawer">⌄</button>
+      <button class="ghost" id="drawer2" data-t-title="drawer"><i class="fi">&#xE70D;</i></button>
     </div>
     <div class="bar-foot"><span id="barHint"></span></div>
     <div class="drive-ask" id="driveAsk">
@@ -171,22 +172,22 @@
 const T = {
   en: {
     idle: k => `Qudra · ${k}`, stop: "Stop", deny: "Deny", allow: "Allow", allow_task: "Allow for this task",
-    ask_title: "Qudra needs your OK", left: s => `Denied in ${s}s`, plan: "Plan", show: "Show me", drive: "Drive",
-    placeholder: "What should Qudra do?", steer_ph: "Add a correction — Qudra keeps going", bar_hint: "Enter to run · Esc to close · Tab switches Plan / Drive",
-    cancel: "Cancel", drive_yes: "Allow Drive for this task", drawer: "Open the chat window",
+    ask_title: "Qudra needs your OK", left: s => `Denied in ${s}s`, plan: "Plan", show: "Show me", drive: "Act",
+    placeholder: "What should Qudra do?", steer_ph: "Add a correction — Qudra keeps going", bar_hint: "Enter to run · Esc to close · Tab switches the mode",
+    cancel: "Cancel", drive_yes: "Allow until I close Qudra", drawer: "Open the chat window",
     working: "Working", thinking: "Thinking", step: (n, m) => `Step ${n} of ${m}`, listening: "Listening… let go to send",
-    heard: s => `“${s}”`, done: "Done", failed: "Couldn't finish", r_answered: "Answered", r_needs_you: "Needs you", r_done_verified: "Done ✓ checked", r_sent_unconfirmed: "Sent, not confirmed", r_not_confirmed: "Not confirmed: check it", esc: "Esc twice stops",
+    heard: s => `“${s}”`, done: "Done", failed: "Couldn't finish", r_answered: "Answered", r_needs_you: "Needs you", r_done_verified: "Confirmed ✓", r_sent_unconfirmed: "Sent, not confirmed", r_not_confirmed: "Not confirmed: check it", esc: "Esc twice stops",
     v: { click: "Clicking", double: "Double-clicking", right: "Right-clicking", type: "Typing", key: "Pressing", scroll: "Scrolling",
          drag: "Dragging", open: "Opening", wait: "Waiting", focus: "Focusing", move: "Moving", other: "Working" },
     l: { "Waiting for the model": "Waiting for the model", Thinking: "Thinking", Working: "Working", "Waiting for you": "Waiting for you", Paused: "Paused" },
   },
   ar: {
     idle: k => `قُدرة · ${k}`, stop: "إيقاف", deny: "رفض", allow: "سماح", allow_task: "سماح لهذه المهمة",
-    ask_title: "تحتاج قُدرة إلى موافقتك", left: s => `يُرفض بعد ${s} ث`, plan: "خطة", show: "أرني", drive: "قيادة",
-    placeholder: "ماذا تريد أن تفعل قُدرة؟", steer_ph: "أضف تصحيحًا — تواصل قُدرة العمل", bar_hint: "Enter للتنفيذ · Esc للإغلاق · Tab للتبديل بين الخطة والقيادة",
-    cancel: "إلغاء", drive_yes: "السماح بالقيادة لهذه المهمة", drawer: "فتح نافذة المحادثة",
+    ask_title: "تحتاج قُدرة إلى موافقتك", left: s => `يُرفض بعد ${s} ث`, plan: "خطة", show: "أرني", drive: "نفّذ",
+    placeholder: "ماذا تريد أن تفعل قُدرة؟", steer_ph: "أضف تصحيحًا — تواصل قُدرة العمل", bar_hint: "Enter للتنفيذ · Esc للإغلاق · Tab لتبديل الوضع",
+    cancel: "إلغاء", drive_yes: "السماح حتى أغلق قُدرة", drawer: "فتح نافذة المحادثة",
     working: "يعمل", thinking: "يفكر", step: (n, m) => `الخطوة ${n} من ${m}`, listening: "أستمع… اترك المفتاح للإرسال",
-    heard: s => `«${s}»`, done: "تم", failed: "لم تكتمل", r_answered: "تمت الإجابة", r_needs_you: "بانتظارك", r_done_verified: "تم ✓ وتحققت", r_sent_unconfirmed: "أُرسل، دون تأكيد", r_not_confirmed: "غير مؤكَّد: تحقق منه", esc: "Esc مرتين للإيقاف",
+    heard: s => `«${s}»`, done: "تم", failed: "لم تكتمل", r_answered: "تمت الإجابة", r_needs_you: "بانتظارك", r_done_verified: "مؤكَّد ✓", r_sent_unconfirmed: "أُرسل، دون تأكيد", r_not_confirmed: "غير مؤكَّد: تحقق منه", esc: "Esc مرتين للإيقاف",
     v: { click: "ينقر", double: "ينقر مرتين", right: "ينقر بالزر الأيمن", type: "يكتب", key: "يضغط", scroll: "يمرر",
          drag: "يسحب", open: "يفتح", wait: "ينتظر", focus: "يركز", move: "يحرك", other: "يعمل" },
     l: { "Waiting for the model": "بانتظار النموذج", Thinking: "يفكر", Working: "يعمل", "Waiting for you": "بانتظارك", Paused: "متوقف مؤقتاً" },
@@ -199,7 +200,7 @@ try { const l = localStorage.getItem("ff_lang"); if (l) lang = l; } catch (_) {}
 const t = k => T[lang][k];
 
 const st = { s: "idle", busy: false, hotkey: "Ctrl+Alt+Space", driveNotice: "", step: 0, max: 0, label: "", what: "",
-  ask: null, askTimer: null, doneTimer: null, mode: "plan", listening: false };
+  ask: null, askTimer: null, doneTimer: null, driveOn: false, mode: "drive", listening: false };
 try { const m = localStorage.getItem("ff_bar_mode"); if (m === "plan" || m === "show" || m === "drive") st.mode = m; } catch (_) {}
 
 function applyLang() {
@@ -277,7 +278,7 @@ function runBar(driveOk) {
   // A task runs: what is typed here steers it (it keeps going).
   if (st.busy) { $("q").value = ""; post({ t: "steer", text }); closeBar(); return; }
   // Drive asks here first, as the chat window does: never without a yes.
-  if (st.mode === "drive" && !driveOk) {
+  if (st.mode === "drive" && !driveOk && !st.driveOn) {
     $("driveNotice").textContent = st.driveNotice;
     $("driveAsk").classList.add("show");
     $("driveNo").focus();
@@ -292,7 +293,7 @@ function runBar(driveOk) {
 $("q").addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); runBar(false); }
   else if (e.key === "Escape") { e.preventDefault(); closeBar(); }
-  else if (e.key === "Tab") { e.preventDefault(); setMode({ plan: "show", show: "drive", drive: "plan" }[st.mode] || "plan"); }
+  else if (e.key === "Tab") { e.preventDefault(); setMode({ drive: "show", show: "plan", plan: "drive" }[st.mode] || "drive"); }
 });
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && st.s === "bar") { e.preventDefault(); closeBar(); }
@@ -342,6 +343,7 @@ const VERBS = { click: "click", double_click: "double", right_click: "right", ty
 window.ff = function (m) {
   switch (m.t) {
     case "settings": st.driveNotice = m.drive_notice || ""; break;
+    case "drive_session": st.driveOn = !!m.on; break;
     case "hotkey": if (m.ok) { st.hotkey = m.combo; $("idleHint").textContent = t("idle")(st.hotkey); } break;
     case "look": {
       const r = document.documentElement;

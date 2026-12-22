@@ -98,7 +98,7 @@ pub fn terminal() -> Option<Confirmer> {
 }
 
 /// What Drive mode does, shown before the user allows it.
-pub const DRIVE_NOTICE: &str = "Drive mode moves your real mouse and types on your real keyboard.\n\
+pub const DRIVE_NOTICE: &str = "Act moves your real mouse and types on your real keyboard.\n\
      - Esc twice stops everything at once.\n\
      - Touching the mouse or keyboard while it works takes over and stops the current step.\n\
      - Sending, deleting, paying and other risky steps still ask you first.";

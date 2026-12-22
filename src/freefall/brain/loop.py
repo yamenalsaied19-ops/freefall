@@ -24,7 +24,7 @@ from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
-from .. import answers, evidence, stability
+from .. import answers, check, evidence, stability
 from .. import checklist, engine_log, intent, ocr_quality, self_prompt, workbench
 from ..commands import (
     BRAIN_ONLY_VERBS,
@@ -400,6 +400,8 @@ class RunResult:
     # A model failure in plain words (providers/base.py MODEL_PROBLEMS):
     # credits | busy | down | key, or "" for any other failure.
     model_problem: str = ""
+    # check.py: what on the screen proves the done, or what is missing.
+    evidence: dict[str, str] | None = None
     # status "error": the provider's name ("openai:gpt-6-luna") when the model
     # call itself failed (bad key, rate limit, network, a reply that could not
     # be read); "" for any other failure.
@@ -587,6 +589,17 @@ class Brain:
         self.ocr_problem: str | None = None  # "language_missing": Windows has no OCR for the reply's language
         self._open_tried = False  # an `open` line ran, or the Start menu was refused once
         self._done_repairs = 0  # refused dones that got another try (MAX_DONE_REPAIRS)
+        # Checker C (check.py): the planner's own model picks proof out of what
+        # was read from the screen, and code looks it up. The session turns it
+        # on where no separate checker model judges the end.
+        self.self_check = False
+        self._facts: list[check.Fact] = []  # the text on screen when this turn began
+        self._steps: list[dict] = []  # steps whose effect the next look at the screen shows
+        self._seen_windows: list[check.Fact] = []  # windows that came to the front in this task
+        self._sent_before: list[check.Fact] | None = None  # the text on screen before the last send
+        self._missing: str | None = None  # what the last check did not find
+        self._evidence: dict[str, str] | None = None
+        self._web_checked = False
         self._held_says: list[str] = []  # success claims kept back until the check at the end
         self._pending_ticks: list[dict] | None = (
             None  # a checklist sent with an action: shown once a newer screen was seen
@@ -1759,7 +1772,13 @@ class Brain:
             if res.error is None:
                 self._acted_in_run = True
                 self._sent_in_run = self._sent_in_run or evidence.is_send(cmd.verb, cmd.args, cmd.raw)
+                if evidence.is_send(cmd.verb, cmd.args, cmd.raw) or "return" in cmd.args.get("keys", ()):
+                    self._sent_before = self._facts  # Return may send too
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
+                if res.cmd_id and not self.cfg.dry_run:
+                    text = str(cmd.args.get("text") or "")
+                    verb = "type" if cmd.verb == "el_type" else cmd.verb
+                    self._steps.append({"id": res.cmd_id, "verb": verb, "text": text, "changes": changes0})
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
         status = "ok" if res.error is None else f"error: {res.error}"
@@ -1777,7 +1796,7 @@ class Brain:
             self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
-            if SCHEME.match(cmd.args["text"].strip()):
+            if SCHEME.match(cmd.args["text"].strip()) or res.opened_kind == "folder":
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
@@ -2225,6 +2244,7 @@ class Brain:
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
         table = self.table
+        await self._check_steps()
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects
@@ -2852,6 +2872,91 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    async def _step_checked(self, cmd_id: str, ok: bool, evidence: dict[str, str] | None) -> None:
+        """What the screen shows of a step (the session tells the app: step.checked)."""
+
+    async def _check_steps(self) -> None:
+        """After the actions, with a new look at the screen: what each step did
+        there. No model and no waiting. Typed text is looked up in the fields;
+        of the other steps only the last one can be told from the change."""
+        steps, self._steps = self._steps, []
+        now = check.ui_facts(self.table)
+        before, self._facts = self._facts, now
+        if window := next((f for f in now if f.source == "window"), None):
+            seen = check.Fact(window.text, "window", window.name, "step")
+            if seen not in self._seen_windows:
+                self._seen_windows = [*self._seen_windows, seen][-12:]
+        for i, s in enumerate(steps):
+            if s["verb"] != "type" and i < len(steps) - 1:
+                continue
+            moved = getattr(self.ring, "changes", None) != s["changes"]
+            try:
+                ok, proof = check.step(s["verb"], s["text"], before, now, moved=moved)
+            except Exception as exc:  # feedback only: it never ends a task
+                self._log("step_check", ok=None, error=type(exc).__name__)
+                continue
+            if ok is not None:
+                self._log("step_check", ok=ok, code=(proof or {}).get("code"))
+                await self._step_checked(s["id"], ok, proof)
+
+    async def _check_done(self, summary: str, web: str | None = None) -> float | None:
+        """Checker C at the end: 1.0 proven, 0.0 something is missing, None nobody could tell."""
+        frame = self.ring.newest()
+        if web is None and self.elements is not None and frame is not None:
+            self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height)
+            await self._check_steps()
+        facts = check.web_facts(web) if web is not None else [*self._facts, *self._seen_windows[:-1]]
+        sent = self._sent_before if web is None and self._sending(summary) else None
+        if sent == []:
+            return None  # nothing was read before it went: old and new cannot be told apart
+        look = None
+        if web is None and sent is None and frame is not None and self.cfg.vision_read:
+            # After a send the picture cannot tell a draft from a sent message.
+            if getattr(self.provider, "supports_images", True):
+
+                async def look():
+                    return await check.read_screen(self.provider, frame)
+
+        t0 = self.clock.now()
+        v = await check.check(
+            self.provider,
+            task=self.task,
+            claim=summary,
+            facts=facts,
+            look=look,
+            sent_before=sent,
+            entered=self._sent_before is not None,
+        )
+        self._evidence = v.evidence if v.ok is not None else None
+        self._missing = v.missing[0] if v.missing else None
+        ms = round((self.clock.now() - t0) * 1000)
+        self._log("done_check", ok=v.ok, backend="facts", facts=len(facts), missing=len(v.missing), ms=ms)
+        engine_log.write("check", "done", ok=v.ok, facts=len(facts), missing=len(v.missing), ms=ms)
+        return None if v.ok is None else float(v.ok)
+
+    def _sending(self, summary: str) -> bool:
+        """Something was sent, or Return was pressed in a task about sending."""
+        if self._sent_before is None:
+            return False
+        return self._sent_in_run or evidence.about_sending(self.task, summary)
+
+    def _check_feedback(self) -> str:
+        if self._missing is None:
+            return CHECK_SAID_NO
+        return (
+            f"You wrote done, but the screen does not show this: {self._missing}. If it is really done, bring the place "
+            "that shows it into view; otherwise finish it another way, or say what went wrong. Do not repeat a step "
+            "that already worked. This is the last try."
+        )
+
+    async def _read_web(self) -> str | None:
+        """The page in Qudra's own window, read again for the check."""
+        try:
+            r = await self._web_browser().read(should_stop=self._stopping)
+        except Exception:
+            return None
+        return r.text if r.ok else None
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         if self._frames_held_now():
@@ -3155,7 +3260,9 @@ class Brain:
         self._done_repairs = 0
         self._checklist_items, self._held_says = [], []
         self._acted_in_run = self._worked_in_run = self._sent_in_run = False
-        self._web_changed = self._web_effect = False
+        self._web_changed = self._web_effect = self._web_checked = False
+        self._steps, self._seen_windows, self._sent_before = [], [], None
+        self._missing = self._evidence = None
         self.said, self._said_seen = [], 0
         now = self.clock.now()
         await self.ring.wait_for(lambda f: f.t > now, 5.0)
@@ -3189,6 +3296,8 @@ class Brain:
             self.print(f"done not judged: the app is holding screen frames ({why})")
             self._verify_held = why
             return None
+        if self.self_check:
+            return await self._check_done(summary)
         frame = self.ring.newest()
         if frame is None:
             return None
@@ -3301,6 +3410,7 @@ class Brain:
                 self._turn_mutated
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
+                and not self.self_check  # its check is a model call: once, at the end
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
                 and not self.cfg.dry_run
@@ -3484,7 +3594,9 @@ class Brain:
                 result.status, result.summary = "unverified", self._done_summary
                 result.error = "the model only said it would do it, and produced nothing"
                 break
-            if self._done_summary is not None and (open_steps := self.open_steps()):
+            # With a real check of the screen the checklist is only a plan: a
+            # box the model forgot to tick is no reason to do a step twice.
+            if self._done_summary is not None and not self.self_check and (open_steps := self.open_steps()):
                 # The plan still has unfinished steps: that is not done.
                 self.print(f"done refused: {len(open_steps)} checklist steps still open")
                 self._log("done_check", ok=False, reason="open checklist steps", open=len(open_steps))
@@ -3498,7 +3610,14 @@ class Brain:
                 # screen: its results were checked as they came back, and a
                 # screenshot cannot show them. The summary is the answer,
                 # unless it claims a change on a page: nothing checked that.
-                if self._web_effect or (self._web_changed and evidence.claims_change(self._done_summary)):
+                changed = self._web_changed and evidence.claims_change(self._done_summary)
+                if changed and self.self_check and not self._web_effect and (page := await self._read_web()):
+                    p = await self._check_done(self._done_summary, web=page)
+                    if p == 0.0 and self._try_again(turn, self._check_feedback()):
+                        continue
+                    result.verified_p, result.evidence = p, self._evidence
+                    self._web_checked = p == 1.0
+                if self._web_effect or (changed and not self._web_checked):
                     self._web_effect = True
                     result.status, result.summary = "unverified", self._done_summary
                     result.error = NOT_CHECKED
@@ -3508,7 +3627,12 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
-                if (self.cfg.verify_done or acted) and await self._settle():
+                p, still = None, (self.cfg.verify_done or acted) and await self._settle()
+                if still and self.self_check:
+                    # Pressed once more than needed: the result may be there all the same.
+                    p = await self._verify_done(summary)
+                proven = p is not None and p >= self.cfg.done_threshold
+                if still and not proven:
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")
@@ -3525,8 +3649,9 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen"
                     break
-                p = await self._verify_done(summary) if self.cfg.verify_done else None
-                result.verified_p = p
+                if not proven:
+                    p = await self._verify_done(summary) if self.cfg.verify_done else None
+                result.verified_p, result.evidence = p, self._evidence
                 claims = evidence.is_success(summary) or any(map(evidence.is_success, self._held_says))
                 if p is None and self._verify_held is None and not self._acted_in_run and not claims:
                     # Nothing was done on screen and nothing is claimed: the
@@ -3552,9 +3677,10 @@ class Brain:
                     if (
                         not self.cfg.dry_run
                         and doubted
+                        and not (self.self_check and self._sending(summary))  # never risk sending twice
                         and self._try_again(
                             turn,
-                            *([] if self._app_check() else [CHECK_SAID_NO]),
+                            *([] if self._app_check() else [self._check_feedback()]),
                         )
                     ):
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
@@ -3564,7 +3690,9 @@ class Brain:
                     result.status = "unverified"
                     result.summary = summary
                     result.error = (
-                        f"model said done but step_done p={p:.2f} < {self.cfg.done_threshold} "
+                        f"the model says it is done, but the screen does not show: {self._missing}"
+                        if self._missing and not self.cfg.dry_run
+                        else f"model said done but step_done p={p:.2f} < {self.cfg.done_threshold} "
                         f"(the latest screenshot does not show the claimed effect; {why})"
                         if doubted or self.cfg.dry_run
                         else "the model says it is done, but the check of the screen was not sure"
@@ -3580,6 +3708,7 @@ class Brain:
         result.outcome = evidence.outcome(
             result.status,
             acted=self._web_effect
+            or self._web_checked
             or ((self._acted_in_run or self._wait_end is not None) and not self.cfg.dry_run and not self.cfg.guide),
             verified=result.verified_p is not None and result.verified_p >= self.cfg.done_threshold,
             sent=self._sent_in_run,

@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "progress", "model.waiting", "task.standby", "ax.front"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "progress", "model.waiting", "task.standby", "step.checked", "ax.front"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -79,7 +79,7 @@
           "live.state", "live.transcript", "live.activity", "ax.query",
           "task.progress", "task.checklist", "task.verified", "model.active",
           "model.slow", "model.waiting", "task.waiting", "task.answer", "ocr.request", "task.wait", "ocr.result", "live.usage", "input.steer",
-          "workbench.step", "task.standby"
+          "workbench.step", "task.standby", "step.checked"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -125,6 +125,7 @@
         {"if": {"properties": {"type": {"const": "model.active"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelActive"}}}},
         {"if": {"properties": {"type": {"const": "model.slow"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelSlow"}}}},
         {"if": {"properties": {"type": {"const": "model.waiting"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ModelWaiting"}}}},
+        {"if": {"properties": {"type": {"const": "step.checked"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/StepChecked"}}}},
         {"if": {"properties": {"type": {"const": "task.standby"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskStandby"}}}},
         {"if": {"properties": {"type": {"const": "task.waiting"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskWaiting"}}}},
         {"if": {"properties": {"type": {"const": "task.answer"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskAnswer"}}}},
@@ -590,9 +591,30 @@
       "properties": {
         "status": {"enum": ["verified", "unverified", "unchecked"]},
         "p": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
-        "summary": {"type": "string", "maxLength": 500}
+        "summary": {"type": "string", "maxLength": 500},
+        "evidence": {"$ref": "#/$defs/Evidence"}
       },
-      "examples": [{"status": "verified", "summary": "Sent the message to Gemini"}]
+      "examples": [{"status": "verified", "summary": "3 + 4 is 7", "evidence": {"code": "shows", "value": "Display is 7"}}]
+    },
+    "Evidence": {
+      "description": "What on the screen proves it, or what is missing. The client words `code` in the user's language; name and value are untrusted app text. field: the field `name` holds `value`. window: the window `value` is in front. now: `value` appeared. same: nothing changed. shows: the app shows `value`. page: the web page shows it. seen: it was read from the picture. missing: `value` was not found. Only with the capability step.checked.",
+      "type": "object", "required": ["code"], "additionalProperties": false,
+      "properties": {
+        "code": {"enum": ["field", "window", "now", "same", "shows", "page", "seen", "missing"]},
+        "name": {"type": "string", "maxLength": 200},
+        "value": {"type": "string", "maxLength": 200}
+      }
+    },
+    "StepChecked": {
+      "x-events": ["step.checked"], "x-direction": "brain-to-client",
+      "description": "What the next look at the screen shows of a step that ran: ok true, its effect is there; false, nothing changed. No event: nobody can tell. Sent only to clients with the capability step.checked.",
+      "type": "object", "required": ["cmd_id", "ok", "evidence"], "additionalProperties": false,
+      "properties": {
+        "cmd_id": {"type": "string", "maxLength": 128},
+        "ok": {"type": "boolean"},
+        "evidence": {"$ref": "#/$defs/Evidence"}
+      },
+      "examples": [{"cmd_id": "c_1", "ok": true, "evidence": {"code": "field", "name": "Search", "value": "weather"}}]
     },
     "TaskStandby": {
       "x-events": ["task.standby"], "x-direction": "brain-to-client",

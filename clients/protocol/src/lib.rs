@@ -66,6 +66,8 @@ pub mod ev {
     pub const MODEL_WAITING: &str = "model.waiting";
     /// The task waits for the user's next words (only with `STANDBY_CAPABILITY`).
     pub const TASK_STANDBY: &str = "task.standby";
+    /// What the screen shows of a step (only with `CHECKED_CAPABILITY`).
+    pub const STEP_CHECKED: &str = "step.checked";
     pub const TASK_WAITING: &str = "task.waiting";
     pub const TASK_ANSWER: &str = "task.answer";
     pub const OCR_REQUEST: &str = "ocr.request";
@@ -101,7 +103,7 @@ pub const CLIENT_TO_BRAIN: [&str; 22] = [
     ev::OCR_RESULT,
     ev::INPUT_STEER,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 27] = [
+pub const BRAIN_TO_CLIENT: [&str; 28] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -124,6 +126,7 @@ pub const BRAIN_TO_CLIENT: [&str; 27] = [
     ev::MODEL_SLOW,
     ev::MODEL_WAITING,
     ev::TASK_STANDBY,
+    ev::STEP_CHECKED,
     ev::TASK_WAITING,
     ev::TASK_ANSWER,
     ev::OCR_REQUEST,
@@ -146,6 +149,8 @@ pub const PROGRESS_CAPABILITY: &str = "progress";
 pub const MODEL_WAITING_CAPABILITY: &str = "model.waiting";
 /// The client can hold a task open until the user speaks (`task.standby`).
 pub const STANDBY_CAPABILITY: &str = "task.standby";
+/// The client shows what proves a step or the end of a task (`step.checked`).
+pub const CHECKED_CAPABILITY: &str = "step.checked";
 /// Drive on the whole screen: the client sends element tables of the window
 /// in front (its control names and values, never a password field, nothing
 /// off screen) and the names of the open apps.
@@ -561,6 +566,28 @@ pub struct TaskVerified {
     pub p: Option<f64>,
     #[serde(default)]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Evidence>,
+}
+
+/// What on the screen proves a step or a task, or what is missing. The client
+/// words `code`; `name` and `value` are untrusted app text.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Evidence {
+    /// field, window, now, same, shows, page, seen or missing.
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+/// `step.checked`: what the next look at the screen shows of a step.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct StepChecked {
+    pub cmd_id: String,
+    pub ok: bool,
+    pub evidence: Evidence,
 }
 
 /// `model.active`: which model plans, points or checks.
@@ -724,6 +751,7 @@ pub enum BrainEvent {
     ModelSlow(ModelSlow),
     ModelWaiting(ModelWaiting),
     TaskStandby(TaskStandby),
+    StepChecked(StepChecked),
     LiveState(brain::LiveState),
     LiveTranscript(brain::LiveTranscript),
     LiveActivity(brain::LiveActivity),
@@ -776,6 +804,9 @@ impl BrainEvent {
             }
             ev::TASK_VERIFIED => {
                 data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::TaskVerified)
+            }
+            ev::STEP_CHECKED => {
+                data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::StepChecked)
             }
             ev::MODEL_ACTIVE => {
                 data(&env).map_or_else(|_| BrainEvent::Other(env.kind.clone()), BrainEvent::ModelActive)

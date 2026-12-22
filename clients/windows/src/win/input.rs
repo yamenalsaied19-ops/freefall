@@ -285,13 +285,21 @@ impl Input for WinInput {
     /// default browser. The session allowed only a plain program name or an
     /// https address (session::open_target_ok); nothing else reaches here.
     fn open(&mut self, target: &str) -> Result<(), String> {
-        use windows::Win32::UI::Shell::ShellExecuteW;
-        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        use windows::core::{HSTRING, w};
+        use windows::core::w;
         if !freefall_client_core::session::open_target_ok(target) {
             return Err("bad_command: open takes a program name or an https address".into());
         }
         let target = target.trim();
+        if freefall_client_core::session::is_settings_page(target) {
+            shell(w!("open"), target)?;
+            // Settings has one window, in every language of Windows.
+            return wait_for_window(&["SystemSettings".to_string()], target);
+        }
+        if let Some(path) = folder(target)? {
+            // "explore" works on folders only: a file could never start here.
+            shell(w!("explore"), &path)?;
+            return wait_for_folder(&path);
+        }
         if !target.starts_with("https://") {
             // A program name: App Paths and PATH first, then the Start menu
             // (Store apps such as Clipchamp, Photos, WhatsApp). Then wait for
@@ -305,15 +313,7 @@ impl Input for WinInput {
             names.extend(crate::start_apps::aliases(&super::start_apps::list(), target));
             return wait_for_window(&names, target);
         }
-        let file = HSTRING::from(target);
-        // SAFETY: plain strings; the shell sends the address to the browser.
-        let r = unsafe { ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOWNORMAL) };
-        // ShellExecuteW returns a value above 32 on success.
-        if r.0 as isize > 32 {
-            Ok(())
-        } else {
-            Err(format!("Windows could not open {target:?}"))
-        }
+        shell(w!("open"), target)
     }
 
     /// Drive's `open "Claude"` with Claude running: restore and raise its
@@ -449,6 +449,99 @@ fn wait_for_window(names: &[String], target: &str) -> Result<(), String> {
             ));
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// Hand `target` to the Windows shell with `verb`: no arguments, ever.
+fn shell(verb: windows::core::PCWSTR, target: &str) -> Result<(), String> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    // SAFETY: plain strings that outlive the call.
+    let r = unsafe {
+        ShellExecuteW(
+            None,
+            verb,
+            &windows::core::HSTRING::from(target),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW returns a value above 32 on success.
+    if r.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("Windows could not open {target:?}"))
+    }
+}
+
+/// The folder `target` means: one of the user's own by name, or a full path
+/// to a folder that is there. None: not a folder's name at all.
+fn folder(target: &str) -> Result<Option<String>, String> {
+    use freefall_client_core::session::{is_folder_path, known_folder};
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
+        KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    };
+    if is_folder_path(target) {
+        let path = target.replace('/', "\\");
+        return if std::path::Path::new(&path).is_dir() {
+            Ok(Some(path))
+        } else {
+            Err("open_not_found: there is no such folder".into())
+        };
+    }
+    let id = match known_folder(target) {
+        Some("downloads") => FOLDERID_Downloads,
+        Some("documents") => FOLDERID_Documents,
+        Some("desktop") => FOLDERID_Desktop,
+        Some("pictures") => FOLDERID_Pictures,
+        Some("music") => FOLDERID_Music,
+        Some("videos") => FOLDERID_Videos,
+        _ => return Ok(None),
+    };
+    // SAFETY: the shell allocates the path; it is copied, then freed once.
+    unsafe {
+        let p = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None).map_err(|e| format!("open_not_found: {e}"))?;
+        let path = p.to_string();
+        CoTaskMemFree(Some(p.0 as *const _));
+        path.map(Some).map_err(|e| format!("open_not_found: {e}"))
+    }
+}
+
+/// Wait for the File Explorer window of `path` and raise it. Its title is the
+/// folder's display name, which Windows may translate: then the newest
+/// Explorer window, the topmost one, is it.
+fn wait_for_folder(path: &str) -> Result<(), String> {
+    use super::probe;
+    let name = path
+        .trim_end_matches('\\')
+        .rsplit('\\')
+        .next()
+        .unwrap_or(path)
+        .to_lowercase();
+    let started = std::time::Instant::now();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let raws = probe::raw_windows();
+        let explorers: Vec<_> = raws
+            .iter()
+            .filter(|w| w.class == "CabinetWClass" && w.visible && !w.cloaked)
+            .collect();
+        let named = explorers
+            .iter()
+            .find(|w| probe::title(w.hwnd).to_lowercase().contains(&name));
+        let waited = started.elapsed();
+        let any = explorers.first().filter(|_| waited > std::time::Duration::from_secs(2));
+        if let Some(w) = named.or(any) {
+            bring_to_front(probe::hwnd(w.hwnd));
+            crate::diag::line("open", "a folder is open");
+            return Ok(());
+        }
+        if waited > std::time::Duration::from_secs(8) {
+            return Err("app_window_missing: the folder was opened but shows no window yet".into());
+        }
     }
 }
 

@@ -41,6 +41,7 @@ class ExecResult:
     opened_app: str | None = None
     # What an `open` opened, as the client reports it: app | folder | url | draft.
     opened_kind: str | None = None
+    cmd_id: str | None = None  # the client's id of this line, for what is learned about it later
 
 
 class Executor:

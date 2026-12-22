@@ -55,6 +55,7 @@ public enum EventType {
     public static let liveUsage = "live.usage"
     public static let taskWaiting = "task.waiting"
     public static let taskStandby = "task.standby"
+    public static let stepChecked = "step.checked"
     public static let taskAnswer = "task.answer"
     // The workbench's steps, sent only to clients that list `workbench`.
     public static let workbenchStep = "workbench.step"

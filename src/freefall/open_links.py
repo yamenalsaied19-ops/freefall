@@ -10,6 +10,11 @@ from .tlds import TLDS
 SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 # Never infer a web address from an absolute path or an application suffix.
 _DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", re.I | re.ASCII)
+# Opened by the Windows client itself, no typing: a page of Windows Settings
+# (never one that starts something) and a folder by its full path.
+SETTINGS_PAGE = re.compile(r"^ms-settings:(?![a-z0-9-]*-action$)[a-z0-9-]{0,64}$")
+FOLDER_PATH = re.compile(r"^[a-zA-Z]:[\\/](?![\\/])[^:*?\"<>|{}%\x00-\x1f]*$")
+_RUNS = (".exe", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".msi", ".scr", ".lnk", ".url", ".cpl")
 REFUSED = "open_scheme_refused: use an HTTP or HTTPS link or a mailto draft"
 INVALID = "open_invalid_url: check the address and encode spaces as %20"
 
@@ -34,10 +39,19 @@ def instant_link(name: str) -> str | None:
     return None
 
 
+def is_folder_path(name: str) -> bool:
+    name = name.strip()
+    if name.rstrip("\\/. ").lower().endswith(_RUNS):
+        return False  # the name of something that runs, not of a folder
+    return bool(FOLDER_PATH.match(name)) and not any(p in (".", "..") for p in re.split(r"[\\/]", name))
+
+
 def link_error(name: str) -> str | None:
     """Plain app and folder names are resolved by the client as before."""
     name = name.strip()
     if not SCHEME.match(name):
+        return None
+    if SETTINGS_PAGE.match(name) or is_folder_path(name):
         return None
     if name.partition(":")[0].lower() not in {"http", "https", "mailto"}:
         return REFUSED

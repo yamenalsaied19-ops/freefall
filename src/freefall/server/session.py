@@ -46,7 +46,7 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, clean_evidence, scripted
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -1355,6 +1355,14 @@ class Session:
                 vision_read=self.vision_read,
             ),
         )
+        # Checker C: without a checker model of its own the end of a task is
+        # checked by facts from the screen (check.py). Never for a script.
+        b.self_check = (
+            planning
+            and self.mode in ("drive", "background")
+            and getattr(decision, "name", "local") == "local"
+            and (model is not None or not scripted(provider or cfg.provider))
+        )
         # Which model does what, for the app (model.active); specs only, never keys.
         b.models = model_names(
             planner=getattr(model, "spec", None) if model is not None else (provider or cfg.provider),
@@ -1713,6 +1721,8 @@ class Session:
                 finally:
                     self.planning = None
             if not b.cfg.guide and "progress" in self.capabilities and (checked := verified(result)) is not None:
+                if result.evidence and "step.checked" in self.capabilities:
+                    checked["evidence"] = clean_evidence(result.evidence)
                 await self.emit("task.verified", **checked)
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
